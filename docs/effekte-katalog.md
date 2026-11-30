@@ -671,3 +671,24 @@ Teal-Clip (226–238): heller High-Key-Look (`teal_look.py`) passend zum Kreis.
     * A 8 px tiefer, Faktor 1,03
     * weiches Maximum statt `max()`, und die Bedingung nur bis Bild ~140, solange A unten sichtbar ist
   * **Prüfen:** Zoom aus dem optischen Fluss im Bereich von A, Vorbild gegen Edit, Bild für Bild.
+
+## Vorlage 12: TikTok „Dior PFW“ (Bildschirmaufnahme) mit Hyunjin in `projects/hyunjin-dior`
+
+* **Vorlage:** iPhone-Aufnahme 1180×2556, 60 fps, 8,47 s. Ton wird übernommen.
+* **Aufbau:**
+  * Eine durchgehende Szene bis 8,22 s (Person läuft, Mantel, Blitze).
+  * Letzte 0,25 s: andere Nahaufnahme (Clip B), unscharf.
+* **Blitze (gemessen je Bild):**
+  * gelb um 5,0–5,3 s (Rot-Blau bis +17)
+  * dunkler Einbruch um 5,9 s (bis −9)
+  * Unschärfe-Blitz 7,8–8,1 s (Schärfe fällt auf 0,4), danach oranger Blitz mit Weiß
+  * Die Blitze liegen auf Schlägen (Tempo ca. 164 BPM, Schläge bei 4,95 / 5,65 / 6,04 / 7,85 s).
+* **Umsetzung:** Farbe und Schärfe je Bild aus der Vorlage übertragen. Die Schärfe wird in der Messgröße der Vorlage gemessen (Kantenstärke im Maßstab 270×480), so trifft sie das Original bis auf etwa 1 %.
+* **Ergebnis:** Farbverlauf stimmt zu 0,91 (Korrelation), Schärfe mittlerer Fehler 0,007.
+* **Wasserzeichen:**
+  * Das TikTok-Logo springt in der Vorlage von links unten (bis etwa 4,8 s) nach rechts unten.
+  * Dazu das MTV-Logo oben rechts sowie bei Clip B der @-Name und eine Schrift in der Bildmitte.
+  * Diese Stellen sind fest in `render.py` gesetzt. Eine Mustersuche hat sie unzuverlässig gefunden.
+  * Gefüllt wird mit den Farben am Rand der Stelle, nicht mit leerer Fläche.
+* **Kamera:** Im Original nur leicht (mittlere Verschiebung 0,7 px auf 295 px Breite). Bewusst nicht übernommen.
+* **Bildrate:** 30 Bilder pro Sekunde, weil die eigenen Clips 30 fps haben. Mehr würde nur doppelte Bilder bedeuten.
