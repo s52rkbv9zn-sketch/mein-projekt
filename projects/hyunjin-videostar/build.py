@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hyunjin-Edit nach der Vorlage a07d7d2d (16,3 s, quadratisch): Schnitte auf den Schlägen, Blitze, Unschärfe,
+"""Hyunjin-Edit nach der Vorlage a07d7d2d (16,3 s, quadratisch): Schnitte nur an den Szenenwechseln, Blitze, Unschärfe,
 Schwarz-Weiß-Wechsel und Kreis-Übergänge Bild für Bild aus der Vorlage übertragen. Ausschnitte nur aus den besten
 Szenen der eigenen Clips B, C, D und der Bildschirmaufnahme M (ohne Bedienleisten). Ton aus der Vorlage.
 
@@ -10,7 +10,7 @@ Voraussetzungen (im Projekt enthalten bzw. aus den Uploads zu erzeugen):
   srcparams.npz  Messwerte der eigenen Clips je Bild: Gesicht (x, y, Höhe, Sicherheit), G, L, Bildänderung
   A.raw          Vorlage a07d7d2d als 30-fps-Bilder (ffmpeg fps=30:start_time=0, 576x576, bgr24)
   A_audio.wav    Ton der Vorlage
-  plan.txt       Ergebnis der Auswahl (welcher Clip, welcher Ausschnitt je Schnitt)
+  plan.txt       Ergebnis der Auswahl (welcher Clip, welcher Ausschnitt je Szene)
 """
 import numpy as np, cv2, subprocess, sys, os
 
@@ -23,10 +23,12 @@ SRC = {
     'M': dict(path=UP + 'f491f470-ScreenRecording_11-30-2026_22-29-39_1.mov', kind='crop', wm=[]),
 }
 SRC_SIZE = {'vid': (576, 1024), 'crop': (576, 576)}
-SHOT_B = [0, 2, 8, 18, 27, 37, 46, 56, 66, 75, 84, 94, 104, 113, 122, 133, 142, 152, 161, 171, 180, 190, 199,
-          209, 219, 228, 237, 247, 257, 267, 276, 286, 295, 305, 314, 324, 333, 334]
-SHOTS = list(zip(SHOT_B[:-1], SHOT_B[1:]))
-N_OUT = 367                 # Montage 0-333, Schluss mit Logo 334-366 (TikTok-Endbildschirm nicht übernommen)
+# Szenenwechsel der Vorlage: erstes Bild jeder neuen Szene. Die Vorlage schneidet nur auf jedem zweiten Effekt-Schlag
+# (Takt 19,3 Bilder). Die Schläge dazwischen (27, 162, 316 usw.) sind nur Effekte innerhalb einer Szene, kein Schnitt.
+SCENE_START = [0, 47, 66, 85, 104, 124, 143, 181, 200, 220, 239, 258, 278, 297]
+SHOTS = list(zip(SCENE_START, SCENE_START[1:] + [335]))
+MONT_END = 335              # Montage 0-334, danach das Logo der Vorlage (335-366, TikTok-Endbildschirm nicht übernommen)
+N_OUT = 367
 # Kreis-Übergänge der Vorlage (Bild -> Radius im 576er-Bild, Schwarz außen)
 IRIS = {123: 21, 162: 231, 163: 296, 164: 334, 165: 393, 166: 393, 167: 398,
         277: 22, 316: 231, 317: 296, 318: 334, 319: 393, 320: 393, 321: 396}
@@ -82,12 +84,13 @@ def clean_src(img, boxes):
 
 
 def shot_target(a, b):
-    """Gesicht der Vorlage in diesem Schnitt: Mitte, Höhe (Median); sonst Standardwert"""
+    """Gesicht der Hauptperson in diesem Schnitt: Höhe und Höhe im Bild (Median), waagerecht immer mittig.
+    Kleine Gesichter am unteren Rand (Publikum) und am Bildrand zählen nicht; sonst Standardwert."""
     f = F_A[a:b]
-    ok = np.isfinite(f).all(1) & (f[:, 0] > 200) & (f[:, 0] < 380)
+    ok = np.isfinite(f).all(1) & (f[:, 0] > 150) & (f[:, 0] < 420) & (f[:, 1] < 320) & (f[:, 2] >= 50)
     if ok.sum() >= 2:
         m = np.median(f[ok], 0)
-        return float(m[0]), float(m[1]), float(m[2])
+        return 288.0, float(m[1]), float(m[2])
     return 288.0, 200.0, 130.0
 
 
@@ -111,41 +114,54 @@ def window_candidates(key, length, t_h, Lrng=(85, 190), smin=0.7, hmin=0.6):
         if cs[s + length] - cs[s] == length:
             seg = d[s:s + length]
             size_f = np.exp(-np.abs(np.log(seg[:, 2] / t_h)) * 1.5)
-            q = float(np.mean(size_f) * min(1.3, np.mean(seg[:, 4]) / G75[key]))
+            cen_f = float(np.exp(-abs(np.median(seg[:, 0]) - 288.0) / 100.0))   # Gesicht möglichst mittig
+            q = float(np.mean(size_f) * min(1.3, np.mean(seg[:, 4]) / G75[key]) * cen_f)
             res.append((q, s))
     return res
 
 
-def make_plan():
-    used = {k: np.zeros(len(SP[k]), bool) for k in SRC}
-    plan, prev = [], None
-    for j, (a, b) in enumerate(SHOTS):
-        length = b - a
-        th = shot_target(a, b)[2]
-        best = None
+def make_plan(restarts=300, seed=1):
+    """Je Szene ein Ausschnitt. Zufällige Reihenfolgen probieren und die Gesamtpassung maximieren."""
+    cands = []
+    for a, b in SHOTS:
+        length, th = b - a, shot_target(a, b)[2]
+        lst = []
         for key in SRC:
             for q, s in window_candidates(key, length, th):
+                lst.append((q * W_SRC[key], key, s))
+        lst.sort(reverse=True)
+        cands.append(lst[:300])
+    rng = np.random.default_rng(seed)
+    best = None
+    for r in range(restarts + 1):
+        order = list(range(len(SHOTS)))
+        if r:
+            rng.shuffle(order)
+        used = {k: np.zeros(len(SP[k]), bool) for k in SRC}
+        pick, total = [None] * len(SHOTS), 0.0
+        for j in order:
+            length = SHOTS[j][1] - SHOTS[j][0]
+            for q, key, s in cands[j]:
                 if used[key][max(0, s - 10):s + length + 10].any():
                     continue
-                sc = q * W_SRC[key] + (0.04 if key != prev else 0.0)
-                if best is None or sc > best[0]:
-                    best = (sc, key, s, q)
-        if best is None:
-            for key in SRC:
-                for q, s in window_candidates(key, length, th, Lrng=(60, 220), smin=0.5, hmin=0.4):
-                    if used[key][max(0, s - 10):s + length + 10].any():
-                        continue
-                    if best is None or q > best[0]:
-                        best = (q, key, s, q)
-        if best is None:
-            raise SystemExit('Kein Ausschnitt fuer Schnitt %d' % j)
-        _, key, s, q = best
-        used[key][s:s + length] = True
+                used[key][s:s + length] = True
+                pick[j] = (key, s, q)
+                total += q
+                break
+            if pick[j] is None:
+                total -= 5.0
+        if best is None or total > best[0]:
+            best = (total, pick)
+    plan = []
+    for j, (a, b) in enumerate(SHOTS):
+        if best[1][j] is None:
+            raise SystemExit('Kein Ausschnitt fuer Szene %d' % j)
+        key, s, q = best[1][j]
+        length = b - a
         seg = SP[key][s:s + length]
         p_s = (float(np.median(seg[:, 0])), float(np.median(seg[:, 1])))
         h_s = float(np.median(seg[:, 2]))
         plan.append((key, s, length, p_s, h_s, q))
-        prev = key
     return plan
 
 
@@ -296,9 +312,9 @@ def main():
             if i in IRIS:
                 img = iris(img, IRIS[i])
             proc.stdin.write(cv2.resize(img, (1080, 1080), interpolation=cv2.INTER_LANCZOS4).tobytes())
-        print('Schnitt %02d (%s %d) fertig' % (j, key, s0), flush=True)
+        print('Szene %02d (%s %d) fertig' % (j, key, s0), flush=True)
     if not test:
-        for i in range(334, N_OUT):
+        for i in range(MONT_END, N_OUT):
             img = clean_logo_end(np.ascontiguousarray(A_RAW[i]))
             proc.stdin.write(cv2.resize(img, (1080, 1080), interpolation=cv2.INTER_LANCZOS4).tobytes())
     proc.stdin.close()

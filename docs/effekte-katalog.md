@@ -695,23 +695,23 @@ Teal-Clip (226–238): heller High-Key-Look (`teal_look.py`) passend zum Kreis.
 
 ## Vorlage 13: „Video Star“ (a07d7d2d, 16,3 s, quadratisch) mit den eigenen Clips in `projects/hyunjin-videostar`
 
-Die Vorlage ist ein Edit mit Schnitten auf jedem Schlag. Dein Hinweis: Die Dior-Aufnahme (Vorlage 12) war die falsche Vorlage.
+Der Takt der Vorlage ist 19,3 Bilder (0,64 s). Auf jedem Takt passiert ein Effekt (schwarzer Blitz, Unschärfe, Grau oder Kreis). Geschnitten wird aber nur an 13 dieser Takte, nicht an jedem Schlag. Die Dior-Aufnahme (Vorlage 12) war die falsche Vorlage.
 
-* **Schnitte:** 37 Schnitte, jeweils auf dem Schlag (Tempo ca. 190 BPM, Schläge bei 0,07 / 0,92 / 1,25 … s). Die Schnitte liegen auf den Bildern 2, 8, 18, 27, 37, 46 … 333.
+* **Schnitte:** 13 Schnitte bei den Bildern 47, 66, 85, 104, 124, 143, 181, 200, 220, 239, 258, 278, 297 (14 Szenen). Auf den Takten 27, 162 und 316 passiert nur ein Effekt, kein Schnitt. Die Vorlage hat 6 Szenen (A bis F), die in der zweiten Hälfte ähnlich, aber nicht identisch wiederkehren.
 * **Übergänge, gemessen je Bild (Helligkeit, Farbe, Schärfe, Kreis):**
-  * **Schwarz-Blitz:** Bild 124 ist fast schwarz (Helligkeit 1,4), Bilder 28, 48, 68, 84, 104, 144, 200, 220, 240, 260, 296 dunkel.
-  * **Unschärfe-Blitz:** Bilder 27–30 (Schärfe fällt auf ca. 8 von 68), 44–48, 66, 104–106, 140–148.
-  * **Schwarz-Weiß:** ca. Bild 60–101 und 226–239 (Farbe fast null).
-  * **Kreis-Übergang:** Bilder 162–167 (Radius 231 → 296 → 334 → 393), 316–321 dasselbe. Außen schwarz.
-  * **Ende der Montage:** Bild 333. Ab 335 kommt das Neon-Katzen-Logo des fremden Accounts, danach der TikTok-Abspann. Beides wird **nicht** übernommen.
+  * **Schwarz-Blitz:** Bilder 85, 104, 124, 239, 258 und 277–278 (Helligkeit unter 40 von 255; 124 fast schwarz).
+  * **Unschärfe-Blitz:** Bilder 27–31, 46–48, 84–87, 104–108, 123–124, 143–146, 162–165, 181–185, 200–202, 238–241, 258–262, 277–279, 296–300, 315–319 (Schärfe unter 70 % der Umgebung).
+  * **Schwarz-Weiß (fast ohne Farbe):** Bilder 67–76 und 221–230 (je ca. 0,3 s), dazu einzelne Bilder bei den Blitzen.
+  * **Kreis-Übergang:** Bilder 123, 162–167 und 277, 316–321 (Radius 21 → 231 → 296 → 334 → 393). Außen schwarz.
+  * **Ende der Montage:** Bild 334. Ab 335 das Neon-Katzen-Logo, ab 368 der TikTok-Endbildschirm. Der Endbildschirm wird **nicht** übernommen.
 * **Umsetzung:**
   * Helligkeit je Bild: Verstärkung so wählen, dass die **mittlere Helligkeit im Lab-Raum** stimmt. Einfaches Multiplizieren der RGB-Werte verfehlt die Helligkeit um ca. 13 Punkte.
   * Farbe: a/b-Kanäle je Bild skaliert, dazu ein Farbstich je Schnitt. Ergebnis: Korrelation 0,96.
   * Schärfe: Kantenstärke im Messmaßstab der Vorlage. Unschärfe per Suche (bis 12 px), Nachschärfen bis 1,8-fach. Ergebnis: Korrelation 0,85. Bei normalen Bildern bleibt es etwas weicher als das Original, weil die Clips 576 px haben.
-  * Ausschnitt: Gesicht der Vorlage je Schnitt als Ziel (Mitte, Höhe). Zu große Gesichter kann man nicht verkleinern (keine schwarzen Ränder).
-  * Auswahl: Je Schnitt der beste Ausschnitt aus B, C, D, M (Gesicht sicher erkannt, passende Größe, nicht zu dunkel, scharf). Jeder Ausschnitt nur einmal.
+  * Ausschnitt: Ziel je Szene ist die Höhe der Hauptperson (Gesichter am unteren Rand/Publikum werden nicht gezählt), die Person waagerecht in der Mitte. Zu große Gesichter kann man nicht verkleinern (keine schwarzen Ränder).
+  * Auswahl: Je Szene (14) ein Ausschnitt aus B, C, D, M (Gesicht sicher erkannt, passende Größe, mittig, nicht zu dunkel). Die Reihenfolge wird über 300 Zufallsversuche auf die beste Gesamtpassung gesetzt.
   * Wasserzeichen: Nur die weißen Schriftpixel und die farbigen Ränder des TikTok-Logos in festen Zonen (unten links, unten rechts, oben rechts, Bildschrift Clip B) werden gefüllt. Hände und Kleidung bleiben.
-* **Ergebnis:** 334 Bilder, 1080×1080, 30 fps, 11,1 s, Ton der Vorlage mit 0,4 s Ausblendung. Helligkeit 0,98, Farbe 0,96, Schärfe 0,85 (Korrelation zur Vorlage).
+* **Ergebnis (Version 1, überholt):** 334 Bilder, 11,1 s, Schnitt auf jedem Schlag. Siehe Version 5 bis 7 unten.
 * **Grenzen:** Clip C ist sehr dunkel und wird selten gewählt. Die Gesichter in D und C sind näher dran als in der Vorlage.
 
 ### Version 4 (Feedback: „das Edit, wie es die Vorlage hat, mit Sound und so“)
@@ -721,3 +721,11 @@ Die Vorlage ist ein Edit mit Schnitten auf jedem Schlag. Dein Hinweis: Die Dior-
 * **Ausschnitte:** Quellen B und M bevorzugt (Gesichtsgröße nahe an der Vorlage), D nur mit Abzug (Gesichter zu groß), C wegen Helligkeit nicht gewählt.
 * **Schärfe:** Nachschärfen bis 2,2-fach (vorher 1,8).
 * **Ergebnis:** Helligkeit 0,98, Farbe 0,95, Schärfe 0,86 (Korrelation zur Vorlage). Schluss: Abweichung zur Vorlage unter 2,5 Punkten.
+
+### Version 5 bis 7 (Korrektur nach „das ist nicht das Edit, wie ich es haben wollte“)
+
+* **Ursachen der Fehler:** (1) Die Schläge aus `beats.py` (ca. 9,6 Bilder Abstand) wurden alle als Schnitt gesetzt. Die Vorlage schneidet nur auf jedem zweiten Takt (19,3 Bilder), die Schläge dazwischen haben keinen Schnitt. (2) Die Gesichtserkennung der Vorlage fand in den Szenen B und B' überwiegend kleine Gesichter im Publikum am unteren Bildrand (Höhe 35–40) und setzte dadurch falsche Ziele. Jetzt zählen nur Gesichter oben und groß, waagerecht ist die Person immer mittig.
+* **Szenen:** 14 Szenen, Schnitte bei 47, 66, 85, 104, 124, 143, 181, 200, 220, 239, 258, 278, 297. Ab Bild 335 das Logo. Jede Szene hat einen eigenen Ausschnitt.
+* **Messung v7 gegen Vorlage (Bild für Bild, gleiche Messung wie im Renderer):** Helligkeit im Mittel 3,3 Punkte Abweichung (Versatz +1,6), Schärfe Median 0,91 der Vorlage. Schwarze Blitze, Grau-Stellen, Unschärfe und Kreise liegen auf denselben Bildern wie in der Vorlage.
+* **Grenze:** Die Vorlage zeigt einige Szenen aus der Weite (Gesicht 60–80 Pixel hoch). Die Clips sind meist Nahaufnahmen (Gesicht 90–200 Pixel). Verkleinern geht nicht, deshalb sind diese Szenen näher dran. Die Clips haben dafür keine passenden weiten Einstellungen.
+* **Alter Messfehler:** Eine Helligkeitsmessung nach Y (RGB-Gewichtung, ganzes Bild) zeigte 14 Punkte Unterschied. Das war ein Messfehler, die Renderer-Messung (Lab, obere 460 Zeilen) zeigt 4 Punkte. Die Messung muss immer dieselbe sein wie beim Renderer.
