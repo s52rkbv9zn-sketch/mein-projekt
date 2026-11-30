@@ -692,3 +692,24 @@ Teal-Clip (226–238): heller High-Key-Look (`teal_look.py`) passend zum Kreis.
   * Gefüllt wird mit den Farben am Rand der Stelle, nicht mit leerer Fläche.
 * **Kamera:** Im Original nur leicht (mittlere Verschiebung 0,7 px auf 295 px Breite). Bewusst nicht übernommen.
 * **Bildrate:** 30 Bilder pro Sekunde, weil die eigenen Clips 30 fps haben. Mehr würde nur doppelte Bilder bedeuten.
+
+## Vorlage 13: „Video Star“ (a07d7d2d, 16,3 s, quadratisch) mit den eigenen Clips in `projects/hyunjin-videostar`
+
+Die Vorlage ist ein Edit mit Schnitten auf jedem Schlag. Dein Hinweis: Die Dior-Aufnahme (Vorlage 12) war die falsche Vorlage.
+
+* **Schnitte:** 37 Schnitte, jeweils auf dem Schlag (Tempo ca. 190 BPM, Schläge bei 0,07 / 0,92 / 1,25 … s). Die Schnitte liegen auf den Bildern 2, 8, 18, 27, 37, 46 … 333.
+* **Übergänge, gemessen je Bild (Helligkeit, Farbe, Schärfe, Kreis):**
+  * **Schwarz-Blitz:** Bild 124 ist fast schwarz (Helligkeit 1,4), Bilder 28, 48, 68, 84, 104, 144, 200, 220, 240, 260, 296 dunkel.
+  * **Unschärfe-Blitz:** Bilder 27–30 (Schärfe fällt auf ca. 8 von 68), 44–48, 66, 104–106, 140–148.
+  * **Schwarz-Weiß:** ca. Bild 60–101 und 226–239 (Farbe fast null).
+  * **Kreis-Übergang:** Bilder 162–167 (Radius 231 → 296 → 334 → 393), 316–321 dasselbe. Außen schwarz.
+  * **Ende der Montage:** Bild 333. Ab 335 kommt das Neon-Katzen-Logo des fremden Accounts, danach der TikTok-Abspann. Beides wird **nicht** übernommen.
+* **Umsetzung:**
+  * Helligkeit je Bild: Verstärkung so wählen, dass die **mittlere Helligkeit im Lab-Raum** stimmt. Einfaches Multiplizieren der RGB-Werte verfehlt die Helligkeit um ca. 13 Punkte.
+  * Farbe: a/b-Kanäle je Bild skaliert, dazu ein Farbstich je Schnitt. Ergebnis: Korrelation 0,96.
+  * Schärfe: Kantenstärke im Messmaßstab der Vorlage. Unschärfe per Suche (bis 12 px), Nachschärfen bis 1,8-fach. Ergebnis: Korrelation 0,85. Bei normalen Bildern bleibt es etwas weicher als das Original, weil die Clips 576 px haben.
+  * Ausschnitt: Gesicht der Vorlage je Schnitt als Ziel (Mitte, Höhe). Zu große Gesichter kann man nicht verkleinern (keine schwarzen Ränder).
+  * Auswahl: Je Schnitt der beste Ausschnitt aus B, C, D, M (Gesicht sicher erkannt, passende Größe, nicht zu dunkel, scharf). Jeder Ausschnitt nur einmal.
+  * Wasserzeichen: Nur die weißen Schriftpixel und die farbigen Ränder des TikTok-Logos in festen Zonen (unten links, unten rechts, oben rechts, Bildschrift Clip B) werden gefüllt. Hände und Kleidung bleiben.
+* **Ergebnis:** 334 Bilder, 1080×1080, 30 fps, 11,1 s, Ton der Vorlage mit 0,4 s Ausblendung. Helligkeit 0,98, Farbe 0,96, Schärfe 0,85 (Korrelation zur Vorlage).
+* **Grenzen:** Clip C ist sehr dunkel und wird selten gewählt. Die Gesichter in D und C sind näher dran als in der Vorlage.
