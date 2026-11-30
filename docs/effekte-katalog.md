@@ -713,3 +713,11 @@ Die Vorlage ist ein Edit mit Schnitten auf jedem Schlag. Dein Hinweis: Die Dior-
   * Wasserzeichen: Nur die weißen Schriftpixel und die farbigen Ränder des TikTok-Logos in festen Zonen (unten links, unten rechts, oben rechts, Bildschrift Clip B) werden gefüllt. Hände und Kleidung bleiben.
 * **Ergebnis:** 334 Bilder, 1080×1080, 30 fps, 11,1 s, Ton der Vorlage mit 0,4 s Ausblendung. Helligkeit 0,98, Farbe 0,96, Schärfe 0,85 (Korrelation zur Vorlage).
 * **Grenzen:** Clip C ist sehr dunkel und wird selten gewählt. Die Gesichter in D und C sind näher dran als in der Vorlage.
+
+### Version 4 (Feedback: „das Edit, wie es die Vorlage hat, mit Sound und so“)
+
+* **Schluss:** Bilder 334–366 kommen unverändert aus der Vorlage (Neon-Logo mit Schriftzug). Nur das TikTok-Zeichen unten rechts (x 494–567, y 479–566) wird entfernt. Der TikTok-Endbildschirm (ab Bild 368) wird nicht übernommen.
+* **Länge:** 367 Bilder (12,2 s). Der Ton ist die Tonspur der Vorlage, mit 0,5 s Ausblendung.
+* **Ausschnitte:** Quellen B und M bevorzugt (Gesichtsgröße nahe an der Vorlage), D nur mit Abzug (Gesichter zu groß), C wegen Helligkeit nicht gewählt.
+* **Schärfe:** Nachschärfen bis 2,2-fach (vorher 1,8).
+* **Ergebnis:** Helligkeit 0,98, Farbe 0,95, Schärfe 0,86 (Korrelation zur Vorlage). Schluss: Abweichung zur Vorlage unter 2,5 Punkten.

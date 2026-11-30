@@ -26,7 +26,7 @@ SRC_SIZE = {'vid': (576, 1024), 'crop': (576, 576)}
 SHOT_B = [0, 2, 8, 18, 27, 37, 46, 56, 66, 75, 84, 94, 104, 113, 122, 133, 142, 152, 161, 171, 180, 190, 199,
           209, 219, 228, 237, 247, 257, 267, 276, 286, 295, 305, 314, 324, 333, 334]
 SHOTS = list(zip(SHOT_B[:-1], SHOT_B[1:]))
-N_OUT = 334
+N_OUT = 367                 # Montage 0-333, Schluss mit Logo 334-366 (TikTok-Endbildschirm nicht übernommen)
 # Kreis-Übergänge der Vorlage (Bild -> Radius im 576er-Bild, Schwarz außen)
 IRIS = {123: 21, 162: 231, 163: 296, 164: 334, 165: 393, 166: 393, 167: 398,
         277: 22, 316: 231, 317: 296, 318: 334, 319: 393, 320: 393, 321: 396}
@@ -35,6 +35,7 @@ RP = np.load(W + 'refparams.npz')
 SP = np.load(W + 'srcparams.npz')
 L_A, C_A, G_A, F_A = RP['L'], RP['C'], RP['G'], RP['face']
 A_RAW = np.memmap(W + 'A.raw', dtype=np.uint8, mode='r', shape=(488, 576, 576, 3))
+W_SRC = {'B': 1.0, 'M': 1.0, 'C': 0.9, 'D': 0.8}   # Bevorzugung: B und M haben die passende Gesichtsgröße
 G75 = {k: float(np.percentile(SP[k][:, 4][np.isfinite(SP[k][:, 4])], 75)) for k in SRC}
 
 
@@ -109,8 +110,8 @@ def window_candidates(key, length, t_h, Lrng=(85, 190), smin=0.7, hmin=0.6):
     for s in range(0, N - length + 1):
         if cs[s + length] - cs[s] == length:
             seg = d[s:s + length]
-            size_f = np.exp(-np.maximum(0.0, np.log(seg[:, 2] / t_h) - np.log(1.2)) * 1.5)
-            q = float(np.mean(np.minimum(1.0, seg[:, 2] / t_h) * size_f) * min(1.3, np.mean(seg[:, 4]) / G75[key]))
+            size_f = np.exp(-np.abs(np.log(seg[:, 2] / t_h)) * 1.5)
+            q = float(np.mean(size_f) * min(1.3, np.mean(seg[:, 4]) / G75[key]))
             res.append((q, s))
     return res
 
@@ -126,7 +127,7 @@ def make_plan():
             for q, s in window_candidates(key, length, th):
                 if used[key][max(0, s - 10):s + length + 10].any():
                     continue
-                sc = q + (0.04 if key != prev else 0.0)
+                sc = q * W_SRC[key] + (0.04 if key != prev else 0.0)
                 if best is None or sc > best[0]:
                     best = (sc, key, s, q)
         if best is None:
@@ -223,10 +224,10 @@ def grade(img, i, Lsrc, Csrc, da, db):
         if sig > 0.05:
             out = cv2.GaussianBlur(out, (0, 0), sig)
     elif r > 1.03:                     # etwas nachschärfen, höchstens 30 %
-        rt = min(r, 1.8)
+        rt = min(r, 2.2)
         sh = out.astype(np.float32)
         bl = cv2.GaussianBlur(sh, (0, 0), 1.0)
-        lo, hi = 0.0, 2.5
+        lo, hi = 0.0, 3.0
         for _ in range(10):
             mid = 0.5 * (lo + hi)
             cand = np.clip(sh + mid * (sh - bl), 0, 255).astype(np.uint8)
@@ -246,6 +247,22 @@ def iris(img, R):
     return (img.astype(np.float32) * m[..., None]).astype(np.uint8)
 
 
+def clean_logo_end(img):
+    """TikTok-Zeichen unten rechts entfernen (weiße Schrift und farbige Ränder); das Neon-Logo bleibt"""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    h, sat, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    white = (v >= 175) & (sat <= 70)
+    cyan = (h >= 80) & (h <= 100) & (sat >= 90) & (v >= 120)
+    pink = ((h >= 160) | (h <= 10)) & (sat >= 90) & (v >= 120)
+    zone = np.zeros(img.shape[:2], bool)
+    zone[468:576, 478:576] = True
+    m = ((white | cyan | pink) & zone).astype(np.uint8)
+    if not m.any():
+        return img
+    m = cv2.dilate(m, np.ones((3, 3), np.uint8), iterations=2)
+    return fill(img, m)
+
+
 def main():
     out_path = sys.argv[1]
     test = len(sys.argv) > 2 and sys.argv[2] == 'test'
@@ -257,7 +274,7 @@ def main():
                       % (j, key, s, length, p_s[0], p_s[1], h_s, q))
     cmd = ['ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', '1080x1080', '-r', '30', '-i', '-',
            '-i', W + 'A_audio.wav', '-map', '0:v', '-map', '1:a', '-t', '%.4f' % (n_out / 30.0),
-           '-af', 'afade=t=out:st=%.3f:d=0.4' % (n_out / 30.0 - 0.4),
+           '-af', 'afade=t=out:st=%.3f:d=0.5' % (n_out / 30.0 - 0.5),
            '-c:v', 'libx264', '-preset', 'slow', '-crf', '16', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k',
            '-movflags', '+faststart', out_path]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
@@ -280,6 +297,10 @@ def main():
                 img = iris(img, IRIS[i])
             proc.stdin.write(cv2.resize(img, (1080, 1080), interpolation=cv2.INTER_LANCZOS4).tobytes())
         print('Schnitt %02d (%s %d) fertig' % (j, key, s0), flush=True)
+    if not test:
+        for i in range(334, N_OUT):
+            img = clean_logo_end(np.ascontiguousarray(A_RAW[i]))
+            proc.stdin.write(cv2.resize(img, (1080, 1080), interpolation=cv2.INTER_LANCZOS4).tobytes())
     proc.stdin.close()
     proc.wait()
     print('fertig:', out_path)
