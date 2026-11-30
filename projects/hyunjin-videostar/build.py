@@ -4,10 +4,17 @@ Schwarz-Weiß-Wechsel und Kreis-Übergänge Bild für Bild aus der Vorlage über
 Szenen der eigenen Clips B, C, D und der Bildschirmaufnahme M (ohne Bedienleisten). Ton aus der Vorlage.
 
     python3 build.py OUT.mp4 [test]
+
+Voraussetzungen (im Projekt enthalten bzw. aus den Uploads zu erzeugen):
+  refparams.npz  Messwerte der Vorlage je Bild: L (Helligkeit), C (Farbe), G (Schärfe), face (Gesicht), iris (Kreis)
+  srcparams.npz  Messwerte der eigenen Clips je Bild: Gesicht (x, y, Höhe, Sicherheit), G, L, Bildänderung
+  A.raw          Vorlage a07d7d2d als 30-fps-Bilder (ffmpeg fps=30:start_time=0, 576x576, bgr24)
+  A_audio.wav    Ton der Vorlage
+  plan.txt       Ergebnis der Auswahl (welcher Clip, welcher Ausschnitt je Schnitt)
 """
 import numpy as np, cv2, subprocess, sys, os
 
-W = '/tmp/claude-0/-home-user-mein-projekt/76d9ce0a-98dc-58e6-a780-8724a9822ba8/scratchpad/edit3/'
+W = os.path.dirname(os.path.abspath(__file__)) + '/'
 UP = '/root/.claude/uploads/76d9ce0a-98dc-58e6-a780-8724a9822ba8/'
 SRC = {
     'B': dict(path=UP + '34fcde22-v26044gc0000dau2al7og65ub5o20cj0.mp4', kind='vid', wm=[(0, 458, 196, 566), (392, 762, 576, 872), (196, 822, 368, 854)]),
