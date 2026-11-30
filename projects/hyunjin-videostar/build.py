@@ -23,9 +23,10 @@ SRC = {
     'M': dict(path=UP + 'f491f470-ScreenRecording_11-30-2026_22-29-39_1.mov', kind='crop', wm=[]),
 }
 SRC_SIZE = {'vid': (576, 1024), 'crop': (576, 576)}
-# Szenenwechsel der Vorlage: erstes Bild jeder neuen Szene. Die Vorlage schneidet nur auf jedem zweiten Effekt-Schlag
-# (Takt 19,3 Bilder). Die Schläge dazwischen (27, 162, 316 usw.) sind nur Effekte innerhalb einer Szene, kein Schnitt.
-SCENE_START = [0, 47, 66, 85, 104, 124, 143, 181, 200, 220, 239, 258, 278, 297]
+# Szenenwechsel der Vorlage: erstes Bild jeder neuen Szene (gemessen Bild für Bild). Nach einem schwarzen Blitz ist das
+# das nächste helle Bild; mitten in einer Unschärfe-Blende das Bild, ab dem die neue Szene überwiegt.
+# Die Vorlage schneidet nur auf jedem zweiten Effekt-Takt (19,3 Bilder). Die Takte 27, 162 und 316 sind nur Effekte.
+SCENE_START = [0, 47, 67, 86, 105, 125, 145, 183, 201, 221, 240, 259, 279, 299]
 SHOTS = list(zip(SCENE_START, SCENE_START[1:] + [335]))
 MONT_END = 335              # Montage 0-334, danach das Logo der Vorlage (335-366, TikTok-Endbildschirm nicht übernommen)
 N_OUT = 367

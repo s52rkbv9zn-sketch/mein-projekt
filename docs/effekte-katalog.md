@@ -697,7 +697,7 @@ Teal-Clip (226–238): heller High-Key-Look (`teal_look.py`) passend zum Kreis.
 
 Der Takt der Vorlage ist 19,3 Bilder (0,64 s). Auf jedem Takt passiert ein Effekt (schwarzer Blitz, Unschärfe, Grau oder Kreis). Geschnitten wird aber nur an 13 dieser Takte, nicht an jedem Schlag. Die Dior-Aufnahme (Vorlage 12) war die falsche Vorlage.
 
-* **Schnitte:** 13 Schnitte bei den Bildern 47, 66, 85, 104, 124, 143, 181, 200, 220, 239, 258, 278, 297 (14 Szenen). Auf den Takten 27, 162 und 316 passiert nur ein Effekt, kein Schnitt. Die Vorlage hat 6 Szenen (A bis F), die in der zweiten Hälfte ähnlich, aber nicht identisch wiederkehren.
+* **Schnitte:** 13 Schnitte bei den Bildern 47, 67, 86, 105, 125, 145, 183, 201, 221, 240, 259, 279, 299 (14 Szenen; erstes Bild der neuen Szene, nach dem schwarzen Blitz das nächste helle Bild). Auf den Takten 27, 162 und 316 passiert nur ein Effekt, kein Schnitt. Die Vorlage hat 6 Szenen (A bis F), die in der zweiten Hälfte ähnlich, aber nicht identisch wiederkehren.
 * **Übergänge, gemessen je Bild (Helligkeit, Farbe, Schärfe, Kreis):**
   * **Schwarz-Blitz:** Bilder 85, 104, 124, 239, 258 und 277–278 (Helligkeit unter 40 von 255; 124 fast schwarz).
   * **Unschärfe-Blitz:** Bilder 27–31, 46–48, 84–87, 104–108, 123–124, 143–146, 162–165, 181–185, 200–202, 238–241, 258–262, 277–279, 296–300, 315–319 (Schärfe unter 70 % der Umgebung).
@@ -725,7 +725,7 @@ Der Takt der Vorlage ist 19,3 Bilder (0,64 s). Auf jedem Takt passiert ein Effek
 ### Version 5 bis 7 (Korrektur nach „das ist nicht das Edit, wie ich es haben wollte“)
 
 * **Ursachen der Fehler:** (1) Die Schläge aus `beats.py` (ca. 9,6 Bilder Abstand) wurden alle als Schnitt gesetzt. Die Vorlage schneidet nur auf jedem zweiten Takt (19,3 Bilder), die Schläge dazwischen haben keinen Schnitt. (2) Die Gesichtserkennung der Vorlage fand in den Szenen B und B' überwiegend kleine Gesichter im Publikum am unteren Bildrand (Höhe 35–40) und setzte dadurch falsche Ziele. Jetzt zählen nur Gesichter oben und groß, waagerecht ist die Person immer mittig.
-* **Szenen:** 14 Szenen, Schnitte bei 47, 66, 85, 104, 124, 143, 181, 200, 220, 239, 258, 278, 297. Ab Bild 335 das Logo. Jede Szene hat einen eigenen Ausschnitt.
+* **Szenen:** 14 Szenen, Schnitte bei 47, 67, 86, 105, 125, 145, 183, 201, 221, 240, 259, 279, 299 (bildgenau nachgemessen, vorher 1–2 Bilder zu früh). Ab Bild 335 das Logo. Jede Szene hat einen eigenen Ausschnitt.
 * **Messung v7 gegen Vorlage (Bild für Bild, gleiche Messung wie im Renderer):** Helligkeit im Mittel 3,3 Punkte Abweichung (Versatz +1,6), Schärfe Median 0,91 der Vorlage. Schwarze Blitze, Grau-Stellen, Unschärfe und Kreise liegen auf denselben Bildern wie in der Vorlage.
 * **Grenze:** Die Vorlage zeigt einige Szenen aus der Weite (Gesicht 60–80 Pixel hoch). Die Clips sind meist Nahaufnahmen (Gesicht 90–200 Pixel). Verkleinern geht nicht, deshalb sind diese Szenen näher dran. Die Clips haben dafür keine passenden weiten Einstellungen.
 * **Alter Messfehler:** Eine Helligkeitsmessung nach Y (RGB-Gewichtung, ganzes Bild) zeigte 14 Punkte Unterschied. Das war ein Messfehler, die Renderer-Messung (Lab, obere 460 Zeilen) zeigt 4 Punkte. Die Messung muss immer dieselbe sein wie beim Renderer.
