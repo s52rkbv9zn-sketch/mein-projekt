@@ -8,7 +8,7 @@ import cv2
 
 EDIT, RAW, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
 A = np.memmap(RAW, dtype=np.uint8, mode='r', shape=(621, 576, 576, 3))
-r = subprocess.run(['ffmpeg', '-v', 'error', '-i', EDIT, '-vf', 'scale=576:576:flags=area', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'],
+r = subprocess.run(['ffmpeg', '-v', 'error', '-i', EDIT, '-vf', 'fps=30:start_time=0,scale=576:576:flags=area', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'],
                    capture_output=True).stdout
 E = np.frombuffer(r, np.uint8).reshape(-1, 576, 576, 3)
 GROUPS = [

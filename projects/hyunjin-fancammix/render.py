@@ -25,6 +25,7 @@ import cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__)) + '/'
 sys.path.insert(0, os.path.join(HERE, '..', '..', 'edit-toolkit'))
+sys.path.insert(0, os.path.join(HERE, '..', '..', 'edit-toolkit', 'ai'))
 from face_track import FaceTracker, track, smooth_track
 from dedupe import unique_indices
 from slowmo import resample
@@ -37,6 +38,10 @@ os.makedirs(WORK, exist_ok=True)
 OUT = 1080
 FPS = 30.0
 PAD = 4                                                    # Zusatzbilder vor/nach dem Ausschnitt (Kamera glätten)
+FPS_OUT = int(os.environ.get('FPS_OUT', '60'))             # 60: doppelt so flüssig (KI-Zwischenbilder); 30: Bildtakt der Vorlage
+SUB = max(1, FPS_OUT // 30)                                # Ausgabebilder je Bild der Vorlage
+USE_AI = os.environ.get('KI', '1') == '1'                  # KI-Hochrechnen (Real-ESRGAN) und KI-Zwischenbilder (RIFE)
+AI_DENOISE = 0.5                                           # Real-ESRGAN: 0 = mehr Struktur, 1 = sehr glatt
 N_TOTAL = 501                                              # Bild 0-500
 LOOP_FROM, LOOP_TO, LOOP_OFF = 167, 323, 157               # Bilder 167-322 wiederholen sich bei 324-479
 
@@ -373,11 +378,11 @@ def decode_real(path, vf, w, h, s, e):
 
 
 def load_window(en, t0, n, hint_frac):
-    """Bilder (RGB) zu den Zeiten t0 + k/30 (k = -PAD ... n+PAD-1) und geglättete Gesichtsspur (cx, cy, h) in Bildpixeln.
-    Gleichmäßiger Bildtakt: echte Bilder (ohne Doppelte), dazwischen wo nötig Zwischenbilder (slowmo.resample)."""
+    """Echte Bilder (RGB, ohne Doppelte, Wasserzeichen entfernt) mit ihren Zeiten und die geglättete Gesichtsspur (cx, cy, h) zu den
+    Ausgabezeiten t0 + k/FPS_OUT (k = -PAD*SUB ... (n+PAD)*SUB-1). Die Spur wird auf gleichmäßig nachgerechneten Bildern gemessen."""
     global TRACKER
     TRACKER = TRACKER or FaceTracker(score=0.5)
-    want = t0 + np.arange(-PAD, n + PAD) / FPS
+    want = t0 + np.arange(-PAD * SUB, (n + PAD) * SUB) / float(FPS_OUT)
     if en in SCREEN:
         f, (x0, y0, x1, y1), (tmin, tmax) = SCREEN[en]
         s = max(tmin, float(want[0]) - 0.25)
@@ -385,33 +390,105 @@ def load_window(en, t0, n, hint_frac):
         w, h = (x1 - x0) // 2 * 2, (y1 - y0) // 2 * 2                       # gerade Maße (ffmpeg rundet bei YUV 4:2:0 sonst selbst)
         vf = 'crop=%d:%d:%d:%d,hqdn3d=1.6:1.2:2.5:2.5,scale=in_color_matrix=bt709:in_range=tv' % (w, h, (BASE_X + x0) // 2 * 2, y0 // 2 * 2)
         arr, times = decode_real(MEDIA + f, vf, w, h, s, e)
-        path = None
     else:
         w, h = CLIP_SIZE[en]
         s = max(0.0, float(want[0]) - 0.25)
         e = float(want[-1]) + 0.35
         arr, times = decode_real(CLIPS[en], (M_CROP if en == 'M' else 'null'), w, h, s, e)
     keep = real_frames(arr)
-    arr, times = arr[keep], times[keep]
-    want = np.clip(want, float(times[0]), float(times[-1]))
-    frames, _ = resample(arr, times, want)
+    arr, times = arr[keep].copy(), times[keep]
     if en not in SCREEN:                                                    # Wasserzeichen / Sendersymbole der TikTok-Downloads
-        frames = frames.copy()
         wm = WM_BOXES.get(en)
-        for k in range(len(frames)):
-            bgr = np.ascontiguousarray(frames[k][:, :, ::-1])
+        for k in range(len(arr)):
+            bgr = np.ascontiguousarray(arr[k][:, :, ::-1])
             if wm and t0 < wm[0]:
                 bgr = clean_src(bgr, wm[1])
             if en in ('C', 'D'):
                 bgr = remove_mtv(bgr)
-            frames[k] = bgr[:, :, ::-1]
+            arr[k] = bgr[:, :, ::-1]
+    want = np.clip(want, float(times[0]), float(times[-1]))
+    frames, _ = resample(arr, times, want)
     H_, W_ = frames.shape[1:3]
     hint = (hint_frac[0] * W_, hint_frac[1] * H_)
     raw = track(list(frames), hint=hint, tracker=TRACKER, max_jump=0.35)
+    del frames
     fx, fy, fh = smooth_track(want, raw, sigma_s=0.2)
     found = int((~np.isnan(raw[:, 0])).sum())
-    return dict(frames=frames, times=want, fx=fx, fy=fy, fh=fh, safe=(0, 0, W_, H_), found=found, total=len(frames),
-                kind='screen' if en in SCREEN else 'clip', real=len(keep))
+    return dict(real=arr, real_t=times, times=want, fx=fx, fy=fy, fh=fh, safe=(0, 0, W_, H_), found=found, total=len(want),
+                kind='screen' if en in SCREEN else 'clip', n_real=len(keep))
+
+
+class Source:
+    """Liefert den Quellbereich (alle Ausschnitte der Szene plus Rand) zu jeder Ausgabezeit: echte Bilder per KI hochgerechnet
+    (Real-ESRGAN) und leicht nachbearbeitet; liegt die Zeit zwischen zwei echten Bildern, ein KI-Zwischenbild (RIFE: Bewegungsfeld auf
+    den Originalbildern, angewendet auf die hochgerechneten Fassungen). Ohne KI: Clean-Filter und das bisherige Verfahren."""
+
+    def __init__(self, win, crops):
+        self.R, self.rt = win['real'], win['real_t']
+        H, W = self.R.shape[1:3]
+        m = 0.58
+        self.x0 = int(max(0, np.floor((crops[:, 0] - crops[:, 2] * m).min())))
+        self.y0 = int(max(0, np.floor((crops[:, 1] - crops[:, 2] * m).min())))
+        self.x1 = int(min(W, np.ceil((crops[:, 0] + crops[:, 2] * m).max())))
+        self.y1 = int(min(H, np.ceil((crops[:, 1] + crops[:, 2] * m).max())))
+        S_med = float(np.median(crops[:, 2]))
+        g = OUT / S_med                                                   # Ausgabepixel je Quellpixel
+        self.p = float(min(1.0, max(0.5, 1.6 * g / 4.0))) if USE_AI else 1.0
+        self.E = 4.0 * self.p if USE_AI else 1.0                         # Vergrößerung des Quellbereichs
+        self.k_out = S_med * self.E / OUT                                 # Pixel des Quellbereichs je Ausgabepixel
+        self.k_src = S_med / OUT
+        self.cache, self.fcache = {}, {}
+
+    def roi(self, idx):
+        return np.ascontiguousarray(self.R[idx][self.y0:self.y1, self.x0:self.x1])
+
+    def enhanced(self, idx):
+        if idx not in self.cache:
+            r = self.roi(idx)
+            if USE_AI:
+                from realesrgan import upscale
+                if self.p < 0.999:
+                    r = cv2.resize(r, (int(round(r.shape[1] * self.p)), int(round(r.shape[0] * self.p))), interpolation=cv2.INTER_AREA)
+                big = upscale(r, denoise=AI_DENOISE)
+                self.cache[idx] = polish(big, self.k_out, smooth=False, sharp=0.35, micro=0.15)
+            else:
+                self.cache[idx] = polish(r, self.k_src)
+        return self.cache[idx]
+
+    def at(self, tw):
+        rt = self.rt
+        j = int(np.searchsorted(rt, tw))
+        for c in (j, j - 1):
+            if 0 <= c < len(rt) and abs(rt[c] - tw) <= 0.0025:
+                return self.enhanced(c)
+        if j <= 0:
+            return self.enhanced(0)
+        if j >= len(rt):
+            return self.enhanced(len(rt) - 1)
+        a, b = j - 1, j
+        w = float((tw - rt[a]) / (rt[b] - rt[a]))
+        if not USE_AI:
+            from slowmo import midframe
+            return polish(midframe(self.roi(a), self.roi(b), t=w), self.k_src)
+        from rife import flow_mask, apply_flow
+        key = (a, round(w, 3))
+        if key not in self.fcache:
+            ra, rb = self.roi(a), self.roi(b)
+            sc = min(1.0, 760.0 / max(ra.shape[:2]))
+            if sc < 0.999:
+                size = (int(round(ra.shape[1] * sc)), int(round(ra.shape[0] * sc)))
+                ra, rb = cv2.resize(ra, size, interpolation=cv2.INTER_AREA), cv2.resize(rb, size, interpolation=cv2.INTER_AREA)
+            self.fcache[key] = flow_mask(ra, rb, w)
+        flow, mask = self.fcache[key]
+        return apply_flow(self.enhanced(a), self.enhanced(b), flow, mask)
+
+    def to_local(self, crops):
+        """Ausschnitte (Quellkoordinaten) in Koordinaten des (hochgerechneten) Quellbereichs"""
+        out = crops.astype(float).copy()
+        out[:, 0] = (out[:, 0] - self.x0) * self.E
+        out[:, 1] = (out[:, 1] - self.y0) * self.E
+        out[:, 2] = out[:, 2] * self.E
+        return out
 
 
 _MTV = None
@@ -441,8 +518,8 @@ def zoom_curve(zoom, a, b):
 def crop_geometry(win, f_t, yf, a, b):
     """Grundausschnitt je Ausgabebild: Mitte (cx, cy) und Seitenlänge S. Gesicht waagerecht in der Mitte, Höhe und Größe wie in der
     Vorlage (soweit die Quelle es erlaubt), immer im sicheren Bereich. Die Kamerabewegung kommt danach dazu (camera_path)."""
-    n = b - a
-    sl = slice(PAD, PAD + n)
+    n = (b - a) * SUB
+    sl = slice(PAD * SUB, PAD * SUB + n)
     fx, fy, fh = win['fx'][sl].astype(float), win['fy'][sl].astype(float), win['fh'][sl].astype(float)
     x0, y0, x1, y1 = win['safe']
     fh_med = float(np.median(fh))
@@ -492,6 +569,22 @@ def camera_path(a, b, zoom):
     return Z, np.clip(T, -0.6 * 576, 0.6 * 576)
 
 
+def camera_path_out(a, b, zoom):
+    """Kameraweg im Ausgabetakt: die Werte je Vorlagenbild weich (PCHIP, ohne Überschwingen) auf die Zwischenzeiten gelegt"""
+    Z, T = camera_path(a, b, zoom)
+    if SUB == 1:
+        return Z, T
+    from scipy.interpolate import PchipInterpolator
+    n = b - a
+    k = np.arange(n)
+    kk = np.arange(n * SUB) / float(SUB)
+    lz = PchipInterpolator(k, np.log(Z), extrapolate=True)(kk)
+    tx = PchipInterpolator(k, T[:, 0], extrapolate=True)(kk)
+    ty = PchipInterpolator(k, T[:, 1], extrapolate=True)(kk)
+    Zo = np.exp(lz)
+    return Zo / min(1.0, Zo.min()), np.stack([tx, ty], 1)
+
+
 def camera_crops(cx, cy, S, Z, T, safe):
     """Grundausschnitt + Kamerabewegung. Läuft der Ausschnitt dabei aus der Quelle (Wischer), wird etwas näher herangezoomt statt
     gespiegelte Ränder zu zeigen; dieser Zusatzzoom verläuft weich über die Nachbarbilder."""
@@ -512,7 +605,7 @@ def camera_crops(cx, cy, S, Z, T, safe):
                 break
             f *= 1.02
         need[k] = f
-    f_s = gaussian_filter1d(maximum_filter1d(need, 7), 2.5) if n > 1 else need     # Zusatzzoom über mehrere Bilder verteilen (kein Ruck)
+    f_s = gaussian_filter1d(maximum_filter1d(need, 7 * SUB), 2.5 * SUB) if n > 1 else need     # Zusatzzoom über mehrere Bilder verteilen (kein Ruck)
     f_s = np.maximum(f_s, need)
     out = []
     for k in range(n):
@@ -552,14 +645,14 @@ def warp_motion(img_rgb, crops, k, n_max=28):
     return np.clip(acc / N + 0.5, 0, 255).astype(np.uint8), N
 
 
-def polish(img_rgb, k):
+def polish(img_rgb, k, smooth=True, sharp=1.0, micro=0.35):
     """„Clean“-Filter (Wunsch: „wie geleckt“): Rauschen und Kompressionsblöcke kantenerhaltend glätten, feine Kanten nachschärfen,
     lokaler Kontrast (Klarheit), leichte Kontrastkurve und ein weicher Glanz auf hellen Stellen. k = Quellpixel je Ausgabepixel
     (die Stärken sind für das 1080er Bild gewählt und werden auf die Quelle umgerechnet)."""
-    x = cv2.bilateralFilter(img_rgb, 0, 12, max(0.8, 3.0 * k))
+    x = cv2.bilateralFilter(img_rgb, 0, 12, max(0.8, 3.0 * k)) if smooth else img_rgb
     f = x.astype(np.float32)
-    f = f + 1.0 * (f - cv2.GaussianBlur(f, (0, 0), max(0.5, 1.4 * k)))
-    f = f + 0.35 * (f - cv2.GaussianBlur(f, (0, 0), max(0.4, 0.8 * k)))
+    f = f + sharp * (f - cv2.GaussianBlur(f, (0, 0), max(0.5, 1.4 * k)))
+    f = f + micro * (f - cv2.GaussianBlur(f, (0, 0), max(0.4, 0.8 * k)))
     lab = cv2.cvtColor(np.clip(f / 255.0, 0, 1).astype(np.float32), cv2.COLOR_RGB2LAB)
     Lc = lab[..., 0]
     Lc = Lc + 0.35 * (Lc - cv2.GaussianBlur(Lc, (0, 0), max(2.0, 22 * k)))
@@ -606,51 +699,50 @@ def special(i):
 
 
 def scene_frames(sc, p):
-    """Alle Ausgabebilder (BGR, 1080x1080) einer Szene: Ausschnitt, Helligkeit/Farbe/Schärfe je Bild aus der Vorlage, Sonder-Übergänge"""
+    """Alle Ausgabebilder (BGR, 1080x1080) einer Szene im Ausgabetakt (SUB Bilder je Vorlagenbild): Ausschnitt mit der Kamerabewegung
+    der Vorlage und Bewegungsunschärfe, Quelle per KI hochgerechnet (Zwischenbilder per KI), Helligkeit/Farbe/Schärfe je Bild aus der
+    Vorlage, Sonder-Übergänge. Rückgabe: {Ausgabebild j: Bild}, Vorlagenbild zu j ist a + j // SUB."""
     name, a, b, f_t, yf, zoom = sc
     n = b - a
+    no = n * SUB
     win = load_window(p['entry'], p['t0'], n, p['hint'])
     cx, cy, S, info = crop_geometry(win, f_t, yf, a, b)
-    Z, T = camera_path(a, b, zoom)
+    Z, T = camera_path_out(a, b, zoom)
     crops = camera_crops(cx, cy, S, Z, T, win['safe'])
     up = OUT / float(np.median(crops[:, 2]))
-    # Clean-Filter auf den benötigten Bereich der Quelle (alle Ausschnitte der Szene plus Rand), in Quellauflösung
-    H_, W_ = win['frames'].shape[1:3]
-    rx0 = int(max(0, np.floor(min(crops[:, 0] - crops[:, 2] * 0.6))))
-    ry0 = int(max(0, np.floor(min(crops[:, 1] - crops[:, 2] * 0.6))))
-    rx1 = int(min(W_, np.ceil(max(crops[:, 0] + crops[:, 2] * 0.6))))
-    ry1 = int(min(H_, np.ceil(max(crops[:, 1] + crops[:, 2] * 0.6))))
-    kq = float(np.median(crops[:, 2])) / OUT
-    roi_crops = crops - np.array([rx0, ry0, 0.0])
+    src = Source(win, crops)
+    lcrops = src.to_local(crops)
+    tw = win['times'][PAD * SUB: PAD * SUB + no]
+    ref = lambda j: a + j // SUB                                          # Vorlagenbild zu Ausgabebild j
     idx = list(range(a, b))
-    # --- Stufe 1: Ausschnitt, Nachschärfen je nach Vergrößerung, Helligkeit je Bild der Vorlage
+    # --- Stufe 1: Ausschnitt mit Kamerabewegung und Bewegungsunschärfe, Helligkeit je Bild der Vorlage
     steady = [i for i in idx if not special(i) and GX_R[i] >= 0.85 * np.median(GX_R[[j for j in idx if not special(j)]])]
     if not steady:
         steady = [i for i in idx if not special(i)]
     L_steady = float(np.median(L_R[steady]))
     raw, raw_small, Ls, mb_count = {}, {}, {}, {}
-    for i in idx:
-        k = i - a
+    for j in range(no):
+        i = ref(j)
         if i in BLACK:
             continue
-        src = polish(np.ascontiguousarray(win['frames'][PAD + k][ry0:ry1, rx0:rx1]), kq)
-        img, nmb = warp_motion(src, roi_crops, k)
-        mb_count[i] = nmb
-        raw[i] = img
-        raw_small[i] = small_of(img)
-        Ls[i] = mean_L_lut(raw_small[i], lut_gain(1.0))
-    # Szenenmodus: soll die Szene deutlich dunkler werden als die Quelle, Lichtkegel um das Gesicht (sonst Verstärkung)
+        img, nmb = warp_motion(src.at(float(tw[j])), lcrops, j)
+        mb_count[j] = nmb
+        raw[j] = img
+        raw_small[j] = small_of(img)
+        Ls[j] = mean_L_lut(raw_small[j], lut_gain(1.0))
+    src.cache.clear()
     ratio = L_steady / max(float(np.median(list(Ls.values()))), 1.0)
     mode = 'spot' if ratio < SPOT_BELOW else 'gain'
     imgs, smalls = {}, {}
-    for i in raw:
+    for j in raw:
+        i = ref(j)
         Lt = L_steady if (i in VEIL_FRAMES or i in CURTAIN) else float(L_R[i])
-        imgs[i] = match_L(raw[i], raw_small[i], Lt, yf, mode)
-        smalls[i] = small_of(imgs[i])
+        imgs[j] = match_L(raw[j], raw_small[j], Lt, yf, mode)
+        smalls[j] = small_of(imgs[j])
     del raw, raw_small
     # --- Stufe 2: Farbe. Szenenfarbe teilweise an die Vorlage angleichen, Farbblitze/Schwarz-Weiß je Bild wie in der Vorlage
-    ok = [i for i in idx if i in imgs and i not in BW and not special(i)]
-    st = np.array([lab_stats(smalls[i]) for i in ok]) if ok else np.zeros((1, 4))
+    ok = [j for j in imgs if ref(j) not in BW and not special(ref(j))]
+    st = np.array([lab_stats(smalls[j]) for j in ok]) if ok else np.zeros((1, 4))
     Cn = float(np.median(st[:, 1]))
     cidx = [i for i in idx if i not in BW and not special(i) and C_R[i] >= 1.0]
     Ct_med = float(np.median(C_R[cidx])) if cidx else Cn
@@ -659,35 +751,31 @@ def scene_frames(sc, p):
     ha, hb = TAB['hue'][name]
     da = float(np.clip(0.25 * (ha - am), -4, 4))
     db = float(np.clip(0.25 * (hb - bm), -4, 4))
-    for i in list(imgs):
+    for j in list(imgs):
+        i = ref(j)
         if i in BW:
             c, d_a, d_b = 0.0, 0.0, 0.0
         elif special(i):
             c, d_a, d_b = s_scene, da, db
         else:
             c, d_a, d_b = s_scene * float(np.clip(C_R[i] / max(Ct_med, 1.0), 0.0, 1.6)), da, db
-        imgs[i] = colorize(imgs[i], c, d_a, d_b)
-        smalls[i] = small_of(imgs[i])
-    # --- Stufe 3: Unschärfe der Vorlage (waagerecht/senkrecht getrennt) übertragen, relativ zur Schärfe der Szene
-    base = [i for i in steady if i in imgs and mb_count.get(i, 1) <= 3] or [i for i in steady if i in imgs]
-    bgx = float(np.median([edge_xy(smalls[i])[0] for i in base])) if base else 1.0
-    bgy = float(np.median([edge_xy(smalls[i])[1] for i in base])) if base else 1.0
-    bgg = float(np.median([edge_g(smalls[i]) for i in base])) if base else 1.0
+        imgs[j] = colorize(imgs[j], c, d_a, d_b)
+        smalls[j] = small_of(imgs[j])
+    # --- Stufe 3: Rest-Unschärfe der Vorlage (waagerecht/senkrecht getrennt), relativ zur Schärfe der Szene
+    base = [j for j in imgs if ref(j) in steady and mb_count.get(j, 1) <= 3] or [j for j in imgs if ref(j) in steady]
+    bgx = float(np.median([edge_xy(smalls[j])[0] for j in base])) if base else 1.0
+    bgy = float(np.median([edge_xy(smalls[j])[1] for j in base])) if base else 1.0
+    bgg = float(np.median([edge_g(smalls[j]) for j in base])) if base else 1.0
     gxs = float(np.median(GX_R[steady]))
     gys = float(np.median(GY_R[steady]))
     gs = float(np.median(G_R[steady]))
-    blur_log = {}
-    plan_blur = {}                                                         # Bild -> (Art, Ziel)
-    for i in list(imgs):
+    plan_blur = {}
+    for i in idx:
         if special(i):
             continue
         rx, ry, rg = min(1.0, GX_R[i] / gxs), min(1.0, GY_R[i] / gys), min(1.0, G_R[i] / gs)
         if min(rx, ry) < BLUR_MAX_RATIO:
-            if ry / max(rx, 1e-3) >= 1.45:                               # Schwenk: waagerecht viel stärker als senkrecht
-                plan_blur[i] = ('xy', rx, ry, rg)
-            else:                                                         # Tiefenunschärfe: in alle Richtungen gleich
-                plan_blur[i] = ('iso', rx, ry, rg)
-    # Tiefenunschärfe: Ziel-Schärfeverhältnis über aufeinanderfolgende Bilder weich verlaufen lassen (Schärfe wandert gleichmäßig)
+            plan_blur[i] = ['xy' if ry / max(rx, 1e-3) >= 1.45 else 'iso', rx, ry, rg]
     iso = sorted(i for i, v in plan_blur.items() if v[0] == 'iso')
     for run in _runs(iso):
         if len(run) >= 3:
@@ -695,20 +783,27 @@ def scene_frames(sc, p):
             sm = rg_.copy()
             sm[1:-1] = 0.25 * rg_[:-2] + 0.5 * rg_[1:-1] + 0.25 * rg_[2:]
             for i, v in zip(run, sm):
-                plan_blur[i] = ('iso', plan_blur[i][1], plan_blur[i][2], float(v))
-    for i, (kind, rx, ry, rg) in plan_blur.items():
-        if kind == 'xy':
-            imgs[i], sig = match_blur(imgs[i], smalls[i], bgx * rx, bgy * ry)
-        else:
-            imgs[i], sig = match_blur_iso(imgs[i], smalls[i], bgg * rg)
-        blur_log[i] = (round(rx, 2), round(ry, 2), round(sig[0], 1), round(sig[1], 1))
-    # --- Stufe 4: Sonder-Übergänge
-    out = {}
-    for i in idx:
-        if i in BLACK:
-            out[i] = np.zeros((OUT, OUT, 3), np.uint8)
+                plan_blur[i][3] = float(v)
+    blur_log = {}
+    for j in list(imgs):
+        i = ref(j)
+        if i not in plan_blur:
             continue
-        img = imgs[i]
+        kind, rx, ry, rg = plan_blur[i]
+        if kind == 'xy':
+            imgs[j], sig = match_blur(imgs[j], smalls[j], bgx * rx, bgy * ry)
+        else:
+            imgs[j], sig = match_blur_iso(imgs[j], smalls[j], bgg * rg)
+        if j % SUB == 0:
+            blur_log[i] = (round(rx, 2), round(ry, 2), round(sig[0], 1), round(sig[1], 1))
+    # --- Stufe 4: Sonder-Übergänge (gelten für alle Ausgabebilder eines Vorlagenbilds)
+    out = {}
+    for j in range(no):
+        i = ref(j)
+        if i in BLACK:
+            out[j] = np.zeros((OUT, OUT, 3), np.uint8)
+            continue
+        img = imgs[j]
         if i in VEIL_FRAMES:
             at, ab = TAB['veil'][str(i)]
             img = veil(img, at, ab, y_from=OUT // 2 if i in (166, 323) else 0)
@@ -721,11 +816,12 @@ def scene_frames(sc, p):
             else:
                 img[:, xs:] = 0
             img = match_L(img, small_of(img), float(L_R[i]), yf, 'gain')            # sichtbarer Teil so hell wie in der Vorlage
-        out[i] = img
-    log = dict(entry=p['entry'], t0=p['t0'], found='%d/%d' % (win['found'], win['total']), real=win['real'], face_frac=round(info['face_frac'], 2),
-               side=round(float(np.median(crops[:, 2]))), safe_max=round(info['smax']), up=round(up, 2), L_steady=round(L_steady, 1),
-               zoom=(round(float(Z.min()), 2), round(float(Z.max()), 2)), shift=round(float(np.abs(T).max())), mblur=max(mb_count.values() or [1]),
-               s_scene=round(s_scene, 2), hue=(round(da, 1), round(db, 1)), mode=mode, ratio=round(ratio, 2), blur=blur_log)
+        out[j] = img
+    log = dict(entry=p['entry'], t0=p['t0'], found='%d/%d' % (win['found'], win['total']), real=win['n_real'], face_frac=round(info['face_frac'], 2),
+               side=round(float(np.median(crops[:, 2]))), safe_max=round(info['smax']), up=round(up, 2), ki_scale=round(src.E, 2),
+               L_steady=round(L_steady, 1), zoom=(round(float(Z.min()), 2), round(float(Z.max()), 2)), shift=round(float(np.abs(T).max())),
+               mblur=max(mb_count.values() or [1]), s_scene=round(s_scene, 2), hue=(round(da, 1), round(db, 1)), mode=mode,
+               ratio=round(ratio, 2), blur=blur_log)
     return out, log
 
 
@@ -750,19 +846,20 @@ def main():
             frames, log = scene_frames(sc, plan[sc[0]])
             keys = sorted(frames)
             sel = keys[::max(1, len(keys) // 8)][:9]
-            strip = np.hstack([cv2.resize(add_logo(frames[i], i), (240, 240), interpolation=cv2.INTER_AREA) for i in sel])
-            for j, i in enumerate(sel):
-                cv2.putText(strip, str(i), (j * 240 + 4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
+            strip = np.hstack([cv2.resize(add_logo(frames[j], sc[1] + j // SUB), (240, 240), interpolation=cv2.INTER_AREA) for j in sel])
+            for q, j in enumerate(sel):
+                cv2.putText(strip, '%d.%d' % (sc[1] + j // SUB, j % SUB), (q * 240 + 4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
             cv2.imwrite(WORK + 'check/szene_%s.jpg' % sc[0], strip, [cv2.IMWRITE_JPEG_QUALITY, 90])
-            np.savez_compressed(WORK + 'check/szene_%s.npz' % sc[0], **{str(i): frames[i] for i in keys})
-            print(sc[0], '%.1f s' % (time.time() - t), log, flush=True)
+            np.savez_compressed(WORK + 'check/szene_%s.npz' % sc[0], **{'%d_%d' % (sc[1] + j // SUB, j % SUB): frames[j] for j in keys})
+            print(sc[0], '%.1f s' % (time.time() - t), {k: v for k, v in log.items() if k != 'blur'}, flush=True)
         return
     out_path = mode
     wav = ensure_audio()
     n_audio = 16.63
-    cmd = ['ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', '%dx%d' % (OUT, OUT), '-r', '30', '-i', '-',
-           '-i', wav, '-map', '0:v', '-map', '1:a', '-t', '%.4f' % (N_TOTAL / FPS),
-           '-af', 'atrim=end=%.3f,afade=t=out:st=%.3f:d=0.18,apad=whole_dur=%.4f' % (n_audio, n_audio - 0.2, N_TOTAL / FPS),
+    dur = N_TOTAL / FPS
+    cmd = ['ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', '%dx%d' % (OUT, OUT), '-r', str(FPS_OUT), '-i', '-',
+           '-i', wav, '-map', '0:v', '-map', '1:a', '-t', '%.4f' % dur,
+           '-af', 'atrim=end=%.3f,afade=t=out:st=%.3f:d=0.18,apad=whole_dur=%.4f' % (n_audio, n_audio - 0.2, dur),
            '-c:v', 'libx264', '-preset', 'slow', '-crf', '16', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k',
            '-movflags', '+faststart', out_path]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
@@ -773,37 +870,41 @@ def main():
     for sc in SCENES:
         t = time.time()
         frames, log = scene_frames(sc, plan[sc[0]])
-        for i in range(sc[1], sc[2]):
-            proc.stdin.write(add_logo(frames[i], i).tobytes())
+        for j in range((sc[2] - sc[1]) * SUB):
+            i = sc[1] + j // SUB
+            proc.stdin.write(add_logo(frames[j], i).tobytes())
             written += 1
             if LOOP_FROM <= i < LOOP_TO:
-                fmain.write(frames[i].tobytes())                             # ohne Zeichen (kommt beim Schreiben dazu)
-        print('%s fertig (%.0f s): %s' % (sc[0], time.time() - t, {k: v for k, v in log.items() if k != 'blur'}), flush=True)
+                fmain.write(frames[j].tobytes())                             # ohne Zeichen (kommt beim Schreiben dazu)
+        del frames
+        print('%s fertig (%.0f s, gesamt %.0f s): %s' % (sc[0], time.time() - t, time.time() - t_all, {k: v for k, v in log.items() if k != 'blur'}), flush=True)
         if log['blur']:
             print('     Unschärfe je Bild (rx, ry, sigma x, sigma y):', log['blur'], flush=True)
     fmain.close()
-    assert written == LOOP_TO + 1, written                                  # Bild 0-323
-    n_main = LOOP_TO - LOOP_FROM
+    assert written == (LOOP_TO + 1) * SUB, written                          # Bild 0-323
+    n_main = (LOOP_TO - LOOP_FROM) * SUB
     fsize = OUT * OUT * 3
     with open(main_raw, 'rb') as f:                                          # Bild 324-479: Hauptteil noch einmal
         for k in range(n_main):
             img = np.frombuffer(f.read(fsize), np.uint8).reshape(OUT, OUT, 3)
-            proc.stdin.write(add_logo(img, LOOP_FROM + LOOP_OFF + k).tobytes())
+            proc.stdin.write(add_logo(img, LOOP_FROM + LOOP_OFF + k // SUB).tobytes())
             written += 1
         f.seek((n_main - 1) * fsize)                                         # Bild 480: letztes Hauptteil-Bild unter dem Schleier
         last = np.frombuffer(f.read(fsize), np.uint8).reshape(OUT, OUT, 3)
     at, ab = TAB['veil']['480']
-    proc.stdin.write(add_logo(veil(last, at, ab), 480).tobytes())
-    written += 1
+    for _ in range(SUB):
+        proc.stdin.write(add_logo(veil(last, at, ab), 480).tobytes())
+        written += 1
     for i in range(481, N_TOTAL):                                            # Bild 481-500: weiß, Grau-Verlauf, schwarz
         g = gray_for_L(float(L_R[i])) if L_R[i] >= 1 else 0
-        proc.stdin.write(np.full((OUT, OUT, 3), g, np.uint8).tobytes())
-        written += 1
+        for _ in range(SUB):
+            proc.stdin.write(np.full((OUT, OUT, 3), g, np.uint8).tobytes())
+            written += 1
     proc.stdin.close()
     proc.wait()
-    assert written == N_TOTAL, written
+    assert written == N_TOTAL * SUB, written
     os.remove(main_raw)
-    print('fertig: %s (%d Bilder, %.0f s)' % (out_path, written, time.time() - t_all))
+    print('fertig: %s (%d Bilder, %d fps, KI %s, %.0f s)' % (out_path, written, FPS_OUT, 'an' if USE_AI else 'aus', time.time() - t_all))
 
 
 if __name__ == '__main__':

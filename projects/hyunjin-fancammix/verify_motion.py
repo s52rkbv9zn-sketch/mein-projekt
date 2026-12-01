@@ -9,7 +9,7 @@ import cv2
 HERE = os.path.dirname(os.path.abspath(__file__)) + '/'
 EDIT = sys.argv[1]
 REFM = {int(k): v for k, v in json.load(open(HERE + 'ref_motion.json')).items()}
-r = subprocess.run(['ffmpeg', '-v', 'error', '-i', EDIT, '-vf', 'scale=576:576:flags=area,format=gray', '-fps_mode', 'passthrough', '-f', 'rawvideo',
+r = subprocess.run(['ffmpeg', '-v', 'error', '-i', EDIT, '-vf', 'fps=30:start_time=0,scale=576:576:flags=area,format=gray', '-fps_mode', 'passthrough', '-f', 'rawvideo',
                     '-pix_fmt', 'gray', '-'], capture_output=True).stdout
 E = np.frombuffer(r, np.uint8).reshape(-1, 576, 576)
 DIS = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
