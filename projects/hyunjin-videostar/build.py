@@ -13,6 +13,7 @@ Voraussetzungen (im Projekt enthalten bzw. aus den Uploads zu erzeugen):
   plan.txt       Ergebnis der Auswahl (welcher Clip, welcher Ausschnitt je Szene)
 """
 import numpy as np, cv2, subprocess, sys, os
+from scipy.ndimage import gaussian_filter1d
 
 W = os.path.dirname(os.path.abspath(__file__)) + '/'
 UP = '/root/.claude/uploads/76d9ce0a-98dc-58e6-a780-8724a9822ba8/'
@@ -114,6 +115,8 @@ def window_candidates(key, length, t_h, Lrng=(85, 190), smin=0.7, hmin=0.6):
     for s in range(0, N - length + 1):
         if cs[s + length] - cs[s] == length:
             seg = d[s:s + length]
+            if np.abs(seg[:, 0] - np.median(seg[:, 0])).max() > 30 or np.abs(seg[:, 1] - np.median(seg[:, 1])).max() > 30:
+                continue                              # Gesicht springt (zwei Personen): kein ruhiger Ausschnitt
             size_f = np.exp(-np.abs(np.log(seg[:, 2] / t_h)) * 1.5)
             cen_f = float(np.exp(-abs(np.median(seg[:, 0]) - 288.0) / 100.0))   # Gesicht möglichst mittig
             q = float(np.mean(size_f) * min(1.3, np.mean(seg[:, 4]) / G75[key]) * cen_f)
@@ -180,15 +183,19 @@ def decode_window(key, s0, length):
     return arr
 
 
-def warp_window(frames, key, p_s, h_s, p_t, h_t):
+def warp_window(frames, key, seg, p_t, h_t):
+    """Kamera folgt dem Gesicht Bild für Bild: Gesichtsdaten der Quelle (cx, cy, Höhe) geglättet, Ziel Mitte/Höhe."""
     W_src, H_src = SRC_SIZE[SRC[key]['kind']]
-    k = max(1.0, h_t / h_s)
-    S = 576.0 / k
-    ox = min(max(p_s[0] - p_t[0] / k, 0.0), W_src - S)
-    oy = min(max(p_s[1] - p_t[1] / k, 0.0), H_src - S)
-    M = np.array([[k, 0, -k * ox], [0, k, -k * oy]], np.float32)
+    cx = gaussian_filter1d(seg[:, 0].astype(float), 3.0, mode='nearest')
+    cy = gaussian_filter1d(seg[:, 1].astype(float), 3.0, mode='nearest')
+    hh = gaussian_filter1d(seg[:, 2].astype(float), 3.0, mode='nearest')
     out = []
-    for f in frames:
+    for t, f in enumerate(frames):
+        k = max(1.0, h_t / hh[t])
+        S = 576.0 / k
+        ox = min(max(cx[t] - p_t[0] / k, 0.0), W_src - S)
+        oy = min(max(cy[t] - p_t[1] / k, 0.0), H_src - S)
+        M = np.array([[k, 0, -k * ox], [0, k, -k * oy]], np.float32)
         f = clean_src(f, SRC[key]['wm'])
         out.append(cv2.warpAffine(f, M, (576, 576), flags=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC,
                                   borderMode=cv2.BORDER_REPLICATE))
@@ -301,7 +308,7 @@ def main():
         key, s0, length, p_s, h_s, q = plan[j]
         frames = decode_window(key, s0, length)
         p_t = shot_target(a, b)
-        warped = warp_window(frames, key, p_s, h_s, (p_t[0], p_t[1]), p_t[2])
+        warped = warp_window(frames, key, SP[key][s0:s0 + len(frames)], (p_t[0], p_t[1]), p_t[2])
         st = np.array([stats_lab(w) for w in warped])
         Lsrc, Csrc = float(np.median(st[:, 0])), float(np.median(st[:, 1]))
         am_src, bm_src = float(np.median(st[:, 2])), float(np.median(st[:, 3]))

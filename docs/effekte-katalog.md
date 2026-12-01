@@ -729,3 +729,10 @@ Der Takt der Vorlage ist 19,3 Bilder (0,64 s). Auf jedem Takt passiert ein Effek
 * **Messung v7 gegen Vorlage (Bild für Bild, gleiche Messung wie im Renderer):** Helligkeit im Mittel 3,3 Punkte Abweichung (Versatz +1,6), Schärfe Median 0,91 der Vorlage. Schwarze Blitze, Grau-Stellen, Unschärfe und Kreise liegen auf denselben Bildern wie in der Vorlage.
 * **Grenze:** Die Vorlage zeigt einige Szenen aus der Weite (Gesicht 60–80 Pixel hoch). Die Clips sind meist Nahaufnahmen (Gesicht 90–200 Pixel). Verkleinern geht nicht, deshalb sind diese Szenen näher dran. Die Clips haben dafür keine passenden weiten Einstellungen.
 * **Alter Messfehler:** Eine Helligkeitsmessung nach Y (RGB-Gewichtung, ganzes Bild) zeigte 14 Punkte Unterschied. Das war ein Messfehler, die Renderer-Messung (Lab, obere 460 Zeilen) zeigt 4 Punkte. Die Messung muss immer dieselbe sein wie beim Renderer.
+* **Version 8 bis 11 (neue Clips B, C, D, M; Vorlage unverändert):**
+  * Die hochgeladenen Clips B, C, D und M sind bitgleich mit den bisherigen. `Hyunjin_Dior_Edit.mp4` ist unser altes Dior-Edit (Clips D und B mit den alten Effekten) und wird nicht als Quelle verwendet.
+  * Schnittbilder bildgenau: 47, 67, 86, 105, 125, 145, 183, 201, 221, 240, 259, 279, 299, Logo ab 335.
+  * Ausschnitt: Nur Fenster mit ruhigem Gesicht (eine Person, springt nicht) werden gewählt. Die Kamera folgt dem Gesicht Bild für Bild (Gesichtsdaten geglättet). Ergebnis: Gesicht im Mittel 20 px von der Mitte.
+  * Clip C ist sehr dunkel (Helligkeit im Mittel 46 von 255). Aufgehellt auf die Helligkeit der Vorlage brennen die Lichter aus. Deshalb nicht verwendet.
+  * Messung v11: Helligkeit 3,4 Punkte Abweichung, Schärfe 0,91 der Vorlage, Blitze, Grau und Kreise auf denselben Bildern.
+  * Grenze: Viele Szenen der Vorlage zeigen die Person aus der Weite, die Clips sind Nahaufnahmen. Dort ist das Gesicht 1,5- bis 3-mal so groß wie im Original. Verkleinern geht nicht, ohne schwarze Ränder.
