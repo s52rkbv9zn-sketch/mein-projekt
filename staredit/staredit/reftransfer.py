@@ -40,31 +40,48 @@ def _cover(M, h):
     return hi
 
 
-def smooth_path(d, sigma=1.4):
-    """Kamerabahn einer Szene aus Einzelbild-Bewegungen (dx, dy, Zoom, Drehung): einzelne Ausreißer entfernen,
-    aufsummieren, Zittern glätten (große Bewegungen wie Zoom-Stöße und Wischer bleiben). Gibt je Bild
-    (x, y, Zoom, Drehung) relativ zum Szenenanfang zurück."""
-    from scipy.ndimage import gaussian_filter1d, median_filter
-    d = np.array(d, np.float64).reshape(-1, 4)
-    m = len(d)
-    if m == 0:
+def smooth_path(d):
+    """Kamerabahn einer Szene aus Einzelbild-Bewegungen (dx, dy, Zoom, Drehung[, Restfehler]).
+    Nur isolierte, unsicher gemessene Ausreißer werden entfernt; kleines Zittern wird stark geglättet, schnelle
+    gleichmäßige Bewegungen (Zoom-Stoß, Wischer, auch 1-2 Bilder lang, auch direkt vor dem Schnitt) bleiben erhalten.
+    Gibt je Bild (x, y, Zoom, Drehung) relativ zum Szenenanfang zurück."""
+    from scipy.ndimage import gaussian_filter1d
+    d = np.array(d, np.float64)
+    if d.ndim != 2 or len(d) == 0:
         return []
+    m = len(d)
+    res = d[:, 4].copy() if d.shape[1] > 4 else np.zeros(m)
+    d = d[:, :4].copy()
     d[0] = [0.0, 0.0, 1.0, 0.0]
-    v = np.stack([d[:, 0], d[:, 1], np.log(np.clip(d[:, 2], 0.5, 2.0)), d[:, 3]], 1)
-    if m >= 3:
-        v = median_filter(v, size=(3, 1), mode='nearest')          # Einzelbild-Ausreißer (Messfehler in Unschärfe)
+    v = np.stack([d[:, 0], d[:, 1], np.log(np.clip(d[:, 2], 0.5, 2.0)), d[:, 3] / 50.0], 1)
+    mag = np.abs(v).sum(axis=1)
+    moving = mag > 0
+    if moving.sum() >= 3:
+        lim = 2.5 * float(np.median(res[moving])) + 0.002
+        for i in range(1, m):
+            nb = [mag[j] for j in (i - 1, i + 1) if 0 <= j < m]
+            if res[i] > lim and mag[i] > 0.02 and all(x < 0.3 * mag[i] for x in nb):
+                v[i] = 0.0                                     # einzelner Messfehler
     p = np.cumsum(v, axis=0)
     if m >= 4:
-        p = gaussian_filter1d(p, sigma, axis=0, mode='nearest')    # Zittern weg, Bewegungen weich
+        k = 6                                                  # Enden linear fortsetzen: letzte Bewegung nicht abschwächen
+        pre = p[0] - (p[1] - p[0]) * np.arange(k, 0, -1)[:, None]
+        post = p[-1] + (p[-1] - p[-2]) * np.arange(1, k + 1)[:, None]
+        pp = np.vstack([pre, p, post])
+        calm = gaussian_filter1d(pp, 2.0, axis=0)[k:-k]
+        light = gaussian_filter1d(pp, 0.6, axis=0)[k:-k]
+        speed = np.abs(np.gradient(light, axis=0)).sum(axis=1)
+        w = np.clip((speed - 0.003) / 0.006, 0.0, 1.0)[:, None]
+        p = calm * (1 - w) + light * w
     p -= p[0]
-    p[:, 2] = np.clip(p[:, 2], np.log(0.7), np.log(1.6))
-    return [(float(x), float(y), float(np.exp(lz)), float(r)) for x, y, lz, r in p]
+    p[:, 2] = np.clip(p[:, 2], np.log(0.6), np.log(1.8))
+    return [(float(x), float(y), float(np.exp(lz)), float(r * 50.0)) for x, y, lz, r in p]
 
 
 class RefTransfer:
     def __init__(self, prof, W, H, strength=1.0, parts=('motion', 'bars', 'blur', 'color'), shutter=0.75):
         self.p, self.W, self.H, self.s, self.parts, self.shutter = prof, W, H, float(strength), set(parts), shutter
-        self.darken, self.white, self.flash_max = 3.0, 92.0, 88.0          # Stimmung: etwas dunkler, Lichter nicht ausbrennen
+        self.darken, self.white, self.flash_max = 2.0, 92.0, 88.0          # Stimmung: etwas dunkler, Lichter nicht ausbrennen
         n = prof['n']
         h = H / float(W)
         cam = np.array(prof['cam'])
@@ -80,6 +97,17 @@ class RefTransfer:
             for j, i in enumerate(range(a0, a1)):
                 self.M[i] = mats[j] @ Z
                 self.Mprev[i] = (mats[j - 1] @ Z) if j > 0 else None
+        self.raw_fn = None                                                  # Bild ohne Übertragung (vom Compositor)
+        self._own = {}
+        self.scene_of = np.zeros(n, int)
+        self.rep = []
+        dark = prof['dark']
+        fxl = prof.get('fx') or [0.0] * n
+        for k, (a0, a1) in enumerate(zip(b[:-1], b[1:])):
+            self.scene_of[a0:a1] = k
+            ok = [i for i in range(a0, a1) if not dark[i] and fxl[i] < 0.5 and str(i) not in (prof.get('bars') or {})]
+            mid = (a0 + a1 - 1) / 2.0
+            self.rep.append(min(ok, key=lambda i: abs(i - mid)) if ok else None)
         self.tone = np.array(prof['tone'])
         self.fx = np.array(prof.get('fx') or [0.0] * n)
         self.rel = np.array(prof['rel'])
@@ -131,7 +159,7 @@ class RefTransfer:
             if min(rx, ry) < 0.9 and not self.p['dark'][i]:
                 out = self._blur(out, rx, ry, sharp0, self.bars.get(i))
         if 'color' in self.parts:
-            out = self._color(out, self.tone[i], self.fx[i], self.p['dark'][i])
+            out = self._color(out, self.tone[i], self.fx[i], self.p['dark'][i], self._scene_own(i))
         if self.s < 1.0:
             out = img * (1 - self.s) + out * self.s
         return np.clip(out, 0.0, 1.0)
@@ -183,16 +211,33 @@ class RefTransfer:
             return cv2.resize(sm, (self.W, self.H), interpolation=cv2.INTER_LINEAR)
         return cv2.GaussianBlur(img, (0, 0), sigmaX=max(0.01, sx), sigmaY=max(0.01, sy))
 
-    def _color(self, img, ref, fx, dark):
+    def _scene_own(self, i):
+        """Farbwerte des eigenen Bildes einmal je Szene (an einem ruhigen Bild der Szene gemessen): so bleibt die
+        Abbildung innerhalb der Szene gleich und nichts pumpt"""
+        if self.fx[i] >= 0.5 or self.p['dark'][i] or self.raw_fn is None:
+            return None
+        k = int(self.scene_of[i])
+        if k not in self._own:
+            r = self.rep[k]
+            if r is None:
+                self._own[k] = None
+            else:
+                raw = self.raw_fn(r / float(self.p['fps']))
+                sw = 256
+                self._own[k] = frame_tone(cv2.resize(raw, (sw, max(8, int(round(sw * self.H / self.W)))), interpolation=cv2.INTER_AREA))
+        return self._own[k]
+
+    def _color(self, img, ref, fx, dark, own=None):
         sw = 256
-        small = cv2.resize(img, (sw, max(8, int(round(sw * self.H / self.W)))), interpolation=cv2.INTER_AREA)
-        own = frame_tone(small)
+        if own is None:
+            small = cv2.resize(img, (sw, max(8, int(round(sw * self.H / self.W)))), interpolation=cv2.INTER_AREA)
+            own = frame_tone(small)
         qo, qr = np.array(own[:5]), np.array(ref[:5])
         qo = np.maximum.accumulate(qo + np.arange(5) * 1e-3)
         if not dark and fx < 0.5:
             # normale Bilder: Stimmung der Vorlage (Schwarzpunkt, Kontrast), aber nicht heller als das eigene Bild,
             # eher etwas dunkler und ohne ausgebrannte Lichter
-            sh = np.clip(qr - qo, -14.0, 2.0) - self.darken
+            sh = np.clip(qr - qo, -8.0, 2.0) - self.darken
             sh[0] = float(np.clip(qr[0] - qo[0], -6.0, 8.0))           # leichter Fade im Schwarz
             qr = qo + sh
             qr[4] = min(qr[4], self.white)

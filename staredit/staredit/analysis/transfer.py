@@ -28,21 +28,19 @@ def cell_stats(L):
 
 
 def sharp_xy(g, content=None):
-    """Kantenstärke waagerecht/senkrecht, je Feld auf den örtlichen Kontrast bezogen; nur Felder mit Bildinhalt"""
+    """Kantenstärke waagerecht/senkrecht im Bildinhalt, bezogen auf den Kontrast des Inhalts.
+    Verwischte Bilder (auch sehr helle) haben deutlich kleinere Werte; schwarze Balken (content = False) zählen nicht."""
     gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3))
     gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
-    m, s, ys, xs = cell_stats(g)
-    vx, vy = [], []
-    for i in range(GRID):
-        for j in range(GRID):
-            if s[i, j] < 3.0 or (content is not None and not content[i, j]):
-                continue
-            sl = (slice(ys[i], ys[i + 1]), slice(xs[j], xs[j + 1]))
-            vx.append(gx[sl].mean() / (s[i, j] + 4.0))
-            vy.append(gy[sl].mean() / (s[i, j] + 4.0))
-    if not vx:
-        return 0.0, 0.0
-    return float(np.mean(vx)), float(np.mean(vy))
+    if content is not None:
+        H, W = g.shape
+        m = cv2.resize(np.asarray(content, np.uint8), (W, H), interpolation=cv2.INTER_NEAREST) > 0
+        if m.sum() < 0.05 * m.size:
+            return 0.0, 0.0
+        sd = float(g[m].std()) + 4.0
+        return float(gx[m].mean()) / sd, float(gy[m].mean()) / sd
+    sd = float(g.std()) + 4.0
+    return float(gx.mean()) / sd, float(gy.mean()) / sd
 
 
 def frame_tone(rgb):
@@ -133,16 +131,18 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256):
     cut_idx = refine_cuts(frames, dark, grids, sorted({int(round(c * fps)) for c in (cuts or []) if 0 < round(c * fps) < n}))
     bounds = [0] + cut_idx + [n]
     # Kamerabewegung je Bild (am Schnitt, in Schwarz-/Flächenbildern keine)
-    cam = np.zeros((n, 4))
+    cam = np.zeros((n, 5))
     cam[:, 2] = 1.0
     for i in range(1, n):
         if i in cut_idx or dark[i] or dark[i - 1] or grids[i] is not None or grids[i - 1] is not None:
             continue
-        dx, dy, z, rot, _ = camera_motion(frames[i - 1], frames[i])
+        dx, dy, z, rot, res = camera_motion(frames[i - 1], frames[i])
         if abs(dx) < 0.0015 and abs(dy) < 0.0015 and abs(z - 1) < 0.002 and abs(rot) < 0.1:
             continue                                           # Rauschen
-        cam[i] = [float(np.clip(dx, -0.12, 0.12)), float(np.clip(dy, -0.12, 0.12)), float(np.clip(z, 0.8, 1.25)), float(np.clip(rot, -10, 10))]
-    # Schärfe relativ zur Szene
+        cam[i] = [float(np.clip(dx, -0.3, 0.3)), float(np.clip(dy, -0.3, 0.3)), float(np.clip(z, 0.7, 1.4)), float(np.clip(rot, -20, 20)),
+                  float(res)]                                  # res: Restfehler (hoch = Messung unsicher)
+    # Schärfe relativ zur Szene; nur deutliche Unschärfe zählt (Inhaltsbewegung der Vorlage soll nicht pumpen)
+    from scipy.ndimage import median_filter
     rel = np.ones((n, 2))
     for a0, a1 in zip(bounds[:-1], bounds[1:]):
         ok = [i for i in range(a0, a1) if not dark[i] and sxy[i].max() > 0]
@@ -151,7 +151,12 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256):
         ref = np.percentile(sxy[ok], 75, axis=0)
         for i in ok:
             rel[i] = np.clip(sxy[i] / np.maximum(ref, 1e-4), 0.0, 1.0)
-    # Farbe: normale Bilder = ruhige Szenenfarbe (halb Szene, halb ganze Vorlage); Effekt-Bilder = eigene Werte
+        if a1 - a0 >= 3:
+            rel[a0:a1] = median_filter(rel[a0:a1], size=(3, 1), mode='nearest')
+    rel = np.where(rel > 0.75, 1.0, rel)
+    # Farbe: normale Bilder = ruhige Szenenfarbe; nur echte Effekte bekommen eigene Werte:
+    # Schwarzbild, weißer Blitz, kurzer Helligkeitsstoß bei gleichem Bildinhalt, Schwarz-Weiß-Bild
+    thumbs = [_thumb(f) for f in frames]
     normal = [i for i in range(n) if not dark[i] and grids[i] is None]
     glob = np.median(tone[normal], axis=0) if normal else np.median(tone, axis=0)
     target = tone.copy()
@@ -162,9 +167,21 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256):
         base = med.copy()
         base[5:] = 0.5 * med[5:] + 0.5 * glob[5:]
         for i in range(a0, a1):
-            d = max(abs(tone[i][2] - med[2]) / 12.0, abs(tone[i][4] - med[4]) / 15.0, abs(tone[i][0] - med[0]) / 15.0,
-                    abs(tone[i][6] - med[6]) / 4.0 + abs(tone[i][8] - med[8]) / 4.0)
-            w = float(np.clip(d - 0.5, 0.0, 1.0)) if not dark[i] else 1.0
+            w = 0.0
+            if dark[i]:
+                w = 1.0
+            elif tone[i][0] > 70:                                   # ganzes Bild hell: weißer Blitz
+                w = 1.0
+            elif tone[i][6] + tone[i][8] < 2.5 and med[6] + med[8] > 6:
+                w = 1.0                                             # Schwarz-Weiß-Moment
+            else:
+                dq = abs(tone[i][2] - med[2])
+                if dq > 25:                                         # Helligkeitsstoß: kurz und gleicher Inhalt
+                    nb = [j for j in (i - 2, i - 1, i + 1, i + 2) if a0 <= j < a1 and not dark[j]]
+                    same = any(float((thumbs[i] * thumbs[j]).sum()) > 0.5 for j in nb)
+                    short = sum(1 for j in range(max(a0, i - 3), min(a1, i + 4)) if abs(tone[j][2] - med[2]) > 25) <= 4
+                    if same and short:
+                        w = float(np.clip((dq - 20) / 15.0, 0.0, 1.0))
             fxw[i] = w
             target[i] = w * tone[i] + (1 - w) * base
     out_grids = {str(i): g.tolist() for i, g in enumerate(grids) if g is not None}

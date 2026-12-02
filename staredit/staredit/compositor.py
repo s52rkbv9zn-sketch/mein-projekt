@@ -396,7 +396,7 @@ class Renderer:
                 'project_dir': self.project_dir, 'clip': clip['id']}
 
     # ------------------------------------------------------------------ Bild zusammensetzen
-    def frame(self, T):
+    def frame(self, T, transfer=True):
         canvas = np.empty((self.H, self.W, 3), np.float32)
         canvas[...] = self.bg
         for tr in self.p['tracks']:
@@ -428,10 +428,12 @@ class Renderer:
                    'opaque': True, 'project_dir': self.project_dir}
             rgba = fxb.apply_stack(self.p['grade'], rgba, T, ctx)
             canvas = rgba[..., :3]
-        if self.p.get('transfer'):                                      # Vorlage Bild für Bild übertragen
+        if transfer and self.p.get('transfer'):                         # Vorlage Bild für Bild übertragen
             if getattr(self, '_xfer', None) is None:
                 from .reftransfer import RefTransfer
                 self._xfer = RefTransfer.load(self.p, self.project_dir, self.W, self.H) or False
+                if self._xfer:
+                    self._xfer.raw_fn = lambda t: np.clip(self.frame(t, transfer=False), 0, 1).astype(np.float32)
             if self._xfer:
                 canvas = self._xfer.apply(np.clip(canvas, 0, 1).astype(np.float32), T)
         return np.clip(canvas, 0, 1)
