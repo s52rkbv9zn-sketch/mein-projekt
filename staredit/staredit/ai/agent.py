@@ -95,7 +95,8 @@ class EditAgent:
         rep = self.render(path)
         self.say('Prüf-Vorschau gerendert (%.0f s)' % (time.time() - t0))
         intent = INTENTIONAL if self.s.p.get('transfer') else None
-        q = qa_mod.check(self.s.p, path, plan, plan['style'], rep, analyses=self._analyses, intentional=intent)
+        q = qa_mod.check(self.s.p, path, plan, plan['style'], rep, analyses=self._analyses, intentional=intent,
+                         project_dir=self.s.dir)
         self.say(qa_mod.summary_de(q))
         return path, rep, q
 

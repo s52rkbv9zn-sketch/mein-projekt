@@ -26,7 +26,8 @@ def _find(code, sev, msg, measured, limit, where=None, shots=None, fix=None):
             'fix': fix}
 
 
-def check(project, video_path, plan=None, style=None, export_report=None, fps=30, analyses=None, intentional=None):
+def check(project, video_path, plan=None, style=None, export_report=None, fps=30, analyses=None, intentional=None,
+          project_dir=None):
     """intentional: Befund-Arten, die gewollt sind (z. B. Schwarzbilder und Blitze einer übertragenen Vorlage)"""
     frames, (W0, H0) = _decode(video_path, 180, fps)
     n = len(frames)
@@ -175,13 +176,32 @@ def check(project, video_path, plan=None, style=None, export_report=None, fps=30
         if jitter > limit:
             findings.append(_find('shake_strong', 'warn', 'Wackeln stärker als für den Stil gewollt (%.1f px)' % jitter, round(jitter, 2),
                                   round(limit, 2), fix='shake'))
-    # 6 Ruckeln: Wechsel-Unruhe der Bildänderung je Szene
+    # 6 Ruckeln: Wechsel-Unruhe der Bildänderung je Szene – nur in ruhigen Bildern (übertragene Effekte der Vorlage wie
+    # Blitze, Schwarzbilder, Unschärfe-Stöße und Kamerastöße ändern das Bild absichtlich sprunghaft)
+    calm = np.ones(n, bool)
+    xf = (project.get('transfer') or {}).get('file')
+    if xf and project_dir:
+        try:
+            import json as _json
+            import os as _os
+            with open(_os.path.join(project_dir, xf), encoding='utf-8') as fh:
+                xp = _json.load(fh)
+            r = float(fps) / float(xp['fps'])
+            for i in range(xp['n']):
+                cam = xp['cam'][i]
+                eff = (xp['dark'][i] or str(i) in (xp.get('bars') or {}) or (xp.get('fx') or [0] * xp['n'])[i] >= 0.5
+                       or min(xp['rel'][i]) < 0.9 or abs(cam[0]) + abs(cam[1]) > 0.01 or abs(cam[2] - 1) > 0.01 or abs(cam[3]) > 1)
+                if eff:
+                    calm[max(0, int((i - 1) * r)):min(n, int((i + 2) * r) + 1)] = False
+        except (OSError, ValueError, KeyError):
+            pass
     judder = []
     for k, c in enumerate(clips):
         a, b = int(c['start'] * fps) + 3, int(model.clip_end(c) * fps) - 3
+        idx = [i for i in range(a, b - 1) if i + 1 < n and calm[i] and calm[i + 1]]
         d = diff[a:b]
-        if len(d) > 8 and d.mean() > 0.8:
-            u = float(np.abs(np.diff(d)).mean() / (d.mean() + 1e-6))
+        if len(idx) > 8 and diff[idx].mean() > 0.8:
+            u = float(np.abs(diff[[i + 1 for i in idx]] - diff[idx]).mean() / (diff[idx].mean() + 1e-6))
             if u > 0.55:
                 judder.append((k + 1, round(u, 2)))
     if judder:
