@@ -222,6 +222,8 @@ class EditAgent:
                 json.dump(prof, fh)
             xfer = {'file': 'transfer.json', 'strength': 1.0}
             opts['transfer'] = True
+            if ref_cuts:                                               # verfeinerte Schnitte (auch hinter Schwarzbildern)
+                opts['cuts'] = [round(b / float(prof['fps']), 4) for b in prof['bounds'][1:-1]]
             self.say('Vorlage Bild für Bild vermessen (%d Bilder, %.1f s)' % (prof['n'], time.time() - t_x))
         notes.append('Stil: ' + styles_mod.describe(style))
 

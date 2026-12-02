@@ -40,6 +40,27 @@ def _cover(M, h):
     return hi
 
 
+def smooth_path(d, sigma=1.4):
+    """Kamerabahn einer Szene aus Einzelbild-Bewegungen (dx, dy, Zoom, Drehung): einzelne Ausreißer entfernen,
+    aufsummieren, Zittern glätten (große Bewegungen wie Zoom-Stöße und Wischer bleiben). Gibt je Bild
+    (x, y, Zoom, Drehung) relativ zum Szenenanfang zurück."""
+    from scipy.ndimage import gaussian_filter1d, median_filter
+    d = np.array(d, np.float64).reshape(-1, 4)
+    m = len(d)
+    if m == 0:
+        return []
+    d[0] = [0.0, 0.0, 1.0, 0.0]
+    v = np.stack([d[:, 0], d[:, 1], np.log(np.clip(d[:, 2], 0.5, 2.0)), d[:, 3]], 1)
+    if m >= 3:
+        v = median_filter(v, size=(3, 1), mode='nearest')          # Einzelbild-Ausreißer (Messfehler in Unschärfe)
+    p = np.cumsum(v, axis=0)
+    if m >= 4:
+        p = gaussian_filter1d(p, sigma, axis=0, mode='nearest')    # Zittern weg, Bewegungen weich
+    p -= p[0]
+    p[:, 2] = np.clip(p[:, 2], np.log(0.7), np.log(1.6))
+    return [(float(x), float(y), float(np.exp(lz)), float(r)) for x, y, lz, r in p]
+
+
 class RefTransfer:
     def __init__(self, prof, W, H, strength=1.0, parts=('motion', 'bars', 'blur', 'color'), shutter=0.75):
         self.p, self.W, self.H, self.s, self.parts, self.shutter = prof, W, H, float(strength), set(parts), shutter
@@ -50,15 +71,9 @@ class RefTransfer:
         self.Mprev = [None] * n
         b = prof['bounds']
         for a0, a1 in zip(b[:-1], b[1:]):
-            C = np.eye(3)
-            mats = []
-            for i in range(a0, a1):
-                if i > a0:
-                    dx, dy, z, r = cam[i]
-                    C2 = _sim(dx, dy, z, r, h) @ C
-                    sc = np.sqrt(abs(np.linalg.det(C2[:2, :2])))
-                    C = C2 if 0.6 < sc < 1.8 else C                     # Messfehler nicht aufsummieren
-                mats.append(C.copy())
+            mats = [_sim(*v, h) for v in smooth_path(cam[a0:a1])]
+            if not mats:
+                continue
             k = min(MAX_PREZOOM, max(_cover(m, h) for m in mats)) if mats else 1.0
             Z = _sim(0, 0, k, 0, h)
             for j, i in enumerate(range(a0, a1)):

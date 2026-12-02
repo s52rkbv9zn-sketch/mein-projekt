@@ -74,6 +74,40 @@ def bars(L):
     return grid
 
 
+def _thumb(f):
+    g = cv2.resize(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY), (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
+    g -= g.mean()
+    return g / (np.linalg.norm(g) + 1e-6)
+
+
+def refine_cuts(frames, dark, grids, cuts):
+    """Schnitte ergänzen, die hinter Schwarzbildern, Blitzen oder geteilten Bildern versteckt sind (Szene A – schwarz –
+    Szene B – schwarz – Szene C), und harte Schnitte zwischen zwei normalen Bildern. Rückgabe: Bildnummern."""
+    n = len(frames)
+    special = [bool(dark[i] or grids[i] is not None) for i in range(n)]
+    th = [_thumb(f) for f in frames]
+    out = set(cuts)
+    i = 1
+    while i < n:
+        if special[i]:
+            j = i
+            while j < n and special[j]:
+                j += 1
+            if j < n and i - 1 >= 0 and not special[i - 1]:
+                if float((th[i - 1] * th[j]).sum()) < 0.6:       # vor und nach den Schwarzbildern andere Szene
+                    out.add(j)
+            i = j + 1
+            continue
+        if not special[i - 1] and float((th[i - 1] * th[i]).sum()) < 0.4:
+            out.add(i)                                       # harter Schnitt
+        i += 1
+    res = []
+    for c in sorted(out):
+        if 0 < c < n and (not res or c - res[-1] >= 2):
+            res.append(c)
+    return res
+
+
 def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256):
     frames, times, info = decode_samples(path, fps, max_side)
     if duration:
@@ -94,7 +128,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256):
         sxy.append(sharp_xy(g, content))
         dark.append(float(np.percentile(L, 98)) < 10 or float(L.std()) < 1.5)
     tone, sxy = np.array(tone), np.array(sxy)
-    cut_idx = sorted({int(round(c * fps)) for c in (cuts or []) if 0 < round(c * fps) < n})
+    cut_idx = refine_cuts(frames, dark, grids, sorted({int(round(c * fps)) for c in (cuts or []) if 0 < round(c * fps) < n}))
     bounds = [0] + cut_idx + [n]
     # Kamerabewegung je Bild (am Schnitt, in Schwarz-/Flächenbildern keine)
     cam = np.zeros((n, 4))

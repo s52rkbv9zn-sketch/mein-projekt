@@ -128,9 +128,9 @@ class Director:
         if fixed:                                                      # Schnitte der Vorlage übernehmen (gleiche Tonspur)
             cuts = [0.0]
             for c in sorted(float(c) - t0 for c in fixed):
-                c = math.floor(c * self.fps) / self.fps
-                if 0.25 <= c <= D - 0.25 and c - cuts[-1] >= 0.25:
-                    cuts.append(round(c, 4))
+                c = round(c * self.fps) / self.fps
+                if 2.0 / self.fps <= c <= D - 2.0 / self.fps and c - cuts[-1] >= 1.99 / self.fps:
+                    cuts.append(round(c, 4))                            # auch Einblendungen von 2 Bildern (Stroboskop-Schnitte)
             cuts.append(round(D, 4))
             plan['shots'] = [{'i': i, 'start': cuts[i], 'end': cuts[i + 1]} for i in range(len(cuts) - 1)]
             self.note('%d Szenen, Schnitte aus der Vorlage übernommen' % len(plan['shots']))
