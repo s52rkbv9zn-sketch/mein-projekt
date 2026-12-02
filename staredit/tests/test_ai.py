@@ -237,3 +237,16 @@ def test_reference_transfer_black_bw_and_zoom(tmp_path):
     assert np.abs(lab[..., 1]).mean() < 4 and np.abs(lab[..., 2]).mean() < 4
     sc = np.sqrt(abs(np.linalg.det(rt.M[29][:2, :2])))
     assert sc > 1.15
+
+
+def test_reference_transfer_never_shows_borders():
+    """auch bei sehr großer Bewegung der Vorlage deckt das Bild immer die ganze Fläche (keine gestreckten Ränder)"""
+    from staredit.reftransfer import RefTransfer, MAX_PREZOOM, _cover
+    n = 20
+    cam = [[0.0, 0.0, 1.0, 0.0, 0.0]] + [[0.06, 0.03, 0.97, 2.0, 0.001]] * (n - 1)     # starker Schwenk + Rauszoomen + Drehung
+    prof = {'fps': 30, 'n': n, 'bounds': [0, n], 'tone': [[5, 25, 50, 75, 95, 0, 5, 0, 5]] * n, 'fx': [0.0] * n,
+            'rel': [[1.0, 1.0]] * n, 'cam': cam, 'dark': [False] * n, 'bars': {}}
+    rt = RefTransfer(prof, 320, 320)
+    for M in rt.M:
+        assert _cover(M, 1.0) <= 1.0 + 1e-3                     # Abdeckung gegeben
+        assert np.sqrt(abs(np.linalg.det(M[:2, :2]))) <= MAX_PREZOOM * 1.6

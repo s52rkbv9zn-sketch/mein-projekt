@@ -9,7 +9,7 @@ import cv2
 
 from .analysis.transfer import GRID, frame_tone, sharp_xy
 
-MAX_PREZOOM = 1.4
+MAX_PREZOOM = 1.3          # mehr Vergrößerung macht niedrig aufgelöste Clips blockig
 
 
 def _sim(dx, dy, z, rot, h):
@@ -89,10 +89,20 @@ class RefTransfer:
         self.Mprev = [None] * n
         b = prof['bounds']
         for a0, a1 in zip(b[:-1], b[1:]):
-            mats = [_sim(*v, h) for v in smooth_path(cam[a0:a1])]
-            if not mats:
+            path = smooth_path(cam[a0:a1])
+            if not path:
                 continue
-            k = min(MAX_PREZOOM, max(_cover(m, h) for m in mats)) if mats else 1.0
+            # nie Ränder zeigen: braucht die Bewegung mehr Vergrößerung als erlaubt, wird sie abgeschwächt
+            alpha, mats = 1.0, [_sim(*v, h) for v in path]
+            if max(_cover(m, h) for m in mats) > MAX_PREZOOM:
+                lo, hi = 0.0, 1.0
+                for _ in range(14):
+                    mid = (lo + hi) / 2
+                    ms = [_sim(x * mid, y * mid, z ** mid, r * mid, h) for x, y, z, r in path]
+                    lo, hi = (mid, hi) if max(_cover(m, h) for m in ms) <= MAX_PREZOOM else (lo, mid)
+                alpha = lo
+                mats = [_sim(x * alpha, y * alpha, z ** alpha, r * alpha, h) for x, y, z, r in path]
+            k = min(MAX_PREZOOM, max(_cover(m, h) for m in mats))
             Z = _sim(0, 0, k, 0, h)
             for j, i in enumerate(range(a0, a1)):
                 self.M[i] = mats[j] @ Z
@@ -242,6 +252,8 @@ class RefTransfer:
             qr = qo + sh
             qr[4] = min(qr[4], self.white)
             qr = np.maximum.accumulate(np.clip(qr, 0, 100) + np.arange(5) * 1e-3)
+            for j in range(4):                                       # Tonwerte nicht zu stark spreizen (sonst Blöcke/Stufen)
+                qr[j + 1] = min(qr[j + 1], qr[j] + 1.35 * (qo[j + 1] - qo[j]) + 0.5)
         elif not dark:
             qr = qr.copy()
             qr[1:] = np.minimum(qr[1:], self.flash_max)              # Blitze weniger grell
