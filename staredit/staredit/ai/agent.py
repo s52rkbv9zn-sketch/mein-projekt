@@ -174,6 +174,14 @@ class EditAgent:
                     style['trans_density'] = 0.5 * style['trans_density'] + 0.5 * (1 - v.get('cut', 0.5))
                 elif k in style and k not in parsed['overrides']:
                     style[k] = 0.4 * style[k] + 0.6 * v
+            if 'look' not in parsed['overrides']:                     # Farbstimmung der Vorlage
+                bw = (ref_prof.get('bw_share') or {}).get('value') or 0
+                colf = (ref_prof.get('colorfulness') or {}).get('value')
+                if bw > 0.5:
+                    style['look'] = 'Schwarz-Weiß Kontrast'
+                elif colf is not None and colf < 25:
+                    style['look'] = 'Vintage'
+                    style['saturation'] = min(style.get('saturation', 0.0), -0.25)
             style = styles_mod.clamp(style)
             notes.append('Vorlage gemessen: %.1f Schnitte/s, Zoom %.4f/Bild, Shake %.4f, Übergänge %s (Übergangsarten geschätzt)' % (
                 ref_prof['cut_rate']['value'], ref_prof['zoom_rate']['value'], ref_prof['shake']['value'], ref_prof['transition_mix']['value']))

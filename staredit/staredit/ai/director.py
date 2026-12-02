@@ -39,8 +39,8 @@ class Director:
         D = self.opts.get('duration') or min(m['duration'], 15.0 if self.opts.get('short', True) else 30.0)
         D = min(D, m['duration'])
         downs = np.array(m['downbeats']) if m['downbeats'] else np.array(m['beats'])
-        if m['duration'] <= D + 0.5:
-            t0 = 0.0
+        if m['duration'] <= D + 0.5 or self.opts.get('cuts') is not None:
+            t0 = 0.0                                                   # Tonspur der Vorlage: von vorn, wie die Vorlage
         else:
             drops = sorted(m['drops'], key=lambda d: -d['strength'])
             if drops:

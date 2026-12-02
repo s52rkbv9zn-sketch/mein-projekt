@@ -201,7 +201,8 @@ def make(lib, args):
         song = s.call('import_media', path=os.path.abspath(args.song))['media']
     elif ref_info and ref_info.get('has_audio'):
         wav = os.path.join(s.dir, 'vorlage_ton.wav')
-        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', os.path.abspath(args.ref), '-vn', '-ac', '2', '-ar', '44100', wav],
+        cut = ['-t', '%.3f' % duration] if duration else []            # z. B. ohne TikTok-Endkarte und Jingle
+        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', os.path.abspath(args.ref), '-vn', '-ac', '2', '-ar', '44100'] + cut + [wav],
                            capture_output=True)
         if r.returncode != 0:
             raise ValueError('Tonspur der Vorlage nicht lesbar: ' + r.stderr.decode('utf-8', 'replace')[-200:])
