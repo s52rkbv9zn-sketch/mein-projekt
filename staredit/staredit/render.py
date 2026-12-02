@@ -159,34 +159,41 @@ def export(project, out_path, settings=None, progress=None, cancel=None, project
 
             stats = _render_range(project, es, bounds[0], bounds[1], parts[0], project_dir, _Q(), cancel)
         else:
-            # frisch gestartete Prozesse (spawn): sicher auch aus Programmen mit Threads (fork kann dort hängen bleiben)
+            # frisch gestartete Prozesse (spawn): sicher auch aus Programmen mit Threads (fork kann dort hängen bleiben).
+            # ProcessPoolExecutor meldet einen abgestürzten Prozess (z. B. Speicher voll), statt ewig zu warten.
+            from concurrent.futures import ProcessPoolExecutor, wait
+            from concurrent.futures.process import BrokenProcessPool
             ctx = mp.get_context('spawn')
             q = ctx.Queue()
             mcancel = ctx.Event()
-            pool = ctx.Pool(n_w, initializer=_init_worker, initargs=(q, mcancel))
             try:
-                jobs = pool.map_async(_worker, [(project, es, bounds[i], bounds[i + 1], parts[i], project_dir, i) for i in range(n_w)])
-                done = 0
-                while not jobs.ready():
-                    if cancel.is_set():
-                        mcancel.set()
-                    try:
-                        while True:
-                            q.get_nowait()
-                            done += 1
-                    except Exception:
-                        pass
-                    if progress:
-                        el = time.time() - t0
-                        progress(done, total, el / max(done, 1) * (total - done) if done else None)
-                    time.sleep(0.2)
-                res = jobs.get()
-                pool.close()
-            except BaseException:
-                pool.terminate()
-                raise
-            finally:
-                pool.join()
+                with ProcessPoolExecutor(max_workers=n_w, mp_context=ctx, initializer=_init_worker, initargs=(q, mcancel)) as ex:
+                    futs = [ex.submit(_worker, (project, es, bounds[i], bounds[i + 1], parts[i], project_dir, i)) for i in range(n_w)]
+                    done = 0
+                    while True:
+                        _, pending = wait(futs, timeout=0.2)
+                        if cancel.is_set():
+                            mcancel.set()
+                        try:
+                            while True:
+                                q.get_nowait()
+                                done += 1
+                        except Exception:
+                            pass
+                        if progress:
+                            el = time.time() - t0
+                            progress(min(done, total), total, el / max(done, 1) * (total - done) if done else None)
+                        if not pending:
+                            break
+                    res = [f.result() for f in futs]
+            except BrokenProcessPool:
+                if n_w > 1 and not cancel.is_set():
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    es2 = dict(es, workers=max(1, n_w // 2))
+                    rep = export(project, out_path, es2, progress, cancel, project_dir, start, end, with_audio)
+                    rep['note'] = 'Ein Render-Prozess wurde beendet (Speicher?); mit %d Prozessen wiederholt' % es2['workers']
+                    return rep
+                raise RenderError('Render-Prozess abgestürzt (zu wenig Speicher?)')
             if any(r.get('cancelled') for r in res) or cancel.is_set():
                 raise Cancelled()
             errs = [r['error'] for r in res if not r.get('ok')]

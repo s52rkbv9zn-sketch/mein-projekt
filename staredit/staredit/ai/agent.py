@@ -31,6 +31,7 @@ class EditAgent:
         self.cache = os.path.join(session.lib.root, '.analysis')
         self.say = log or (lambda m: None)
         self.preview_width = preview_width
+        self._analyses = {}
 
     # ------------------------------------------------------------------ Analyse
     def media_analyses(self, ids=None):
@@ -46,6 +47,7 @@ class EditAgent:
                 m['crop'] = a['crop']                                 # Bildbereich ohne Leisten übernehmen
             out[mid] = a
             self.say('Clip analysiert: %s (%.1f s)' % (m['name'], time.time() - t0))
+        self._analyses = out
         return out
 
     def music_analysis(self, song):
@@ -84,7 +86,7 @@ class EditAgent:
         t0 = time.time()
         rep = self.render(path)
         self.say('Prüf-Vorschau gerendert (%.0f s)' % (time.time() - t0))
-        q = qa_mod.check(self.s.p, path, plan, plan['style'], rep)
+        q = qa_mod.check(self.s.p, path, plan, plan['style'], rep, analyses=self._analyses)
         self.say(qa_mod.summary_de(q))
         return path, rep, q
 

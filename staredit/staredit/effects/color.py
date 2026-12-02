@@ -14,8 +14,11 @@ def _smooth(e0, e1, x):
 
 
 def _scale_luma(rgb, L, L2):
-    f = (L2 + 1e-4) / (L + 1e-4)
-    return rgb * f[..., None]
+    """Helligkeit von L auf L2 ändern, Farbe behalten. Helle Pixel: mit Faktor (begrenzt); fast schwarze Pixel: additiv
+    (ein reiner Faktor würde winzige Farbreste vervielfachen und z. B. blaue Flecken in dunklen Haaren erzeugen)."""
+    f = np.clip((L2 + 1e-3) / (L + 1e-3), 0.0, 3.0)[..., None]
+    w = np.clip(L / 0.15, 0.0, 1.0)[..., None]
+    return (rgb * f) * w + (rgb + (L2 - L)[..., None]) * (1 - w)
 
 
 @register('brightness', 'Helligkeit', 'color', params=[P('amount', 0.0, -1.0, 1.0, 'Stärke')])

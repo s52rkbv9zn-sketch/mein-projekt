@@ -26,7 +26,7 @@ def _find(code, sev, msg, measured, limit, where=None, shots=None, fix=None):
             'fix': fix}
 
 
-def check(project, video_path, plan=None, style=None, export_report=None, fps=30):
+def check(project, video_path, plan=None, style=None, export_report=None, fps=30, analyses=None):
     frames, (W0, H0) = _decode(video_path, 180, fps)
     n = len(frames)
     findings = []
@@ -92,6 +92,31 @@ def check(project, video_path, plan=None, style=None, export_report=None, fps=30
             worst = max(worst, rr.cover_factor(c, t, sw, shh, med))
         if worst > 1.002:
             cov.append((k + 1, round(worst, 3)))
+    cap = []
+    for k, c in enumerate(clips):
+        bands = ((analyses or {}).get(c.get('media')) or {}).get('captions') or []
+        if not bands or c.get('kind') != 'media':
+            continue
+        med = project['media'].get(c['media']) or {}
+        crop = med.get('crop')
+        sw, shh = (crop[2], crop[3]) if crop else (med.get('width', 1), med.get('height', 1))
+        seen = 0.0
+        for j in range(9):
+            t = c['dur'] * j / 8
+            M, _ = rr.matrix(c, t, sw, shh, med)
+            Mi = np.linalg.inv(M)
+            ys = []
+            for cx_, cy_ in ((0, 0), (rr.W, 0), (0, rr.H), (rr.W, rr.H)):
+                q = Mi @ np.array([cx_, cy_, 1.0])
+                ys.append(q[1] / q[2] / shh)
+            y_top, y_bot = min(ys), max(ys)
+            for b0, b1 in bands:
+                seen = max(seen, min(y_bot, b1) - max(y_top, b0))
+        if seen > 0.004:
+            cap.append((k + 1, round(seen, 3)))
+    if cap:
+        findings.append(_find('captions', 'error', 'eingeblendete Schrift der Quelle sichtbar in %d Szenen' % len(cap), cap, 0,
+                              shots=[s for s, _ in cap], fix='borders'))
     if cov:
         findings.append(_find('borders', 'error', 'Clip deckt das Bild nicht ganz (Ränder) in %d Szenen' % len(cov), cov, 'Zoom-Faktor 1.0',
                               shots=[s for s, _ in cov], fix='borders'))

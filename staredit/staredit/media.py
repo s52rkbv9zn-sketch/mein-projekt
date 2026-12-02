@@ -182,7 +182,8 @@ class VideoReader:
         self.fps = float(fps or self.info['fps'] or 30.0)
         self.n = max(1, int(round(self.info['duration'] * self.fps)))
         self.buf = collections.OrderedDict()
-        self.max_buffer = max_buffer
+        # Puffer nach Speicher begrenzen (ca. 200 MB je Clip), nicht nur nach Bildzahl
+        self.max_buffer = int(max(6, min(max_buffer, 200e6 / max(1, self.w * self.h * 3))))
         self.proc = None
         self.pos = 0
         self.dedupe = dedupe

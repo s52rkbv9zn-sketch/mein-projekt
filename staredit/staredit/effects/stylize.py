@@ -30,7 +30,8 @@ def clarity(rgb, p, ctx):
     Lb = gauss(L, _px(ctx, p['radius']))
     mid = 1 - np.abs(L - 0.5) * 2
     L2 = L + (L - Lb) * p['amount'] * (0.4 + 0.6 * mid)
-    return rgb * ((L2 + 1e-4) / (L + 1e-4))[..., None]
+    from .color import _scale_luma
+    return _scale_luma(rgb, L, L2)
 
 
 @register('denoise', 'Entrauschen', 'image', params=[P('strength', 0.4, 0.0, 1.0, 'Stärke')])

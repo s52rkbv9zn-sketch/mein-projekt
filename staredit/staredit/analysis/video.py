@@ -100,6 +100,63 @@ def content_box(frames, info):
     return [X0, Y0, X1 - X0, Y1 - Y0]
 
 
+def caption_bands(frames, min_share=0.12):
+    """Bänder mit eingeblendeter Schrift (Untertitel, Namens- und Senderleisten) als [(y0, y1), ...] in Anteilen der Bildhöhe.
+    Merkmale: breite, flache, kontrastreiche Textzeilen, die in vielen Bildern auf derselben Höhe stehen (Schrift auf der
+    Kleidung wandert mit der Person und zählt nicht)."""
+    n = len(frames)
+    if n < 4:
+        return []
+    H, W = frames.shape[1:3]
+    sel = frames[::max(1, n // 24)]
+    hits = np.zeros(H, np.float32)
+    k3 = np.ones((3, 3), np.uint8)
+    close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, W // 30), 1))
+    for f in sel:
+        g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY)
+        grad = cv2.morphologyEx(g, cv2.MORPH_GRADIENT, k3)
+        bw = (grad > 70).astype(np.uint8)
+        gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0))
+        gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1))
+        lines = cv2.morphologyEx(bw, cv2.MORPH_CLOSE, close_k)
+        num, lab, stats, _ = cv2.connectedComponentsWithStats(lines, 8)
+        for i in range(1, num):
+            x, y, w, h, area = stats[i]
+            if not (0.05 * W <= w <= 0.92 * W) or not (0.012 * H <= h <= 0.1 * H) or w < 2.5 * h:
+                continue                                    # Textzeile: breit, flach, nicht über die ganze Breite
+            dens = bw[y:y + h, x:x + w].mean()
+            if dens < 0.12:
+                continue
+            ex, ey = gx[y:y + h, x:x + w].mean(), gy[y:y + h, x:x + w].mean()
+            if ex < 0.5 * ey:
+                continue                                    # nur waagerechte Kanten (Streifen), keine Schrift
+            hits[y:y + h] += 1
+    rows = hits >= max(2.0, min_share * len(sel))
+    bands = []
+    y = 0
+    while y < H:
+        if rows[y]:
+            y0 = y
+            while y < H and rows[y]:
+                y += 1
+            bands.append([y0, y])
+        y += 1
+    merged = []
+    for b in bands:
+        if merged and b[0] - merged[-1][1] < 0.03 * H:
+            merged[-1][1] = b[1]
+        else:
+            merged.append(b)
+    pad = 0.015 * H
+    out = []
+    for a, b in merged:
+        y0, y1 = max(0.0, (a - pad) / H), min(1.0, (b + pad) / H)
+        # Einblendungen stehen am oberen oder unteren Rand; Bänder in der Mitte sind Muster (Streifen, LED-Wände)
+        if y1 - y0 <= 0.16 and (y0 >= 0.68 or y1 <= 0.3):
+            out.append([round(y0, 4), round(y1, 4)])
+    return out
+
+
 def _colorfulness(rgb):
     r, g, b = [rgb[..., i].astype(np.float32) for i in range(3)]
     rg, yb = r - g, 0.5 * (r + g) - b
@@ -177,6 +234,9 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None):
     if n == 0:
         raise ValueError('keine Bilder lesbar: %s' % path)
     H, W = frames.shape[1:3]
+    hi, _, _ = decode_samples(path, 3, 720, crop=crop)              # Schrift erst bei höherer Auflösung sicher erkennbar
+    captions = caption_bands(hi)
+    del hi
     stats = [frame_stats(f) for f in frames]
     cam = [(0.0, 0.0, 1.0, 0.0, 0.0)] + [camera_motion(frames[i - 1], frames[i]) for i in range(1, n)]
     det = face_detector() if faces else None
@@ -228,7 +288,7 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None):
            'face_cx': [None if np.isnan(f[0]) else round(f[0], 3) for f in fdat], 'face_cy': [None if np.isnan(f[1]) else round(f[1], 3) for f in fdat],
            'face_h': [round(f[2], 3) for f in fdat], 'cut_dist': [round(float(d), 3) for d in dist]}
     return {'path': path, 'kind': 'video', 'duration': info['duration'], 'fps': info['fps'], 'eff_fps': eff_fps, 'dup_ratio': round(dup, 2),
-            'size': [info['width'], info['height']], 'crop': crop, 'cuts': cuts, 'segments': segments,
+            'size': [info['width'], info['height']], 'crop': crop, 'captions': captions, 'cuts': cuts, 'segments': segments,
             'highlights': _highlights(per, segments, sample_fps), 'samples': per, 'person': person or [],
             'measured': ['L', 'contrast', 'color', 'sharp', 'noise', 'motion', 'cam_*', 'face_*', 'cuts', 'dup_ratio', 'crop'],
             'estimated': ['quality', 'tags', 'highlights']}

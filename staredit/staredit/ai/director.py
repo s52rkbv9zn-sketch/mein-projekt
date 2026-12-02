@@ -168,6 +168,13 @@ class Director:
             out.append(mid)
         return out
 
+    def _safe_rows(self, mid):
+        """senkrechter Bereich der Quelle ohne eingeblendete Schrift (Untertitel, Namensleisten): (oben, unten) als Anteile"""
+        bands = (self.an.get(mid) or {}).get('captions') or []
+        top = max([b[1] for b in bands if b[1] <= 0.35] + [0.0])
+        bot = min([b[0] for b in bands if b[0] >= 0.65] + [1.0])
+        return top, bot
+
     def _shot_style(self, plan, shot):
         st = copy.deepcopy(plan['style'])
         for k, v in (plan.get('shot_style', {}).get(str(shot['i'])) or {}).items():
@@ -273,6 +280,9 @@ class Director:
                             sc += 0.25
                         if 'shaky' in seg['tags']:
                             sc -= 0.2
+                        st_, sb_ = self._safe_rows(mid)
+                        if sb_ - st_ < 0.72:
+                            sc -= 0.9                                  # viel Schrift im Bild: nur wenn nötig nehmen
                         if mid == prev[1] or mid == nxt_media:
                             sc -= 3.0
                         elif mid == prev[0]:
@@ -363,6 +373,8 @@ class Director:
             z0 = 1.0
             if fh and fh > 0.02:
                 z0 = float(np.clip(face_target / (fh / vis_h1), 1.0, 1.3))
+            s_top, s_bot = self._safe_rows(sh['media'])
+            need_z = max(1.0, vis_h1 / max(s_bot - s_top, 1e-3) * 1.01)       # Einblendungen bleiben außerhalb
             total = 1.0 + (0.04 + 0.2 * st['zoom']) * min(1.6, max(0.5, dur / 1.2))
             zoom_out = rng.random() < 0.25 * (1 - st['energy'])
             z_end = min(z0 * total, 1.45)
@@ -381,6 +393,11 @@ class Director:
             else:
                 keys.append({'t': 0.0, 'v': round(z0, 4), 'i': curve})
             keys.append({'t': round(dur, 4), 'v': round(z_end, 4), 'i': 'linear'})
+            zmin_keys = min(k['v'] for k in keys)
+            if zmin_keys < need_z:
+                f = need_z / zmin_keys
+                for k in keys:
+                    k['v'] = round(min(1.8, k['v'] * f), 4)
             sh['scale'] = {'keys': keys}
             # Gesicht mittig (geglättete Spur), innerhalb des sicheren Bereichs
             ty = self.opts.get('face_y', 0.4 if H > W else 0.42)
@@ -405,7 +422,7 @@ class Director:
                     cx, cyh = 0.5, 0.5
                     dy_l = 0.0
                 ax = float(np.clip(cx, vw / 2, 1 - vw / 2))
-                lo, hi = (0.5 + dy) * vh, 1 - (0.5 - dy) * vh
+                lo, hi = max((0.5 + dy) * vh, s_top + (0.5 + dy) * vh), min(1 - (0.5 - dy) * vh, s_bot - (0.5 - dy) * vh)
                 ay = float(np.clip(cyh, min(lo, hi), max(lo, hi)))
                 ax_keys.append({'t': round(t, 4), 'v': round(ax, 4), 'i': 'linear'})
                 ay_keys.append({'t': round(t, 4), 'v': round(ay, 4), 'i': 'linear'})

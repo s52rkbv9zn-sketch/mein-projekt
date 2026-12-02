@@ -30,7 +30,7 @@ class Renderer:
         self.preview = preview
         self.max_samples = max_samples if max_samples is not None else (4 if preview else 32)
         self.readers = collections.OrderedDict()
-        self.max_readers = 8
+        self.max_readers = 4
         self.project_dir = project_dir
         self.ai_interp = ai_interp
         self.bg = np.array(s.get('background', [0, 0, 0]), np.float32)
