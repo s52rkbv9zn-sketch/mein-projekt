@@ -227,6 +227,14 @@ class EditAgent:
                 opts['ref_speed'] = prof.get('speed')                  # Tempo je Szene
                 opts['ref_dissolves'] = prof.get('dissolves')          # Überblendungen an Schnitten
             self.say('Vorlage Bild für Bild vermessen (%d Bilder, %.1f s)' % (prof['n'], time.time() - t_x))
+            try:                                                       # Effektbibliothek wächst mit jeder Vorlage
+                from .. import transfer_presets as tp
+                from ..media import fingerprint
+                ref_name = 'Vorlage %s' % fingerprint(self.s.p['media'][reference]['path'])[:6]
+                names = tp.save(self.s.lib.root, tp.extract(prof, ref_name))
+                self.say('%d Übergänge der Vorlage in die Effektbibliothek gelegt' % len(names))
+            except Exception as e:                                     # Bibliothek ist Zugabe, darf den Edit nicht stoppen
+                self.say('Effektbibliothek nicht erweitert: %s' % e)
         notes.append('Stil: ' + styles_mod.describe(style))
 
         def apply(p):

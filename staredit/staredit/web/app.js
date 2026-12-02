@@ -96,6 +96,8 @@ function buildLibs() {
   const tl = $('#tr-lib'); tl.innerHTML = '';
   tl.append(el('button', { on: { click: () => S.sel && tool('set_transition', { clip: S.sel, type: 'none' }) } }, 'kein Übergang'));
   for (const t of S.catalog.transitions) tl.append(el('button', { on: { click: () => { if (!S.sel) return toast('Erst den späteren Clip auswählen'); tool('set_transition', { clip: S.sel, type: t.type, dur: 0.4 }); } } }, t.label));
+  // aus Vorlagen gelernte Übergänge (Effektbibliothek)
+  for (const t of (S.catalog.transition_presets || [])) tl.append(el('button', { title: t.labels.join(', '), on: { click: () => { if (!S.sel) return toast('Erst den späteren Clip auswählen'); tool('set_transition', { clip: S.sel, type: 'vorlage', params: { preset: t.name } }); } } }, '★ ' + t.name));
   buildPresets();
 }
 async function buildPresets() {

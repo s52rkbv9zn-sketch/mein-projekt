@@ -164,7 +164,9 @@ def make_handler(app):
                 if path == '/api/projects':
                     return self.send_json({'projects': app.lib.list_projects(), 'trash': app.lib.trash()})
                 if path == '/api/catalog':
+                    from .transfer_presets import list_presets
                     return self.send_json({'effects': fx_catalog(), 'transitions': tr_mod.catalog(), 'tools': tools_catalog(),
+                                           'transition_presets': list_presets(app.lib.root),
                                            'preset_kinds': list(PRESET_KINDS)})
                 m = re.match(r'^/api/p/(\w+)(/.*)?$', path)
                 if m:

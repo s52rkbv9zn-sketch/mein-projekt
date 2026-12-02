@@ -437,7 +437,28 @@ class Renderer:
                     self._xfer.step = float(self._xfer.p['fps']) / float(self.fps or self._xfer.p['fps'])
             if self._xfer:
                 canvas = self._xfer.apply(np.clip(canvas, 0, 1).astype(np.float32), T)
+        if transfer:
+            canvas = self._apply_presets(np.clip(canvas, 0, 1).astype(np.float32), T)
         return np.clip(canvas, 0, 1)
+
+    def _apply_presets(self, canvas, T):
+        """Übergänge aus der Effektbibliothek (aus Vorlagen gelernt) an ihren Schnitten anwenden"""
+        if getattr(self, '_presets', None) is None:
+            self._presets = []
+            from .transfer_presets import PresetTransfer
+            for tr in self.p['tracks']:
+                if tr['kind'] != 'video' or not tr.get('visible', True):
+                    continue
+                for c in tr['clips']:
+                    td = c.get('transition_in') or {}
+                    if td.get('type') == 'vorlage' and td.get('preset_data'):
+                        pt = PresetTransfer(td['preset_data'], self.W, self.H)
+                        a, b = pt.window()
+                        self._presets.append((c['start'] + a, c['start'] + b, c['start'], pt))
+        for a, b, t0, pt in self._presets:
+            if a <= T < b:
+                canvas = pt.apply_at(canvas, T - t0)
+        return canvas
 
     def _track_items(self, tr, T):
         clips = sorted([c for c in tr['clips'] if c.get('visible', True)], key=lambda c: c['start'])
@@ -445,7 +466,7 @@ class Renderer:
         consumed = set()
         for i, c in enumerate(clips):
             tdef = c.get('transition_in')
-            if not tdef or tdef.get('type', 'none') in ('none', None) or tdef.get('dur', 0) <= 0:
+            if not tdef or tdef.get('type', 'none') in ('none', None, 'vorlage') or tdef.get('dur', 0) <= 0:
                 continue
             d = tdef['dur']
             w0 = c['start'] - d * tdef.get('align', 0.5)

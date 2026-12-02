@@ -158,7 +158,7 @@ def clips_at(tr, t):
         a, b = c['start'], clip_end(c)
         tin = c.get('transition_in')
         pre = 0.0
-        if tin and tin.get('type', 'none') != 'none':
+        if tin and tin.get('type', 'none') not in ('none', 'vorlage'):   # Vorlagen-Übergang: harter Schnitt + Effekt
             pre = tin.get('dur', 0.0) * tin.get('align', 0.5)
         if a - pre - 1e-9 <= t < b + 1e-9:
             out.append(c)

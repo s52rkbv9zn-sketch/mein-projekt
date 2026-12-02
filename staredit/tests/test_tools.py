@@ -1,6 +1,8 @@
 """Werkzeug-API: Timeline-Bearbeitung, Keyframes, Effekte, Masken, Presets, Kopieren/Einfügen, Undo/Redo, Versionen, Bibliothek."""
 import os
 
+import numpy as np
+
 import pytest
 
 from staredit import model, anim, timemap
@@ -244,3 +246,33 @@ def test_chunked_upload_resume_and_join(tmp_path, media_dir):
     out2 = join_videos([str(media_dir / 'clip_a.mp4'), str(media_dir / 'clip_b_60fps.mp4')], str(tmp_path / 'gemischt.mp4'))
     i2 = probe(out2)
     assert (i2['width'], i2['height']) == (640, 360) and abs(i2['duration'] - 7.0) < 0.3 and i2['has_audio']
+
+
+def test_transition_presets_from_reference_library(session):
+    """Übergang aus einer Vorlage als Preset speichern und an einem beliebigen Schnitt anwenden (Schwarzbild + Zoom-Stoß)"""
+    from staredit import transfer_presets as tp
+    n = 20
+    cam = [[0.0, 0.0, 1.0, 0.0, 0.0]] * n
+    for i in (7, 8, 9):
+        cam[i] = [0.0, 0.0, 1.08, 0.0, 0.001]                              # Zoom-Stoß vor dem Schnitt
+    dark = [False] * n
+    dark[10] = True                                                         # Schwarzbild am Schnitt
+    prof = {'fps': 30, 'n': n, 'size': [256, 256], 'bounds': [0, 10, n], 'cam': cam, 'rel': [[1.0, 1.0]] * n, 'dark': dark,
+            'bars': {}, 'rgb': [[0.0, 0.0]] * n, 'fx': [1.0 if d else 0.0 for d in dark],
+            'tone': [[5, 25, 50, 75, 95, 0, 5, 0, 5]] * n}
+    pres = tp.extract(prof, 'Testvorlage')
+    assert len(pres) == 1 and 'Zoom-Stoß' in pres[0]['labels'] and 'Schwarzbild' in pres[0]['labels']
+    tp.save(session.lib.root, pres)
+    assert any(p['name'] == pres[0]['name'] for p in session.call('list_transition_presets'))
+    a = session.call('add_clip', track=session.ids['video'], media=session.ids['a'], start=0.0, dur=2.0)['clip']
+    b = session.call('add_clip', track=session.ids['video'], media=session.ids['b'], start=2.0, dur=2.0)['clip']
+    r = session.call('set_transition', clip=b, type='vorlage', params={'preset': pres[0]['name']})
+    assert r['transition']['type'] == 'vorlage'
+    from staredit.compositor import Renderer
+    rr = Renderer(session.p, scale=0.5, project_dir=session.dir)
+    at_cut = rr.frame(2.0)
+    before = rr.frame(2.0 - 1 / 30.0)                                      # letztes Bild vor dem Schnitt: Zoom aufgebaut
+    plain = rr.frame(2.0 - 1 / 30.0, transfer=False)
+    rr.close()
+    assert at_cut.mean() < 0.06                                             # Schwarzbild der Vorlage am Schnitt
+    assert np.abs(before - plain).mean() > 0.01                             # Zoom-Stoß vor dem Schnitt verändert das Bild

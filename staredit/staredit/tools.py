@@ -758,6 +758,13 @@ class Session:
         if type in ('none', None):
             c['transition_in'] = None
             return {'transition': None}
+        if type == 'vorlage':                                          # Übergang aus der Effektbibliothek (aus Vorlagen)
+            from .transfer_presets import load
+            pre = load(self.lib.root, (params or {}).get('preset', ''))
+            t = {'type': 'vorlage', 'dur': round(len(pre['frames']) / float(pre.get('fps', 30)), 4), 'align': 0.5,
+                 'params': {'preset': pre['name']}, 'preset_data': pre}
+            c['transition_in'] = t
+            return {'transition': {k: v for k, v in t.items() if k != 'preset_data'}}
         if type not in tr_mod.REGISTRY:
             raise ToolError('Übergang %r unbekannt (%s)' % (type, ', '.join(tr_mod.REGISTRY)))
         t = {'type': type, 'dur': float(dur), 'align': float(align), 'params': params or {}}
@@ -765,6 +772,12 @@ class Session:
             t['curve'] = curve
         c['transition_in'] = t
         return {'transition': t}
+
+    @tool('Übergänge aus der Effektbibliothek auflisten (aus Vorlagen gelernt: Wischer, Zoom-Stoß, Blitz, Schwarzbild, geteilt, Unschärfe, Glitch)', mutates=False)
+    def list_transition_presets(self, label=None):
+        from .transfer_presets import list_presets
+        out = list_presets(self.lib.root)
+        return [p for p in out if not label or label in p['labels']]
 
     @tool('Text ändern (text, font, size, bold, italic, tracking, line_spacing, align, color, gradient, stroke, stroke_color, shadow, glow, anim_in, anim_out)')
     def set_text(self, clip, props):
