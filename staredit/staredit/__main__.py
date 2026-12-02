@@ -47,7 +47,7 @@ def main(argv=None):
     a.add_argument('prompt')
     a.add_argument('--clips', nargs='+', required=True)
     a.add_argument('--person')
-    a.add_argument('--ref')
+    a.add_argument('--ref', nargs='+', help='Vorlage; mehrere Teile werden der Reihe nach verbunden')
     a.add_argument('--song', help='eigener Song; sonst die Tonspur der Vorlage')
     a.add_argument('--out', required=True)
     a.add_argument('--size', help='z. B. 1080x1920; sonst Seitenverhältnis der Vorlage')
@@ -58,6 +58,9 @@ def main(argv=None):
     a.add_argument('--seed', type=int, default=1)
     a.add_argument('--no-check', action='store_true')
     a.add_argument('--ki', action='store_true', help='KI-Zwischenbilder (RIFE) im Export')
+    a = sub.add_parser('join', help='Teile eines Videos verbinden (z. B. lange Vorlage in mehreren Uploads)')
+    a.add_argument('out')
+    a.add_argument('parts', nargs='+')
     a = sub.add_parser('ask')
     a.add_argument('pid')
     a.add_argument('text')
@@ -110,6 +113,10 @@ def main(argv=None):
             out([{'name': t['name'], 'desc': t['desc']} for t in tools_catalog()])
         elif args.cmd == 'make':
             out(make(lib, args))
+        elif args.cmd == 'join':
+            from .media import join_videos, probe
+            p = join_videos(args.parts, args.out)
+            out({'out': p, 'duration': probe(p)['duration']})
         elif args.cmd == 'serve':
             from .server import serve
             serve(lib, args.host, args.port)
@@ -185,7 +192,14 @@ def make(lib, args):
     from .render import export, export_settings
     t0 = time.time()
     log = lambda m: print('…', m, file=sys.stderr)
-    ref_info = probe(args.ref) if args.ref else None
+    refs = args.ref or []
+    ref_path = os.path.abspath(refs[0]) if refs else None
+    if len(refs) > 1:                                                # lange Vorlage in Teilen: verbinden
+        from .media import join_videos
+        os.makedirs(os.path.join(lib.root, 'vorlagen'), exist_ok=True)
+        ref_path = join_videos(refs, os.path.join(lib.root, 'vorlagen', 'vorlage_%d_teile_%s.mp4' % (len(refs), time.strftime('%Y%m%d%H%M%S'))))
+        log('Vorlage aus %d Teilen verbunden' % len(refs))
+    ref_info = probe(ref_path) if ref_path else None
     if args.size:
         W, H = (int(v) for v in args.size.lower().split('x'))
     elif ref_info:
@@ -195,14 +209,14 @@ def make(lib, args):
     s = Session.new(lib, args.name or os.path.splitext(os.path.basename(args.out))[0], W, H, args.fps)
     for f in args.clips:
         s.call('import_media', path=os.path.abspath(f), person=args.person)
-    ref = s.call('import_media', path=os.path.abspath(args.ref))['media'] if args.ref else None
+    ref = s.call('import_media', path=ref_path)['media'] if ref_path else None
     duration = args.duration
     if args.song:
         song = s.call('import_media', path=os.path.abspath(args.song))['media']
     elif ref_info and ref_info.get('has_audio'):
         wav = os.path.join(s.dir, 'vorlage_ton.wav')
         cut = ['-t', '%.3f' % duration] if duration else []            # z. B. ohne TikTok-Endkarte und Jingle
-        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', os.path.abspath(args.ref), '-vn', '-ac', '2', '-ar', '44100'] + cut + [wav],
+        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', ref_path, '-vn', '-ac', '2', '-ar', '44100'] + cut + [wav],
                            capture_output=True)
         if r.returncode != 0:
             raise ValueError('Tonspur der Vorlage nicht lesbar: ' + r.stderr.decode('utf-8', 'replace')[-200:])

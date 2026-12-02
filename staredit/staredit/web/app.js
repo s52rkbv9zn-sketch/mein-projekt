@@ -144,14 +144,49 @@ async function addMediaClip(id, m) {
   const r = await tool('add_clip', { track: tr.id, media: id, start: S.T, dur: m.kind === 'image' ? 3 : null, snap: $('#snap').checked });
   S.sel = r.clip; redraw();
 }
+// Große Dateien: in Stücken hochladen, nach Abbruch automatisch fortsetzen (auch nach Neuladen der Seite)
+async function uploadLarge(file, person, onProgress) {
+  const key = `up:${S.pid}:${file.name}:${file.size}:${file.lastModified}`;
+  let st = null;
+  const known = localStorage.getItem(key);
+  if (known) { try { const r = await fetch(`/api/p/${S.pid}/upload/${known}`); if (r.ok) st = await r.json(); } catch (e) { st = null; } }
+  if (!st || st.error) {
+    const r = await fetch(`/api/p/${S.pid}/upload/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: file.name, size: file.size, person }) });
+    st = await r.json(); if (st.error) throw new Error(st.error);
+    localStorage.setItem(key, st.upload);
+  }
+  let tries = 0;
+  while (st.received < st.size) {
+    const end = Math.min(st.size, st.received + st.chunk);
+    try {
+      const r = await fetch(`/api/p/${S.pid}/upload/${st.upload}?offset=${st.received}`, { method: 'PUT', body: file.slice(st.received, end) });
+      const j = await r.json();
+      if (j.error) throw new Error(j.error);
+      st = j; tries = 0;
+    } catch (e) {
+      if (++tries > 8) throw new Error('Upload abgebrochen (' + e.message + '). Erneut wählen setzt an dieser Stelle fort.');
+      await new Promise((res) => setTimeout(res, Math.min(15000, 500 * 2 ** tries)));
+      try { st = await (await fetch(`/api/p/${S.pid}/upload/${st.upload}`)).json(); } catch (e2) { /* nächster Versuch */ }
+    }
+    onProgress(st.received / st.size);
+  }
+  const r = await fetch(`/api/p/${S.pid}/upload/${st.upload}/finish`, { method: 'POST' });
+  const j = await r.json(); if (j.error) throw new Error(j.error);
+  localStorage.removeItem(key);
+  return j;
+}
 $('#up-files').onchange = async (ev) => {
-  const files = ev.target.files; if (!files.length) return;
-  const fd = new FormData(); for (const f of files) fd.append('file', f); fd.append('person', $('#up-person').value);
-  $('#up-status').textContent = `Lade ${files.length} Datei(en) hoch …`;
+  const files = [...ev.target.files]; if (!files.length) return;
+  const person = $('#up-person').value;
+  let n = 0;
   try {
-    const r = await fetch(`/api/p/${S.pid}/import`, { method: 'POST', body: fd }); const j = await r.json();
-    if (j.error) throw new Error(j.error);
-    S.p = j.project; $('#up-status').textContent = `${j.imported.length} importiert.`; redraw();
+    for (const [i, f] of files.entries()) {
+      const label = `${f.name} (${(f.size / 1e6).toFixed(0)} MB)`;
+      const j = await uploadLarge(f, person, (p) => { $('#up-status').textContent = `Datei ${i + 1}/${files.length}: ${label} – ${(100 * p).toFixed(0)} %`; });
+      S.p = j.project; n += j.imported.length; redraw();
+    }
+    $('#up-status').textContent = `${n} importiert.`;
   } catch (e) { $('#up-status').textContent = '⚠ ' + e.message; }
   ev.target.value = '';
 };

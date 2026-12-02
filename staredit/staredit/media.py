@@ -355,6 +355,51 @@ class ImageReader:
         pass
 
 
+def join_videos(paths, out):
+    """Mehrere Teile (z. B. eine lange Vorlage, die wegen einer Upload-Grenze in Stücken geschickt wurde) zu einem Video
+    verbinden. Gleiche Codecs, Größe und Bildrate: verlustfrei ohne Neukodieren; sonst in hoher Qualität neu kodiert
+    (Größe/Bildrate des ersten Teils). Gibt den Pfad zurück."""
+    import tempfile
+    if len(paths) < 2:
+        raise MediaError('mindestens zwei Teile angeben')
+    infos = [probe(p) for p in paths]
+    if any(i['kind'] != 'video' for i in infos):
+        raise MediaError('nur Videos lassen sich verbinden')
+    key = lambda i: (i['width'], i['height'], round(i.get('fps') or 0, 2), i.get('codec'), bool(i.get('has_audio')))
+    out = os.path.abspath(out)
+    if all(key(i) == key(infos[0]) for i in infos):
+        with tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False) as f:
+            for p in paths:
+                f.write("file '%s'\n" % os.path.abspath(p).replace("'", "'\\''"))
+            lst = f.name
+        try:
+            r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', lst, '-c', 'copy', '-movflags', '+faststart', out],
+                               capture_output=True)
+        finally:
+            os.remove(lst)
+        if r.returncode == 0:
+            return out
+    W, H, fps = infos[0]['width'], infos[0]['height'], infos[0].get('fps') or 30
+    cmd = ['ffmpeg', '-v', 'error', '-y']
+    for p in paths:
+        cmd += ['-i', p]
+    flt, ins = [], []
+    for k, (p, i) in enumerate(zip(paths, infos)):
+        flt.append('[%d:v]scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=%s[v%d]' % (k, W, H, W, H, fps, k))
+        if i.get('has_audio'):
+            flt.append('[%d:a]aresample=48000,aformat=channel_layouts=stereo[a%d]' % (k, k))
+        else:
+            flt.append('anullsrc=r=48000:cl=stereo,atrim=0:%.3f[a%d]' % (i['duration'], k))
+        ins.append('[v%d][a%d]' % (k, k))
+    flt.append('%sconcat=n=%d:v=1:a=1[v][a]' % (''.join(ins), len(paths)))
+    cmd += ['-filter_complex', ';'.join(flt), '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'medium', '-crf', '14',
+            '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', out]
+    r = subprocess.run(cmd, capture_output=True)
+    if r.returncode != 0:
+        raise MediaError('Teile verbinden: ' + r.stderr.decode('utf-8', 'replace')[-300:])
+    return out
+
+
 # ------------------------------------------------------------------------------------------ Zwischenbilder
 _DIS = None
 

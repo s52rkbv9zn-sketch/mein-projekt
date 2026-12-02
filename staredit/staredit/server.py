@@ -17,7 +17,7 @@ from urllib.parse import urlparse, parse_qs
 import numpy as np
 import cv2
 
-from . import media as media_mod, transitions as tr_mod
+from . import media as media_mod, transitions as tr_mod, uploads
 from .effects import catalog as fx_catalog
 from .library import Library
 from .presets import KINDS as PRESET_KINDS
@@ -151,6 +151,9 @@ def make_handler(app):
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             path = u.path
             try:
+                m = re.match(r'^/api/p/(\w+)/upload/([0-9a-f]{16})$', path)
+                if m:
+                    return self.send_json(uploads.status(app.lib.path(m.group(1)), m.group(2)))
                 if path in ('/', '/index.html'):
                     return self.send_file(os.path.join(WEB, 'index.html'))
                 if path.startswith('/static/'):
@@ -249,6 +252,15 @@ def make_handler(app):
                     return self.send_json({'ok': True})
                 if act == 'import':
                     return self.upload(s)
+                if act == 'upload/start':
+                    b = self.body()
+                    return self.send_json(uploads.start(s.dir, b.get('name'), b.get('size'), person=b.get('person') or None))
+                m2 = re.match(r'^upload/([0-9a-f]{16})/finish$', act)
+                if m2:
+                    dst, info = uploads.finish(s.dir, m2.group(1))
+                    with app.lock:
+                        res = s.call('import_media', path=dst, person=info.get('person'), name=info['name'])
+                    return self.send_json({'imported': [res], 'project': s.p})
                 if act in ('ai/create', 'ai/instruct'):
                     b = self.body()
                     from .ai.agent import EditAgent
@@ -282,7 +294,31 @@ def make_handler(app):
                         return rep
                     return self.send_json({'job': app.job('export', run)})
                 return self.fail('nicht gefunden', 404)
-            except (ToolError, KeyError, ValueError, FileExistsError, PermissionError) as e:
+            except (ToolError, KeyError, ValueError, FileExistsError, PermissionError, uploads.UploadError) as e:
+                return self.fail(e)
+            except Exception as e:
+                return self.fail('%s: %s' % (type(e).__name__, e), 500)
+
+        def do_PUT(self):
+            """ein Stück eines großen Uploads (Rohdaten, ?offset=N), direkt auf die Platte"""
+            u = urlparse(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            m = re.match(r'^/api/p/(\w+)/upload/([0-9a-f]{16})$', u.path)
+            try:
+                if not m:
+                    return self.fail('nicht gefunden', 404)
+                n = int(self.headers.get('Content-Length') or 0)
+                st = uploads.write_chunk(app.lib.path(m.group(1)), m.group(2), int(q.get('offset', 0)), self.rfile, n)
+                if st.get('conflict'):
+                    left = n                                        # Rest des Körpers verwerfen, damit die Verbindung sauber bleibt
+                    while left > 0:
+                        buf = self.rfile.read(min(1 << 20, left))
+                        if not buf:
+                            break
+                        left -= len(buf)
+                    return self.send_json(st, 409)
+                return self.send_json(st)
+            except uploads.UploadError as e:
                 return self.fail(e)
             except Exception as e:
                 return self.fail('%s: %s' % (type(e).__name__, e), 500)

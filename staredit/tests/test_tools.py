@@ -183,3 +183,64 @@ def test_tool_catalog_and_validation(session):
     with pytest.raises(ToolError):
         session.call('set_settings', width=1081)           # ungerade Breite wird abgelehnt (und zurückgenommen)
     assert session.p['settings']['width'] == 360
+
+
+def test_chunked_upload_resume_and_join(tmp_path, media_dir):
+    """großer Upload in Stücken: Abbruch, falscher Versatz, Fortsetzen, Abschluss; HTTP-Weg wie in der Oberfläche;
+    Teile eines Videos verbinden"""
+    import io
+    import json
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from staredit import uploads
+    from staredit.library import Library
+    from staredit.media import join_videos, probe
+    from staredit.server import App, make_handler
+    from staredit.tools import Session
+    data = os.urandom(3 * 1024 * 1024 + 12345)
+    d = str(tmp_path / 'proj')
+    st = uploads.start(d, 'gross.mp4', len(data))
+    uid = st['upload']
+    st = uploads.write_chunk(d, uid, 0, io.BytesIO(data[:1000000]), 1000000)
+    assert st['received'] == 1000000
+    st = uploads.write_chunk(d, uid, 5, io.BytesIO(b'x' * 10), 10)            # falscher Versatz: nichts geschrieben
+    assert st.get('conflict') and st['received'] == 1000000
+    st = uploads.write_chunk(d, uid, 1000000, io.BytesIO(data[1000000:1500000]), 2000000)   # Verbindung reißt ab
+    assert st['received'] == 1500000
+    st = uploads.write_chunk(d, uid, st['received'], io.BytesIO(data[1500000:]), len(data) - 1500000)
+    assert st['done']
+    dst, info = uploads.finish(d, uid)
+    assert open(dst, 'rb').read() == data
+    # über HTTP (wie die Web-Oberfläche): Start, Stücke per PUT, Stand abfragen, Abschluss mit Import
+    lib = Library(str(tmp_path / 'lib'))
+    s = Session.new(lib, 'Upload', 540, 960, 30)
+    s.save()
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(App(lib)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = 'http://127.0.0.1:%d/api/p/%s' % (srv.server_address[1], s.p['id'])
+    clip = open(media_dir / 'clip_a.mp4', 'rb').read()
+
+    def call(url, method='GET', body=None, ctype=None):
+        req = urllib.request.Request(url, data=body, method=method, headers={'Content-Type': ctype} if ctype else {})
+        try:
+            return json.loads(urllib.request.urlopen(req).read())
+        except urllib.error.HTTPError as e:
+            return json.loads(e.read())
+    st = call(base + '/upload/start', 'POST', json.dumps({'name': 'clip.mp4', 'size': len(clip), 'person': 'Hyunjin'}).encode(), 'application/json')
+    step = 40000
+    while st['received'] < st['size']:
+        o = st['received']
+        st = call('%s/upload/%s?offset=%d' % (base, st['upload'], o), 'PUT', clip[o:o + step])
+    assert call('%s/upload/%s' % (base, st['upload']))['done']
+    r = call('%s/upload/%s/finish' % (base, st['upload']), 'POST', b'')
+    srv.shutdown()
+    assert r['imported'][0]['kind'] == 'video'
+    m = r['project']['media'][r['imported'][0]['media']]
+    assert m['tags']['person'] == ['Hyunjin']
+    # Teile verbinden: gleiche Art verlustfrei, verschiedene Größen neu kodiert
+    out = join_videos([str(media_dir / 'clip_a.mp4'), str(media_dir / 'clip_a.mp4')], str(tmp_path / 'zwei.mp4'))
+    assert abs(probe(out)['duration'] - 8.0) < 0.2
+    out2 = join_videos([str(media_dir / 'clip_a.mp4'), str(media_dir / 'clip_b_60fps.mp4')], str(tmp_path / 'gemischt.mp4'))
+    i2 = probe(out2)
+    assert (i2['width'], i2['height']) == (640, 360) and abs(i2['duration'] - 7.0) < 0.3 and i2['has_audio']
