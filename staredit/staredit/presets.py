@@ -16,8 +16,9 @@ BUILTIN = {
     'grade': {
         'Clean (wie geleckt)': [_e('denoise', strength=0.35), _e('clarity', amount=0.3, radius=30.0), _e('sharpen', amount=0.45, radius=1.2),
                                 _e('contrast', amount=0.08), _e('vibrance', amount=0.15), _e('highlight_glow', amount=0.2, radius=14.0, soft=0.3)],
-        'Dunkel & scharf': [_e('exposure', stops=-0.35), _e('contrast', amount=0.22), _e('blacks', amount=-0.4), _e('saturation', amount=-0.12),
-                            _e('sharpen', amount=0.7, radius=1.2), _e('clarity', amount=0.35, radius=24.0), _e('vignette', amount=0.45, radius=0.8, softness=0.6)],
+        'Dunkel & scharf': [_e('exposure', stops=-0.3), _e('contrast', amount=0.14, pivot=0.4), _e('shadows', amount=0.15), _e('blacks', amount=-0.12),
+                            _e('saturation', amount=-0.1), _e('sharpen', amount=0.7, radius=1.2), _e('clarity', amount=0.35, radius=24.0),
+                            _e('vignette', amount=0.4, radius=0.85, softness=0.6)],
         'Cinematic Teal-Orange': [_e('split_tone', shadow_color=[0.0, 0.45, 0.55], highlight_color=[1.0, 0.62, 0.35], amount=0.45),
                                   _e('contrast', amount=0.15), _e('saturation', amount=-0.05), _e('vignette', amount=0.3), _e('film_grain', amount=0.04)],
         'Soft Dreamy': [_e('fade_film', amount=0.25), _e('glow', threshold=0.55, radius=40.0, intensity=0.45), _e('temperature', amount=0.12),

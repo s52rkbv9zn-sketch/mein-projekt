@@ -106,9 +106,24 @@ def check(project, video_path, plan=None, style=None, export_report=None, fps=30
             if strip.mean() < 1.0 and strip.std() < 0.8:
                 border_hits.append(i)
                 break
-    if len(border_hits) > 1:
-        findings.append(_find('black_edges', 'warn', 'schwarze Kanten im Bild in %d Bildern' % len(border_hits), len(border_hits), 1,
-                              [round(i / fps, 2) for i in border_hits[:12]], sorted({shot_of(i) for i in border_hits if shot_of(i)}), 'borders'))
+    if len(border_hits) > 1 and not cov:
+        # Geometrie deckt das Bild: die schwarze Kante ist Bildinhalt (dunkle Stelle), kein Rand
+        findings.append(_find('black_edges', 'info', 'sehr dunkle Bildkante in %d Bildern (Bildinhalt, kein Rand)' % len(border_hits),
+                              len(border_hits), 1, [round(i / fps, 2) for i in border_hits[:12]], sorted({shot_of(i) for i in border_hits if shot_of(i)})))
+    # abgesoffene Tiefen: großer Anteil rein schwarzer Pixel in Bildern, die nicht absichtlich schwarz sind
+    crushed = []
+    for i in range(0, n, 3):
+        if L[i] < 4:
+            continue
+        frac = float((frames[i].max(axis=2) < 4).mean())
+        crushed.append((i, frac))
+    if crushed:
+        fr = np.array([f for _, f in crushed])
+        if np.median(fr) > 0.08 or np.percentile(fr, 90) > 0.2:
+            bad = [i for i, f in crushed if f > 0.15]
+            findings.append(_find('crushed_blacks', 'warn', 'Tiefen saufen ab: im Schnitt %.0f %% reines Schwarz' % (100 * np.median(fr)),
+                                  round(float(np.median(fr)), 3), 0.08, [round(i / fps, 2) for i in bad[:12]],
+                                  sorted({shot_of(i) for i in bad if shot_of(i)}), 'shadows'))
     # 5 Wackel-Stärke (hochfrequenter Anteil der globalen Bewegung), in Exportpixeln
     win = cv2.createHanningWindow((g.shape[2], g.shape[1]), cv2.CV_32F)
     sh = []

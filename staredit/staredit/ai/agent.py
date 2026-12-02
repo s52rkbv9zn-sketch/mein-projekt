@@ -128,6 +128,11 @@ class EditAgent:
                 st['trans_density'] *= 0.8
                 stages.update(['effects', 'transitions'])
                 notes.append('weniger Effekte und Übergänge')
+            elif fx == 'shadows':
+                st['shadow_protect'] = min(1.0, st.get('shadow_protect', 0.0) + 0.5)
+                st['contrast'] = st['contrast'] * 0.8
+                stages.add('color')
+                notes.append('Tiefen aufgehellt, damit dunkle Stellen nicht schwarz werden')
             elif fx == 'sharpen':
                 st['sharpen'] *= 0.6
                 stages.add('color')

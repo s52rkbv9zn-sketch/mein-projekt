@@ -74,6 +74,12 @@ def build_grade(style, variant=0):
         return e
     if style.get('darkness', 0) > 0.05 and look != 'Dunkel & scharf':
         ensure('exposure', stops=-0.5 * style['darkness'])
+    sp = float(style.get('shadow_protect', 0.0))
+    if sp > 0:                                            # von der Prüfung gesetzt: Tiefen nicht absaufen lassen
+        b = find('blacks')
+        if b is not None:
+            b['params']['amount'] = float(b['params']['amount']) * (1 - sp)
+        ensure('shadows', amount=round(0.12 + 0.25 * sp, 3))
     c = find('contrast')
     if c is not None:
         c['params']['amount'] = float(np.clip(c['params']['amount'] + 0.25 * (style.get('contrast', 0.3) - 0.3), -0.2, 0.6))

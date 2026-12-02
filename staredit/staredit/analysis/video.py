@@ -71,12 +71,16 @@ def content_box(frames, info):
     thr_t = max(1.2, 0.08 * float(np.median(tstd)))
     # sicher erkennbar: feste Leisten (ändern sich nie) und reines Schwarz (Letterbox). Unscharfe, bewegte Ränder von
     # Bildschirmaufnahmen sind von dunklen Bildteilen nicht sicher zu trennen -> dafür die bekannte iPhone-Aufteilung.
-    rows_b = (tstd.mean(axis=1) < thr_t) | ((mean.mean(axis=1) < 5) & (tstd.mean(axis=1) < 3))
     cols_b = (tstd.mean(axis=0) < thr_t) | ((mean.mean(axis=0) < 5) & (tstd.mean(axis=0) < 3))
     if (info['width'], info['height']) in ((2556, 1180), (2532, 1170), (2796, 1290), (2778, 1284)):
         side = int(round(W * 230 / 2556.0))                 # Querformat-Bildschirmaufnahme: Video sitzt mittig
         cols_b[:side] = True
         cols_b[W - side:] = True
+    # Zeilen nur innerhalb der Video-Spalten prüfen (sonst verdecken die Ränder daneben schwarze Balken oben/unten)
+    cx0 = int(np.argmin(cols_b)) if not cols_b.all() else 0
+    cx1 = W - int(np.argmin(cols_b[::-1])) if not cols_b.all() else W
+    inner_t, inner_m = tstd[:, cx0:cx1], mean[:, cx0:cx1]
+    rows_b = (inner_t.mean(axis=1) < thr_t) | ((inner_m.mean(axis=1) < 5) & (inner_t.mean(axis=1) < 3))
 
     def run(b):
         a = 0
