@@ -163,7 +163,12 @@ class EditAgent:
             rs = ref_prof['style']
             for k, v in rs.items():
                 if k == 'transition_weights':
-                    tw = {t: w for t, w in v.items() if t != 'cut'}
+                    from ..transitions import REGISTRY as _TR
+                    tw = {}
+                    for t, w in v.items():                              # Namen der Vorlagen-Analyse -> Übergänge der Engine
+                        t = {'zoom': 'zoom_in'}.get(t, t)
+                        if t != 'cut' and t in _TR:
+                            tw[t] = tw.get(t, 0.0) + w
                     if tw:
                         style['transitions'] = tw
                     style['trans_density'] = 0.5 * style['trans_density'] + 0.5 * (1 - v.get('cut', 0.5))
