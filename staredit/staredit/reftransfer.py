@@ -260,6 +260,18 @@ class RefTransfer:
             return cv2.resize(sm, (self.W, self.H), interpolation=cv2.INTER_LINEAR)
         return cv2.GaussianBlur(img, (0, 0), sigmaX=max(0.01, sx), sigmaY=max(0.01, sy))
 
+    def _spot(self):
+        """weiche Maske: 1 am Gesicht (Personen stehen mittig, Gesicht im oberen Teil), 0 am Rand"""
+        if getattr(self, '_spot_mask', None) is None or self._spot_mask.shape != (self.H, self.W):
+            yy, xx = np.mgrid[0:self.H, 0:self.W].astype(np.float32)
+            d2 = ((xx - 0.5 * self.W) / (0.42 * self.W)) ** 2 + ((yy - 0.42 * self.H) / (0.5 * self.H)) ** 2
+            self._spot_mask = np.exp(-d2).astype(np.float32)
+        return self._spot_mask
+
+    @staticmethod
+    def _spot_strength(own50, ref50):
+        return float(np.clip((own50 - ref50 - 12) / 40.0, 0.0, 0.6))
+
     def _scene_own(self, i):
         """Farbwerte des eigenen Bildes einmal je Szene (an einem ruhigen Bild der Szene gemessen): so bleibt die
         Abbildung innerhalb der Szene gleich und nichts pumpt"""
@@ -307,6 +319,9 @@ class RefTransfer:
             # heller Blitz: Gesicht/Umrisse sichtbar lassen (Feinzeichnung des Originals teilweise behalten)
             k = 0.35 * float(np.clip((qr[2] - 70) / 20.0, 0.0, 1.0))
             Lm = Lm + k * (L - cv2.GaussianBlur(L, (0, 0), self.W / 60.0)) - k * np.clip(Lm - L, 0, None) * 0.5
+        if not dark and fx < 0.5 and ref[2] < own[2] - 12:
+            # Vorlage deutlich dunkler: Lichtkegel um das Gesicht (Mitte, oberes Drittel) statt alles gleich abzudunkeln
+            Lm = Lm * (1.0 - self._spot_strength(own[2], ref[2]) * (1.0 - self._spot()))
         lab[..., 0] = np.clip(Lm, 0, 100)
         for ch, (mo, so, mr, sr) in ((1, (own[5], own[6], ref[5], ref[6])), (2, (own[7], own[8], ref[7], ref[8]))):
             if not dark and fx < 0.5:

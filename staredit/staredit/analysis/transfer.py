@@ -54,11 +54,66 @@ def frame_tone(rgb):
     return [float(v) for v in q] + [float(a.mean()), float(a.std()), float(b.mean()), float(b.std())]
 
 
+def black_cells(L):
+    """tiefschwarze, glatte Felder (GRID x GRID)"""
+    m, s, _, _ = cell_stats(L)
+    return (m < 4) & (s < 1.8)
+
+
+def _crisp(L, axis, lo, hi):
+    """hat der Balken (Zeilen/Spalten lo..hi in Rasterfeldern) eine harte, gerade Kante zum Bildinhalt?
+    Echte Balken/geteilte Bilder: ja. Dunkle Hintergründe laufen weich aus: nein. Die Kante kann im angrenzenden
+    Feld liegen (das Raster ist grob), deshalb wird dort nach der stärksten geraden Kante gesucht."""
+    n = L.shape[axis]
+    edges = np.linspace(0, n, GRID + 1).astype(int)
+    step = max(2, n // GRID)
+    found = False
+    for e, direction in ((edges[lo], -1), (edges[hi], 1)):
+        if e <= 2 or e >= n - 3:
+            continue                                            # Bildrand: keine Kante nötig
+        best = 0.0
+        for y in range(e - 2 * direction, e + direction * (step + 2), direction):
+            if y - 2 < 0 or y + 2 >= n:
+                continue
+            a = L[y - 2, :] if axis == 0 else L[:, y - 2]
+            c = L[y + 2, :] if axis == 0 else L[:, y + 2]
+            best = max(best, float(np.mean(np.abs(a - c) > 15)))
+        if best < 0.6:
+            return False
+        found = True
+    return found
+
+
+def bars_from_cells(blk, L=None):
+    """Balken/Bildhälften aus schwarzen Feldern: ganze Zeilen/Spalten mit harter Kante; Raster 0/1 oder None (ganze
+    Schwarzbilder zählen nicht, die übernimmt die Tonkurve)"""
+    grid = np.zeros((GRID, GRID), np.uint8)
+    rows = blk.mean(axis=1) >= 0.9
+    cols = blk.mean(axis=0) >= 0.9
+    if L is not None:
+        for axis, sel in ((0, rows), (1, cols)):
+            k = 0
+            while k < GRID:
+                if sel[k]:
+                    j = k
+                    while j < GRID and sel[j]:
+                        j += 1
+                    if not _crisp(L, axis, k, j):
+                        sel[k:j] = False
+                    k = j
+                else:
+                    k += 1
+    grid[rows, :] = 1
+    grid[:, cols] = 1
+    share = (grid > 0).mean()
+    return grid if 0.08 <= share <= 0.92 else None
+
+
 def bars(L):
     """schwarze/weiße Balken oder Bildhälften (ganze Zeilen/Spalten aus flachen Feldern): Raster 0/1 (schwarz)/2 (weiß)
     oder None. Ganze Schwarz-/Weißbilder zählen nicht (die übernimmt die Tonkurve)."""
     m, s, _, _ = cell_stats(L)
-    blk = (m < 6) & (s < 2.5)
+    blk = (m < 4) & (s < 1.8)
     wht = (m > 95) & (s < 2.5)
     grid = np.zeros((GRID, GRID), np.uint8)
     # nur schwarze Balken: weiße Flächen sind meist helle Wände/Hintergründe der Vorlage, keine Balken
@@ -188,7 +243,7 @@ def cut_dissolves(small, bounds):
 
 def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progress=None):
     """Ein Durchlauf über die Vorlage (Bild für Bild gelesen, auch für mehrminütige Videos mit wenig Speicher)."""
-    tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small = [], [], [], [], [], [], [], [], [], []
+    tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small, blacks, raws = [], [], [], [], [], [], [], [], [], [], [], []
     prev, prev_special = None, True
     size = None
     for i, t, f in iter_frames(path, fps, max_side):
@@ -198,7 +253,11 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         tone.append(frame_tone(f))
         lab = cv2.cvtColor(f.astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
         L = lab[..., 0]
-        gr = bars(L)
+        bc = black_cells(L)
+        blacks.append(bc)
+        raw = bars_from_cells(bc)
+        gr = bars_from_cells(bc, L) if raw is not None else None
+        raws.append(raw)
         grids.append(gr)
         g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY)
         sxy.append(sharp_xy(g.astype(np.float32), None if gr is None else (gr == 0)))
@@ -230,6 +289,35 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     bounds = [0] + cut_idx + [n]
     for c in cut_idx:
         cam[c] = [0.0, 0.0, 1.0, 0.0, 0.0]                         # am Schnitt keine Kamerabewegung
+    # Balken sind kurze Effekte: echte Balken haben eine harte Kante ODER blitzen nur kurz auf (3 Bilder davor/danach
+    # ist die Stelle nicht schwarz); dunkle Hintergründe bleiben stehen und laufen weich aus
+    i = 0
+    while i < n:
+        if raws[i] is None:
+            i += 1
+            continue
+        j = i
+        while j < n and (raws[j] is not None or dark[j]):
+            j += 1                                              # Folge von Balken-/Schwarzbildern (z. B. Flacker-Teilung)
+        if j - i <= 8:
+            nb = [k for k in (i - 1, i - 2, j, j + 1) if 0 <= k < n and not dark[k] and raws[k] is None]
+            for k in range(i, j):
+                if raws[k] is None or grids[k] is not None:
+                    continue
+                band = raws[k] > 0
+                if nb and all(float((blacks[m] & band).sum()) < 0.3 * band.sum() for m in nb):
+                    grids[k] = raws[k]
+        i = j
+    for a0, a1 in zip(bounds[:-1], bounds[1:]):                 # in längeren Szenen: meist schwarze Felder = Hintergrund
+        if a1 - a0 < 6:
+            continue
+        ok = [i for i in range(a0, a1) if not dark[i]]
+        if not ok:
+            continue
+        persist = np.mean([blacks[i] for i in ok], axis=0) >= 0.5
+        for i in range(a0, a1):
+            if grids[i] is not None and persist[grids[i] > 0].mean() > 0.5:
+                grids[i] = bars_from_cells((grids[i] > 0) & ~persist)
     # Schärfe relativ zur Szene; nur deutliche Unschärfe zählt (Inhaltsbewegung der Vorlage soll nicht pumpen)
     from scipy.ndimage import median_filter
     rel = np.ones((n, 2))
