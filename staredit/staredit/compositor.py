@@ -1,0 +1,436 @@
+"""Compositor: setzt ein Ausgabebild zur Timeline-Zeit T aus allen Spuren zusammen.
+Vorschau und Export benutzen dieselbe Klasse (nur die Skalierung und die Höchstzahl der Unschärfe-Proben unterscheiden sich).
+
+Ablauf je Clip: Quellbild (Zeitabbildung, Zwischenbilder, Bildmischung, Vektor-Unschärfe) -> Masken + Zuschnitt als Alpha
+-> Transformation (Matrix 3x3 inkl. Kamera-Effekte) mit Bewegungsunschärfe über die Verschlusszeit -> Effekt-Stapel
+-> Deckkraft. Übergänge mischen zwei Clips einer Spur. Einstellungs-Spuren wirken auf alles darunter."""
+import collections
+import math
+
+import numpy as np
+import cv2
+
+from . import anim, timemap, masks as masks_mod, text as text_mod, transitions as tr_mod, blend as blend_mod
+from .effects import base as fxb
+from .model import TRANSFORM_DEFAULTS, clip_end, project_duration
+from .media import open_reader, decode_size
+
+
+def _even(v):
+    return max(2, int(round(v / 2.0)) * 2)
+
+
+class Renderer:
+    def __init__(self, project, scale=1.0, preview=False, max_samples=None, project_dir=None, ai_interp=True):
+        self.p = project
+        s = project['settings']
+        self.W, self.H = _even(s['width'] * scale), _even(s['height'] * scale)
+        self.px = self.W / float(s['width'])
+        self.fps = float(s['fps'])
+        self.preview = preview
+        self.max_samples = max_samples if max_samples is not None else (4 if preview else 32)
+        self.readers = collections.OrderedDict()
+        self.max_readers = 8
+        self.project_dir = project_dir
+        self.ai_interp = ai_interp
+        self.bg = np.array(s.get('background', [0, 0, 0]), np.float32)
+        self.interp = cv2.INTER_LINEAR if preview else cv2.INTER_CUBIC
+        self.stats = collections.Counter()
+        self._ctx_shared = {}
+
+    def close(self):
+        for r in self.readers.values():
+            r.close()
+        self.readers.clear()
+
+    # ------------------------------------------------------------------ Quellen
+    def _reader(self, clip, media):
+        crop = media.get('crop')
+        maxz = self._max_zoom(clip)
+        dw, dh = decode_size(media, crop, self.W * maxz, self.H * maxz) if media['kind'] == 'video' else (None, None)
+        if media['kind'] == 'image':
+            iw, ih = media['width'], media['height']
+            sc = min(1.0, max(self.W * maxz / iw, self.H * maxz / ih))
+            dw, dh = max(2, int(iw * sc)), max(2, int(ih * sc))
+        key = (clip['id'], clip['media'], dw, dh)
+        r = self.readers.get(key)
+        if r is None:
+            r = open_reader(media, (dw, dh), crop=crop, dedupe=media.get('dedupe', True))
+            self.readers[key] = r
+            while len(self.readers) > self.max_readers:
+                _, old = self.readers.popitem(last=False)
+                old.close()
+        else:
+            self.readers.move_to_end(key)
+        return r
+
+    def _max_zoom(self, clip):
+        tf = clip.get('transform', {})
+        z = 1.0
+        for k in ('scale', 'scale_x', 'scale_y'):
+            v = tf.get(k, 1.0)
+            vals = [kk['v'] for kk in v['keys']] if anim.is_animated(v) else [v]
+            z *= max(1.0, max(abs(float(x)) for x in vals))
+        for e in clip.get('effects', []):
+            if e.get('type') in ('zoom', 'shake') and e.get('on', True):
+                v = e.get('params', {}).get('scale' if e['type'] == 'zoom' else 'zoom', 1.0)
+                vals = [kk['v'] for kk in v['keys']] if anim.is_animated(v) else [v]
+                z *= max(1.0, max(float(x) for x in vals))
+        return min(z, 3.0)
+
+    def _time_effects(self, clip, t):
+        """Standbild und Stottern verändern die Clip-Zeit, bevor die Zeitabbildung greift"""
+        for e in clip.get('effects', []):
+            if not e.get('on', True):
+                continue
+            if e['type'] == 'freeze':
+                p = fxb.eval_params(e, t)
+                if t >= p['at']:
+                    t = p['at'] if t < p['at'] + p['length'] else t - p['length']
+            elif e['type'] == 'stutter':
+                p = fxb.eval_params(e, t)
+                step = 1.0 / p['rate'] if p['rate'] > 0 else p['hold'] / self.fps
+                t = math.floor(t / step + 1e-6) * step
+        return t
+
+    def _source_size(self, clip):
+        if clip['kind'] == 'media':
+            rd = self._reader(clip, self.p['media'][clip['media']])
+            return rd.w, rd.h
+        return self.W, self.H
+
+    def _roi(self, mats, sw, sh, margin=6):
+        """sichtbarer Bereich der Quelle (über alle Unschärfe-Proben), damit nur dieser umgerechnet wird"""
+        x0, y0, x1, y1 = sw, sh, 0, 0
+        corners = np.array([[-margin, -margin, 1], [self.W + margin, -margin, 1], [-margin, self.H + margin, 1],
+                            [self.W + margin, self.H + margin, 1], [self.W / 2, -margin, 1], [self.W / 2, self.H + margin, 1],
+                            [-margin, self.H / 2, 1], [self.W + margin, self.H / 2, 1]], np.float64).T
+        for M in mats:
+            try:
+                Mi = np.linalg.inv(M)
+            except np.linalg.LinAlgError:
+                return 0, 0, sw, sh
+            q = Mi @ corners
+            if np.any(q[2] <= 1e-9):
+                return 0, 0, sw, sh
+            q = q[:2] / q[2]
+            x0, y0 = min(x0, q[0].min()), min(y0, q[1].min())
+            x1, y1 = max(x1, q[0].max()), max(y1, q[1].max())
+        pad = 4
+        x0, y0 = max(0, int(math.floor(x0)) - pad), max(0, int(math.floor(y0)) - pad)
+        x1, y1 = min(sw, int(math.ceil(x1)) + pad), min(sh, int(math.ceil(y1)) + pad)
+        if x1 <= x0 or y1 <= y0:
+            return 0, 0, 2, 2
+        return x0, y0, x1, y1
+
+    def source_rgba(self, clip, t, roi=None):
+        """Quellbild des Clips als vormult. float32 RGBA (nur der Bereich roi = x0, y0, x1, y1) + Quellzeit"""
+        media = self.p['media'][clip['media']]
+        rd = self._reader(clip, media)
+        t_eff = self._time_effects(clip, t)
+        mode = clip.get('time', {}).get('interp', 'blend')
+        if mode == 'ai' and (self.preview or not self.ai_interp):
+            mode = 'flow' if not self.preview else 'blend'
+        if self.preview and mode == 'flow':
+            mode = 'blend'
+        s = timemap.src_time(clip, t_eff, media.get('duration') or None)
+        img = rd.get(s, mode)
+        fb = next((e for e in clip.get('effects', []) if e['type'] == 'frame_blend' and e.get('on', True)), None)
+        if fb is not None and media['kind'] == 'video':
+            p = fxb.eval_params(fb, t)
+            n = int(p['frames'])
+            acc = np.zeros(img.shape, np.float32)
+            for k in range(n):
+                off = (k - (n - 1) / 2.0) * p['spread'] / max(rd.fps, 1)
+                acc += rd.get(min(max(s + off, 0.0), max(media['duration'] - 1e-3, 0.0)), 'nearest').astype(np.float32)
+            img = (acc / n + 0.5).astype(np.uint8)
+        vb = next((e for e in clip.get('effects', []) if e['type'] == 'vector_blur' and e.get('on', True)), None)
+        if vb is not None and media['kind'] == 'video' and not self.preview:
+            img = self._vector_blur(rd, s, img, fxb.eval_params(vb, t))
+        h, w = img.shape[:2]
+        if img.shape[2] == 4:
+            alpha = img[..., 3].astype(np.float32) / 255.0
+            rgb = img[..., :3].astype(np.float32) / 255.0
+        else:
+            alpha = np.ones((h, w), np.float32)
+            rgb = img.astype(np.float32) / 255.0
+        tf = clip.get('transform', {})
+        cl, ct, cr, cb = (float(anim.value(tf.get(k, 0.0), t)) for k in ('crop_l', 'crop_t', 'crop_r', 'crop_b'))
+        if cl or ct or cr or cb:
+            x0, y0 = int(round(cl * w)), int(round(ct * h))
+            x1, y1 = w - int(round(cr * w)), h - int(round(cb * h))
+            m = np.zeros((h, w), np.float32)
+            m[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = 1.0
+            alpha = alpha * m
+        if clip.get('masks'):
+            mk = masks_mod.combine(clip['masks'], t, w, h, src_img=img[..., :3] if clip.get('masks') else None,
+                                   src_key=(clip['media'], round(s * 100)))
+            if mk is not None:
+                alpha = alpha * mk
+        out = np.empty((h, w, 4), np.float32)
+        out[..., :3] = rgb * alpha[..., None]
+        out[..., 3] = alpha
+        return out, s
+
+    def _vector_blur(self, rd, s, img, p):
+        from .media import flows
+        dt = 1.0 / max(rd.fps, 1)
+        a, b = rd.get(max(0.0, s - dt), 'nearest'), rd.get(s + dt, 'nearest')
+        f01, _, sc = flows(a, b, 480)
+        h, w = img.shape[:2]
+        f = cv2.resize(f01, (w, h)) / sc * 0.5 * p['strength']          # Bewegung je Bild * Verschlussanteil
+        gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        n = int(p['samples'])
+        acc = np.zeros(img.shape, np.float32)
+        for k in range(n):
+            u = (k / (n - 1) - 0.5)
+            acc += cv2.remap(img, gx + f[..., 0] * u, gy + f[..., 1] * u, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return (acc / n + 0.5).astype(np.uint8)
+
+    # ------------------------------------------------------------------ Transformation
+    def transform_params(self, clip, t):
+        tf = clip.get('transform', {})
+        v = {k: anim.value(tf.get(k, d), t) for k, d in TRANSFORM_DEFAULTS.items()}
+        ctx = {'t': t, 'W_out': self.p['settings']['width'], 'H_out': self.p['settings']['height'], 'fps': self.fps}
+        dx, dy, sc, rot = fxb.transform_deltas(clip.get('effects', []), t, ctx)
+        v['x'] += dx
+        v['y'] += dy
+        v['scale'] *= sc
+        v['rotation'] += rot
+        return v
+
+    def matrix(self, clip, t, src_w, src_h, media=None):
+        v = self.transform_params(clip, t)
+        W, H = self.W, self.H
+        fit = clip.get('fit', 'cover')
+        if clip['kind'] in ('text', 'shape', 'solid', 'adjust'):
+            sx0 = sy0 = 1.0
+        elif fit == 'cover':
+            sx0 = sy0 = max(W / src_w, H / src_h)
+        elif fit == 'contain':
+            sx0 = sy0 = min(W / src_w, H / src_h)
+        elif fit == 'stretch':
+            sx0, sy0 = W / src_w, H / src_h
+        else:                                                          # none: 1 Quellpixel = 1 Exportpixel
+            mw = (media or {}).get('width', src_w)
+            sx0 = sy0 = self.px * mw / src_w
+        sx = sx0 * v['scale'] * v['scale_x'] * (-1 if v['flip_h'] else 1)
+        sy = sy0 * v['scale'] * v['scale_y'] * (-1 if v['flip_v'] else 1)
+        ax, ay = v['anchor_x'] * src_w, v['anchor_y'] * src_h
+        Tm = np.array([[1, 0, -ax], [0, 1, -ay], [0, 0, 1]], np.float64)
+        S = np.diag([sx, sy, 1.0])
+        kx, ky = math.tan(math.radians(v['skew_x'])), math.tan(math.radians(v['skew_y']))
+        K = np.array([[1, kx, 0], [ky, 1, 0], [0, 0, 1]], np.float64)
+        a = math.radians(v['rotation'])
+        R = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]], np.float64)
+        M = R @ K @ S @ Tm
+        if v['persp_x'] or v['persp_y']:
+            th, ph = math.radians(v['persp_x']), math.radians(v['persp_y'])
+            f = 1.2 * max(W, H)
+            P = np.array([[math.cos(ph), math.sin(th) * math.sin(ph), 0], [0, math.cos(th), 0],
+                          [-math.sin(ph) / f, math.sin(th) * math.cos(ph) / f, 1]], np.float64)
+            M = P @ M
+        ox = W / 2 + v['x'] * W                                        # Anker landet hier (Bildmitte + Verschiebung)
+        oy = H / 2 + v['y'] * H
+        Tp = np.array([[1, 0, ox], [0, 1, oy], [0, 0, 1]], np.float64)
+        return Tp @ M, v
+
+    def _warp(self, src, M):
+        if abs(M[2, 0]) < 1e-12 and abs(M[2, 1]) < 1e-12:
+            return cv2.warpAffine(src, M[:2].astype(np.float32), (self.W, self.H), flags=self.interp, borderMode=cv2.BORDER_CONSTANT)
+        return cv2.warpPerspective(src, M.astype(np.float64), (self.W, self.H), flags=self.interp, borderMode=cv2.BORDER_CONSTANT)
+
+    def _corners(self, M, w, h):
+        c = np.array([[0, 0, 1], [w, 0, 1], [0, h, 1], [w, h, 1]], np.float64).T
+        q = M @ c
+        return (q[:2] / q[2:3]).T
+
+    # ------------------------------------------------------------------ Clip rendern
+    def _layer_source(self, clip, t):
+        k = clip['kind']
+        if k == 'media':
+            return self.source_rgba(clip, t)
+        if k == 'text':
+            return text_mod.render_text(clip['text'], t, clip['dur'], self.W, self.H, self.px), None
+        if k == 'shape':
+            return text_mod.render_shape(clip['shape'], t, self.W, self.H, self.px), None
+        if k == 'solid':
+            out = np.ones((self.H, self.W, 4), np.float32)
+            out[..., :3] = np.array(anim.value(clip.get('color', [0, 0, 0]), t), np.float32)
+            return out, None
+        raise ValueError('Clip-Art %r kann nicht gerendert werden' % k)
+
+    def render_clip(self, clip, T, with_trails=True):
+        t = T - clip['start']
+        trails = next((e for e in clip.get('effects', []) if e['type'] == 'motion_trails' and e.get('on', True)), None) if with_trails else None
+        layer = self._render_clip_core(clip, t)
+        if trails is not None:
+            p = fxb.eval_params(trails, t)
+            acc = np.zeros_like(layer)
+            for k in range(int(p['count']), 0, -1):                     # älteste Spur zuerst
+                prev = self._render_clip_core(clip, t - k * p['interval'] / self.fps) * (p['decay'] ** k)
+                if p['mode'] == 'normal':
+                    acc = acc * (1 - prev[..., 3:4]) + prev
+                elif p['mode'] == 'lighten':
+                    acc = np.maximum(acc, prev)
+                elif p['mode'] == 'add':
+                    acc = acc + prev * 0.5
+                else:                                                   # screen
+                    acc = 1 - (1 - acc) * (1 - prev)
+            acc = np.clip(acc, 0, 1)
+            if p['mode'] == 'normal':
+                layer = layer + acc * (1 - layer[..., 3:4])
+            else:
+                layer = np.clip(1 - (1 - layer) * (1 - acc * 0.8), 0, 1) if p['mode'] == 'screen' else np.clip(np.maximum(layer, acc), 0, 1)
+        return layer
+
+    def _render_clip_core(self, clip, t):
+        mb = clip.get('motion_blur', {})
+        src, s0 = self._layer_source(clip, t)
+        sh, sw = src.shape[:2]
+        media = self.p['media'].get(clip.get('media')) if clip['kind'] == 'media' else None
+        M0, v0 = self.matrix(clip, t, sw, sh, media)
+        samples = 1
+        offsets = [0.0]
+        if mb.get('on') and self.max_samples > 1:
+            shutter = float(anim.value(mb.get('shutter', 180.0), t)) / 360.0 / self.fps
+            Ma, _ = self.matrix(clip, t - shutter / 2, sw, sh, media)
+            Mb, _ = self.matrix(clip, t + shutter / 2, sw, sh, media)
+            disp = float(np.abs(self._corners(Ma, sw, sh) - self._corners(Mb, sw, sh)).max())
+            n = int(math.ceil(disp / 2.5))
+            if mb.get('content', True) and clip['kind'] == 'media' and media and media['kind'] == 'video':
+                sa = timemap.src_time(clip, t - shutter / 2, media['duration'])
+                sb = timemap.src_time(clip, t + shutter / 2, media['duration'])
+                n = max(n, int(math.ceil(abs(sb - sa) * media.get('fps', 30) * 1.5)))
+            samples = int(np.clip(n, 1, min(int(mb.get('samples', 12)), self.max_samples)))
+            if samples > 1:
+                offsets = [(k / (samples - 1) - 0.5) * shutter for k in range(samples)]
+        if samples == 1:
+            layer = self._warp(src, M0)
+        else:
+            layer = np.zeros((self.H, self.W, 4), np.float32)
+            content = mb.get('content', True) and clip['kind'] == 'media'
+            for off in offsets:
+                M, _ = self.matrix(clip, t + off, sw, sh, media)
+                s_img = self._layer_source(clip, t + off)[0] if (content and media and media['kind'] == 'video') else src
+                layer += self._warp(s_img, M)
+            layer /= samples
+        self.stats['samples'] += samples
+        ctx = self._ctx(clip, t)
+        ctx['opaque'] = bool(layer[..., 3].min() > 0.999)
+        if clip.get('effects'):
+            layer = fxb.apply_stack(clip['effects'], layer, t, ctx, mask_fn=lambda mk, tt: self._effect_mask(mk, tt, M0, sw, sh))
+        op = float(v0['opacity'])
+        if op < 1.0:
+            layer *= max(0.0, op)
+        return layer
+
+    def _effect_mask(self, mk, t, M, sw, sh):
+        """Effekt-Maske: wie Clip-Masken im Clip-Raum definiert und mit der Clip-Transformation auf die Leinwand gebracht"""
+        m = masks_mod.render_mask(mk, t, sw, sh)
+        if m is None:
+            return None
+        return self._warp(m, M)
+
+    def _ctx(self, clip, t):
+        return {'t': t, 'T': clip['start'] + t, 'px': self.px, 'fps': self.fps, 'frame': int(round((clip['start'] + t) * self.fps)),
+                'W': self.W, 'H': self.H, 'W_out': self.p['settings']['width'], 'H_out': self.p['settings']['height'],
+                'project_dir': self.project_dir, 'clip': clip['id']}
+
+    # ------------------------------------------------------------------ Bild zusammensetzen
+    def frame(self, T):
+        canvas = np.empty((self.H, self.W, 3), np.float32)
+        canvas[...] = self.bg
+        for tr in self.p['tracks']:
+            if not tr.get('visible', True) or tr['kind'] == 'audio':
+                continue
+            if tr['kind'] == 'adjust':
+                for c in tr['clips']:
+                    if c.get('visible', True) and c['start'] <= T < clip_end(c):
+                        canvas = self._adjust(c, T, canvas)
+                continue
+            for item in self._track_items(tr, T):
+                if item[0] == 'single':
+                    c = item[1]
+                    layer = self.render_clip(c, T)
+                    blend_mod.composite(canvas, layer, c.get('blend', 'normal'))
+                else:
+                    _, a, b, pl, tdef = item
+                    la = self.render_clip(a, T) if a is not None else np.zeros((self.H, self.W, 4), np.float32)
+                    lb = self.render_clip(b, T)
+                    ctx = self._ctx(b, T - b['start'])
+                    ctx['opaque'] = bool(la[..., 3].min() > 0.999 and lb[..., 3].min() > 0.999)
+                    ctx['morph_key'] = (b['id'], 'morph')
+                    ctx['_morph_cache'] = self._ctx_shared.setdefault('morph', {})
+                    layer = tr_mod.apply(tdef, la, lb, pl, ctx)
+                    blend_mod.composite(canvas, layer, b.get('blend', 'normal'))
+        if self.p.get('grade'):
+            rgba = np.concatenate([canvas, np.ones((self.H, self.W, 1), np.float32)], axis=2)
+            ctx = {'t': T, 'T': T, 'px': self.px, 'fps': self.fps, 'frame': int(round(T * self.fps)), 'W': self.W, 'H': self.H,
+                   'opaque': True, 'project_dir': self.project_dir}
+            rgba = fxb.apply_stack(self.p['grade'], rgba, T, ctx)
+            canvas = rgba[..., :3]
+        return np.clip(canvas, 0, 1)
+
+    def _track_items(self, tr, T):
+        clips = sorted([c for c in tr['clips'] if c.get('visible', True)], key=lambda c: c['start'])
+        items = []
+        consumed = set()
+        for i, c in enumerate(clips):
+            tdef = c.get('transition_in')
+            if not tdef or tdef.get('type', 'none') in ('none', None) or tdef.get('dur', 0) <= 0:
+                continue
+            d = tdef['dur']
+            w0 = c['start'] - d * tdef.get('align', 0.5)
+            if w0 <= T < w0 + d:
+                prev = clips[i - 1] if i > 0 else None
+                items.append((c['start'], ('pair', prev, c, (T - w0) / d, tdef)))
+                consumed.add(c['id'])
+                if prev is not None:
+                    consumed.add(prev['id'])
+        for c in clips:
+            if c['id'] in consumed:
+                continue
+            if c['start'] <= T < clip_end(c):
+                items.append((c['start'], ('single', c)))
+        items.sort(key=lambda x: x[0])
+        return [it for _, it in items]
+
+    def _adjust(self, clip, T, canvas):
+        t = T - clip['start']
+        rgba = np.concatenate([canvas, np.ones((self.H, self.W, 1), np.float32)], axis=2)
+        dx, dy, sc, rot = fxb.transform_deltas(clip.get('effects', []), t, {'t': t, 'W_out': self.p['settings']['width'],
+                                                                          'H_out': self.p['settings']['height']})
+        tf = self.transform_params(clip, t)
+        dx += tf['x']
+        dy += tf['y']
+        sc *= tf['scale']
+        rot += tf['rotation']
+        if abs(dx) > 1e-6 or abs(dy) > 1e-6 or abs(sc - 1) > 1e-6 or abs(rot) > 1e-6:
+            M = cv2.getRotationMatrix2D((self.W / 2, self.H / 2), -rot, sc)
+            M[0, 2] += dx * self.W
+            M[1, 2] += dy * self.H
+            rgba = cv2.warpAffine(rgba, M, (self.W, self.H), flags=self.interp, borderMode=cv2.BORDER_REFLECT)
+        ctx = self._ctx(clip, t)
+        ctx['opaque'] = True
+        rgba = fxb.apply_stack(clip.get('effects', []), rgba, t, ctx)
+        op = float(anim.value(clip.get('transform', {}).get('opacity', 1.0), t))
+        out = rgba[..., :3]
+        if op < 1.0:
+            out = canvas * (1 - op) + out * op
+        return out
+
+    def frame_u8(self, T):
+        return (self.frame(T) * 255.0 + 0.5).astype(np.uint8)
+
+    def n_frames(self, start=0.0, end=None):
+        end = project_duration(self.p) if end is None else end
+        return max(0, int(round((end - start) * self.fps)))
+
+
+def render_still(project, T, scale=0.5, preview=True):
+    r = Renderer(project, scale=scale, preview=preview)
+    try:
+        return r.frame_u8(T)
+    finally:
+        r.close()
