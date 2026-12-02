@@ -27,6 +27,9 @@ Vorlage, Stil aus Vorlage und Wunsch; danach Selbstprüfung und Export.
 ```bash
 python3 -m staredit make "smooth, dunkel, kleine Shakes" --ref vorlage.mp4 --clips c1.mov c2.mov --person Hyunjin --out fertig.mp4
 # danach Änderungen an der neuesten Version: python3 -m staredit ask PID "weniger Shakes" && python3 -m staredit render PID neu.mp4 --res 1080p
+python3 -m staredit make "…" --ref teil1.mp4 teil2.mp4 teil3.mp4 --clips …   # lange Vorlage in Teilen (werden verbunden)
+python3 -m staredit compare vorlage.mp4 fertig.mp4 --project PID --image vergleich.jpg   # Vorlage und Edit vergleichen
+python3 -m staredit join gesamt.mp4 teil1.mp4 teil2.mp4                      # Videoteile verbinden
 ```
 
 Einzelschritte:

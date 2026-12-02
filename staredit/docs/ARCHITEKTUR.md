@@ -127,6 +127,19 @@ Optimierung, Regeln je Stil). Ein großes Sprachmodell steckt nur in der optiona
 Chat-Bedienung. **Personen werden nicht am Gesicht erkannt** (Projektregel und Datenschutz). Der Nutzer benennt
 einmal, wer in einem Clip ist (`tags.person`), danach wählt der Regisseur danach aus.
 
+## 5b. Vorlagen-Nachbau (Übertragung Bild für Bild)
+
+* `analysis/transfer.py`: ein Durchlauf über die Vorlage (`iter_frames`, Bild für Bild): Tonkurve (5 Helligkeitsstufen) und
+  Lab-Farbe, Schärfe je Richtung, Kamerabewegung, schwarze Balken, RGB-Versatz, kleine Graubilder; danach versteckte
+  Schnitte, Effekt-Bilder (Schwarzbild, Blitz, S/W, Helligkeitsstoß), Szenenfarbe, Tempo je Szene, Überblendungen.
+  Ergebnis: `transfer.json` im Projekt.
+* `reftransfer.py`: wendet das Profil im Compositor nach allen Ebenen an (Kamera mit Bewegungsunschärfe und Abdeckung,
+  Balken, Unschärfe, Glitch, Farbe). Die Kamerabahn wird je Szene geglättet (`smooth_path`).
+* `transfer_presets.py`: Effektbibliothek – Übergänge einer Vorlage als Presets (`<Bibliothek>/presets/transitions`),
+  anwendbar als Übergang `vorlage` an jedem Schnitt (`PresetTransfer`).
+* `ai/compare.py`: Vergleich Vorlage/Edit mit denselben Messungen (auch für lange Videos Bild für Bild).
+* `uploads.py`: Upload großer Dateien in Stücken (start / PUT mit Versatz / Stand / finish), fortsetzbar.
+
 ## 6. Dateien eines Projekts
 
 ```
