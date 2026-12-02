@@ -1,0 +1,328 @@
+"""Web-Oberfläche: kleiner HTTP-Server (nur Python-Standardbibliothek) mit JSON-API für Projekte, Werkzeuge, Vorschau,
+KI-Agent, Export und Dateien. Start:  python -m staredit serve  ->  http://127.0.0.1:8765"""
+import io
+from email.parser import BytesParser
+from email.policy import default as email_policy
+import json
+import mimetypes
+import os
+import re
+import threading
+import time
+import traceback
+import uuid
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+
+import numpy as np
+import cv2
+
+from . import media as media_mod, transitions as tr_mod
+from .effects import catalog as fx_catalog
+from .library import Library
+from .presets import KINDS as PRESET_KINDS
+from .tools import Session, ToolError, tools_catalog
+
+WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web')
+
+
+class App:
+    def __init__(self, lib):
+        self.lib = lib
+        self.sessions = {}
+        self.jobs = {}
+        self.lock = threading.RLock()
+        self.renderers = {}
+
+    def session(self, pid):
+        with self.lock:
+            s = self.sessions.get(pid)
+            if s is None:
+                s = Session.open(self.lib, pid)
+                self.sessions[pid] = s
+            return s
+
+    def job(self, kind, fn):
+        jid = uuid.uuid4().hex[:10]
+        job = {'id': jid, 'kind': kind, 'status': 'läuft', 'log': [], 'progress': 0.0, 'result': None, 'error': None,
+               'cancel': threading.Event(), 'started': time.time()}
+        self.jobs[jid] = job
+
+        def run():
+            try:
+                job['result'] = fn(job)
+                job['status'] = 'fertig'
+            except Exception as e:                                   # Fehler sichtbar machen statt verschlucken
+                job['status'] = 'abgebrochen' if job['cancel'].is_set() else 'fehler'
+                job['error'] = '%s: %s' % (type(e).__name__, e)
+                job['log'].append(traceback.format_exc()[-800:])
+        threading.Thread(target=run, daemon=True).start()
+        return jid
+
+    def preview_frame(self, pid, t, width):
+        from .compositor import Renderer
+        s = self.session(pid)
+        key = (pid, width)
+        rev = json.dumps(s.p, sort_keys=True)
+        with self.lock:
+            ent = self.renderers.get(key)
+            if ent is None or ent[0] != rev:
+                if ent:
+                    ent[1].close()
+                scale = width / float(s.p['settings']['width'])
+                ent = (rev, Renderer(json.loads(rev), scale=scale, preview=True, project_dir=s.dir))
+                self.renderers[key] = ent
+            img = ent[1].frame_u8(float(t))
+        ok, buf = cv2.imencode('.jpg', cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
+        return buf.tobytes()
+
+
+def make_handler(app):
+    class H(BaseHTTPRequestHandler):
+        server_version = 'StarEdit/0.1'
+
+        def log_message(self, fmt, *args):
+            pass
+
+        # ------------------------------------------------------------ Antworten
+        def send_json(self, obj, code=200):
+            data = json.dumps(obj, ensure_ascii=False, default=str).encode('utf-8')
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(data)
+
+        def send_bytes(self, data, ctype, code=200):
+            self.send_response(code)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(data)
+
+        def send_file(self, path):
+            if not os.path.isfile(path):
+                return self.send_json({'error': 'Datei fehlt'}, 404)
+            size = os.path.getsize(path)
+            ctype = mimetypes.guess_type(path)[0] or 'application/octet-stream'
+            rng = self.headers.get('Range')
+            start, end = 0, size - 1
+            if rng:
+                m = re.match(r'bytes=(\d*)-(\d*)', rng)
+                if m:
+                    if m.group(1):
+                        start = int(m.group(1))
+                    if m.group(2):
+                        end = min(int(m.group(2)), size - 1)
+                self.send_response(206)
+                self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
+            else:
+                self.send_response(200)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Content-Length', str(end - start + 1))
+            self.end_headers()
+            with open(path, 'rb') as f:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                    left -= len(chunk)
+
+        def body(self):
+            n = int(self.headers.get('Content-Length') or 0)
+            raw = self.rfile.read(n) if n else b''
+            return json.loads(raw.decode('utf-8')) if raw else {}
+
+        def fail(self, e, code=400):
+            self.send_json({'error': str(e)}, code)
+
+        # ------------------------------------------------------------ GET
+        def do_GET(self):
+            u = urlparse(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            path = u.path
+            try:
+                if path in ('/', '/index.html'):
+                    return self.send_file(os.path.join(WEB, 'index.html'))
+                if path.startswith('/static/'):
+                    f = os.path.normpath(os.path.join(WEB, path[len('/static/'):]))
+                    if not f.startswith(WEB):
+                        return self.fail('verboten', 403)
+                    return self.send_file(f)
+                if path == '/api/projects':
+                    return self.send_json({'projects': app.lib.list_projects(), 'trash': app.lib.trash()})
+                if path == '/api/catalog':
+                    return self.send_json({'effects': fx_catalog(), 'transitions': tr_mod.catalog(), 'tools': tools_catalog(),
+                                           'preset_kinds': list(PRESET_KINDS)})
+                m = re.match(r'^/api/p/(\w+)(/.*)?$', path)
+                if m:
+                    pid, rest = m.group(1), m.group(2) or ''
+                    s = app.session(pid)
+                    if rest == '':
+                        return self.send_json({'project': s.p, 'versions': app.lib.versions(pid), 'history': s.hist.labels(),
+                                               'recovered': s.recovered})
+                    if rest == '/frame':
+                        return self.send_bytes(app.preview_frame(pid, float(q.get('t', 0)), int(q.get('w', 360))), 'image/jpeg')
+                    mm = re.match(r'^/thumb/(\w+)$', rest)
+                    if mm:
+                        med = s.p['media'][mm.group(1)]
+                        return self.send_bytes(media_mod.thumbnail(med['path'], float(q.get('t', 0.5)), int(q.get('s', 200)), med), 'image/jpeg')
+                    mm = re.match(r'^/waveform/(\w+)$', rest)
+                    if mm:
+                        med = s.p['media'][mm.group(1)]
+                        return self.send_json(media_mod.waveform(med['path'], int(q.get('n', 400))))
+                    if rest == '/file':
+                        f = os.path.normpath(os.path.join(s.dir, q.get('path', '')))
+                        if not f.startswith(s.dir):
+                            return self.fail('verboten', 403)
+                        return self.send_file(f)
+                    if rest == '/presets':
+                        return self.send_json({k: s.presets.list(k) for k in PRESET_KINDS})
+                    if rest == '/version':
+                        return self.send_json({'project': app.lib.load_version(pid, int(q['v']))})
+                m = re.match(r'^/api/jobs/(\w+)$', path)
+                if m:
+                    j = app.jobs.get(m.group(1))
+                    if not j:
+                        return self.fail('Auftrag unbekannt', 404)
+                    return self.send_json({k: v for k, v in j.items() if k != 'cancel'})
+                return self.fail('nicht gefunden', 404)
+            except (ToolError, KeyError, ValueError) as e:
+                return self.fail(e)
+            except Exception as e:
+                return self.fail('%s: %s' % (type(e).__name__, e), 500)
+
+        # ------------------------------------------------------------ POST
+        def do_POST(self):
+            u = urlparse(self.path)
+            path = u.path
+            try:
+                if path == '/api/projects':
+                    b = self.body()
+                    s = Session.new(app.lib, b.get('name') or 'Neues Projekt', int(b.get('width', 1080)), int(b.get('height', 1920)),
+                                    float(b.get('fps', 30)))
+                    s.save()
+                    app.sessions[s.p['id']] = s
+                    return self.send_json({'project': s.p['id']})
+                m = re.match(r'^/api/projects/(\w+)/(rename|duplicate|delete)$', path)
+                if m:
+                    pid, act = m.groups()
+                    b = self.body()
+                    if act == 'rename':
+                        app.lib.rename(pid, b['name'])
+                        app.sessions.pop(pid, None)
+                    elif act == 'duplicate':
+                        return self.send_json({'project': app.lib.duplicate(pid, b.get('name'))})
+                    else:
+                        app.sessions.pop(pid, None)
+                        app.lib.delete(pid)
+                    return self.send_json({'ok': True})
+                if path == '/api/trash/restore':
+                    return self.send_json({'project': app.lib.restore(self.body()['entry'])})
+                m = re.match(r'^/api/jobs/(\w+)/cancel$', path)
+                if m:
+                    j = app.jobs.get(m.group(1))
+                    if j:
+                        j['cancel'].set()
+                    return self.send_json({'ok': bool(j)})
+                m = re.match(r'^/api/p/(\w+)/(.+)$', path)
+                if not m:
+                    return self.fail('nicht gefunden', 404)
+                pid, act = m.groups()
+                s = app.session(pid)
+                if act == 'tool':
+                    b = self.body()
+                    with app.lock:
+                        res = s.call(b['name'], **(b.get('args') or {}))
+                    return self.send_json({'result': res, 'project': s.p, 'history': s.hist.labels()})
+                if act == 'save':
+                    s.save()
+                    return self.send_json({'ok': True})
+                if act == 'import':
+                    return self.upload(s)
+                if act in ('ai/create', 'ai/instruct'):
+                    b = self.body()
+                    from .ai.agent import EditAgent
+
+                    def run(job):
+                        ag = EditAgent(s, log=lambda msg: job['log'].append(msg))
+                        if act == 'ai/create':
+                            r = ag.create(b.get('prompt', ''), song=b.get('song') or None, reference=b.get('reference') or None,
+                                          duration=float(b['duration']) if b.get('duration') else None, check=b.get('check', True))
+                        else:
+                            r = ag.instruct(b.get('text', ''), check=b.get('check', True))
+                        s.save()
+                        return r
+                    return self.send_json({'job': app.job(act, run)})
+                if act == 'export':
+                    b = self.body()
+                    from .render import export, export_settings
+
+                    def run(job):
+                        es = export_settings(s.p, resolution=b.get('resolution') or None, fps=float(b['fps']) if b.get('fps') else None,
+                                             codec=b.get('codec', 'h264'), container=b.get('container', 'mp4'), bitrate=b.get('bitrate') or None,
+                                             workers=4)
+                        name = '%s_%s.%s' % (re.sub(r'\W+', '_', s.p['name'])[:40], time.strftime('%H%M%S'), es['container'])
+                        out = os.path.join(s.dir, 'renders', name)
+
+                        def prog(d, t, eta):
+                            job['progress'] = d / max(t, 1)
+                            job['eta'] = eta
+                        rep = export(s.p, out, es, progress=prog, cancel=job['cancel'], project_dir=s.dir)
+                        rep['file'] = 'renders/' + name
+                        return rep
+                    return self.send_json({'job': app.job('export', run)})
+                return self.fail('nicht gefunden', 404)
+            except (ToolError, KeyError, ValueError, FileExistsError, PermissionError) as e:
+                return self.fail(e)
+            except Exception as e:
+                return self.fail('%s: %s' % (type(e).__name__, e), 500)
+
+        def upload(self, s):
+            ctype = self.headers.get('Content-Type', '')
+            if not ctype.startswith('multipart/form-data'):
+                return self.fail('Upload erwartet multipart/form-data')
+            n = int(self.headers.get('Content-Length') or 0)
+            if n > 2 << 30:
+                return self.fail('Datei zu groß')
+            raw = self.rfile.read(n)
+            msg = BytesParser(policy=email_policy).parsebytes(b'Content-Type: ' + ctype.encode('latin-1') + b'\r\n\r\n' + raw)
+            person, files = None, []
+            for part in msg.iter_parts():
+                field = part.get_param('name', header='content-disposition')
+                if field == 'person':
+                    person = (part.get_payload(decode=True) or b'').decode('utf-8').strip() or None
+                elif field == 'file' and part.get_filename():
+                    files.append((part.get_filename(), part.get_payload(decode=True) or b''))
+            os.makedirs(os.path.join(s.dir, 'media'), exist_ok=True)
+            res = []
+            for name, data in files:
+                name = os.path.basename(name)
+                dst = os.path.join(s.dir, 'media', '%s_%s' % (uuid.uuid4().hex[:6], re.sub(r'[^\w.\-]+', '_', name)))
+                with open(dst, 'wb') as f:
+                    f.write(data)
+                with app.lock:
+                    res.append(s.call('import_media', path=dst, person=person, name=name))
+            return self.send_json({'imported': res, 'project': s.p})
+    return H
+
+
+def serve(lib=None, host='127.0.0.1', port=8765):
+    app = App(lib or Library())
+    httpd = ThreadingHTTPServer((host, port), make_handler(app))
+    print('StarEdit läuft: http://%s:%d  (Bibliothek: %s)' % (host, port, app.lib.root))
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()

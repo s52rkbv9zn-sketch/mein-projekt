@@ -9,8 +9,9 @@ from scipy.signal import find_peaks
 from ..media import load_audio
 
 SR = 22050
-N_FFT = 2048
+N_FFT = 1024
 HOP = 256
+LATENCY = 0.25 * N_FFT / 22050.0          # Einsatz wird im Fenster etwas zu früh gemessen
 FR = SR / HOP                                   # Analysebilder pro Sekunde (~86)
 
 
@@ -97,6 +98,26 @@ def track_beats(onset, bpm, tightness=100.0):
     return np.array(out)
 
 
+def _kick_phase(beats, bpm, kick, onset, n):
+    """Liegen die Kicks deutlich eher zwischen den gefundenen Schlägen, um eine halbe Periode verschieben"""
+    half = 0.5 * 60.0 / bpm * FR
+    r = max(1, int(0.03 * FR))
+
+    def energy(pos):
+        return sum(kick[max(0, int(p) - r):min(n, int(p) + r + 1)].max(initial=0.0) for p in pos if 0 <= p < n)
+    alt = beats + half
+    if energy(alt) > 1.3 * energy(beats) + 1e-6:
+        out = []
+        for p in alt:
+            p = int(round(p))
+            if p >= n:
+                continue
+            a, c = max(0, p - r), min(n, p + r + 1)
+            out.append(a + int(np.argmax(onset[a:c] + kick[a:c])))
+        return np.array(out)
+    return beats
+
+
 def analyze_music(path, start=None, dur=None):
     x = load_audio(path, sr=SR, channels=1, start=start, dur=dur)[:, 0]
     duration = len(x) / SR
@@ -104,14 +125,15 @@ def analyze_music(path, start=None, dur=None):
         raise ValueError('Ton zu kurz für eine Analyse (%.2f s)' % duration)
     mag = _stft(x)
     n = mag.shape[0]
-    times = np.arange(n) / FR
+    times = np.arange(n) / FR + LATENCY
     onset = _norm_env(_flux(mag))
     kick = _norm_env(_flux(_band(mag, 30, 150)))
     snare = _norm_env(_flux(_band(mag, 180, 2500)))
     hat = _norm_env(_flux(_band(mag, 5000, 11000)))
-    bpm, conf = estimate_tempo(onset)
+    bpm, conf = estimate_tempo(onset)                              # Tempo aus dem Gesamtklang (robust gegen Basslinien)
     beats = track_beats(onset, bpm)
-    bt = beats / FR
+    beats = _kick_phase(beats, bpm, kick, onset, n)                # Schlag auf den Kick legen, nicht auf die Hi-Hat dazwischen
+    bt = beats / FR + LATENCY
     # Takt-Anfänge: Phase mit den stärksten Kicks
     best, phase = -1.0, 0
     for ph in range(4):

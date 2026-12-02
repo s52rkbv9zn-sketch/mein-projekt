@@ -149,7 +149,7 @@ def check(project, video_path, plan=None, style=None, export_report=None, fps=30
         if dl > 22 or dab > 14:
             jumps.append((round(cf / fps, 2), round(float(dl), 1), round(dab, 1)))
     if len(jumps) > max(1, len(cut_f) // 5) and style.get('smooth', 0.5) > 0.4:
-        findings.append(_find('color_jump', 'warn', 'große Farb-/Helligkeitssprünge an %d Schnitten' % len(jumps), jumps[:8], '≤ 20 %',
+        findings.append(_find('color_jump', 'warn', 'große Farb-/Helligkeitssprünge an %d Schnitten' % len(jumps), jumps[:8], 'ΔL ≤ 22, Δab ≤ 14',
                               [j[0] for j in jumps], fix='color'))
     # 8 Schnitte neben dem Takt
     beats = [m['t'] for m in project.get('markers', []) if m['kind'] in ('beat', 'downbeat', 'drop')]

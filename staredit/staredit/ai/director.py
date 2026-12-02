@@ -100,11 +100,14 @@ class Director:
         for s in plan['sections']:
             base = 0.55 * st['energy'] + 0.45 * min(1.0, s['energy'])
             before = (d0 is not None and s['end'] <= d0 + 0.01) or (d0 is None and s['end'] <= 0.4 * D + 0.01)
-            if before and 'start' in hints:
-                base = 0.4 * base + 0.6 * hints['start']
+            hinted = False
+            if before and 'start' in hints:                   # ausdrücklicher Wunsch des Nutzers hat Vorrang vor der Musik
+                base = 0.25 * base + 0.75 * hints['start']
+                hinted = True
             if not before and 'drop' in hints:
-                base = 0.4 * base + 0.6 * hints['drop']
-            if s['label'] == 'drop':
+                base = 0.25 * base + 0.75 * hints['drop']
+                hinted = True
+            if s['label'] == 'drop' and not hinted and not before:
                 base = max(base, 0.7 * st['energy'] + 0.3)
             s['intensity'] = round(float(np.clip(base + s.get('boost', 0.0), 0.05, 1.0)), 3)
 
@@ -178,15 +181,36 @@ class Director:
         slow = st['slowmo'] * (1.0 - I) * 1.6
         base = 0.5 if slow > 0.55 and dur >= 0.8 else 0.7 if slow > 0.3 else 1.0
         base *= st.get('speed_factor', 1.0)
-        vel = st['velocity'] * (0.5 + I)
-        if vel > 0.42 and dur >= 0.55:
+        # Zufall je Szene fest (gleiche Saat -> gleiche Entscheidung bei jeder Neuberechnung)
+        r = random.Random(plan.get('seed', 1) * 1000 + shot['i']).random()
+        drops = plan.get('drops', [])
+        before_drop = any(0 < d - shot['end'] < 0.05 for d in drops)
+        at_drop = any(abs(shot['start'] - d) < 0.05 for d in drops)
+        calm = I < 0.45
+        if calm and slow > 0.3 and dur >= 0.8 and not before_drop:
+            # ruhiger Teil: Zeitlupe mit weichem Abbremsen und Anlaufen statt harter Rampe
+            v = 0.45 if eff_fps >= 45 else 0.55
+            v *= st.get('speed_factor', 1.0)
+            sm = [0.45, 0.0, 0.55, 1.0]
+            return {'keys': [{'t': 0.0, 'v': round(v * 1.25, 3), 'i': sm}, {'t': round(dur * 0.5, 4), 'v': round(v, 3), 'i': sm},
+                             {'t': round(dur, 4), 'v': round(v * 1.15, 3)}]}, 'slow'
+        p_ramp = st['velocity'] * (0.3 + 0.9 * I)
+        if (r < p_ramp or before_drop or (at_drop and st['velocity'] > 0.3)) and dur >= 0.5:
             hi = float(np.clip((1.5 + 1.3 * st['velocity']) * st.get('speed_factor', 1.0), 1.1, 3.5))
             lo = 0.3 if eff_fps >= 45 else 0.38
             acc = self._accents(plan, shot)
             mid = (acc[len(acc) // 2] - shot['start']) if acc else dur * 0.55
             mid = float(np.clip(mid, 0.25 * dur, 0.75 * dur))
             S = [0.75, 0.0, 0.25, 1.0]
-            return {'keys': [{'t': 0.0, 'v': hi, 'i': S}, {'t': round(mid, 4), 'v': lo, 'i': S}, {'t': round(dur, 4), 'v': hi * 0.9}]}, 'velocity'
+            if before_drop:                                   # in den Drop hinein beschleunigen
+                keys = [{'t': 0.0, 'v': lo * 1.2, 'i': 'expoIn'}, {'t': round(dur, 4), 'v': hi * 1.1}]
+            elif at_drop:                                     # Aufprall: schnell rein, dann langsam ausklingen
+                keys = [{'t': 0.0, 'v': hi, 'i': 'expoOut'}, {'t': round(dur * 0.45, 4), 'v': lo, 'i': 'easeInOut'}, {'t': round(dur, 4), 'v': lo * 1.6}]
+            elif r < p_ramp * 0.5:                            # klassische Velocity: schnell – langsam auf dem Schlag – schnell
+                keys = [{'t': 0.0, 'v': hi, 'i': S}, {'t': round(mid, 4), 'v': lo, 'i': S}, {'t': round(dur, 4), 'v': hi * 0.9}]
+            else:                                             # langsam anfangen, zum Schnitt hin schneller
+                keys = [{'t': 0.0, 'v': lo * 1.3, 'i': [0.6, 0.0, 0.9, 0.4]}, {'t': round(dur, 4), 'v': hi}]
+            return {'keys': keys}, 'velocity'
         return float(base), 'slow' if base < 0.95 else 'normal'
 
     def _need_src(self, speed, dur):
@@ -616,7 +640,7 @@ class Director:
         at = tracks['music']
         song = model.new_clip(self.opts['song'], 0.0, D, plan['song_in'], name='Song')
         song['audio']['fade_out'] = 0.35 if plan['song_in'] + D < self.music['duration'] - 0.5 else 0.0
-        at['clips'] = [song]
+        at['clips'] = [_keep_if_same(at['clips'][0] if at['clips'] else None, song)]
         if plan.get('fx'):
             if 'fx' not in tracks:
                 ft = model.new_track('adjust', 'KI-Effekte')
@@ -626,7 +650,8 @@ class Director:
                 tracks['fx'] = ft
             ac = model.new_clip(None, 0.0, D, kind='adjust', name='Akzente')
             ac['effects'] = copy.deepcopy(plan['fx'])
-            tracks['fx']['clips'] = [ac]
+            old = tracks['fx']['clips'][0] if tracks['fx']['clips'] else None
+            tracks['fx']['clips'] = [_keep_if_same(old, ac)]
         elif 'fx' in tracks:
             tracks['fx']['clips'] = []
         if text:
@@ -639,7 +664,8 @@ class Director:
             tc['text'].update({'text': text, 'font': 'TikTokSans', 'size': 64, 'stroke': 5.0, 'color': [1, 1, 1], 'stroke_color': [0, 0, 0]})
             tc['transform']['y'] = -0.3
             tracks['text']['clips'] = [tc]
-        p['grade'] = copy.deepcopy(plan['grade'])
+        if _strip_ids(p.get('grade')) != _strip_ids(plan['grade']):
+            p['grade'] = copy.deepcopy(plan['grade'])
         p['settings']['duration'] = D
         t0 = plan['song_in']
         downs = set(round(d, 3) for d in self.music['downbeats'])
@@ -648,6 +674,21 @@ class Director:
         p['markers'] += [{'t': d, 'kind': 'drop', 'label': 'Drop', 'strength': 2.0} for d in plan.get('drops', [])]
         p['markers'].sort(key=lambda m: m['t'])
         return p
+
+
+def _strip_ids(o):
+    if isinstance(o, dict):
+        return {k: _strip_ids(v) for k, v in o.items() if k != 'id'}
+    if isinstance(o, list):
+        return [_strip_ids(v) for v in o]
+    return o
+
+
+def _keep_if_same(old, new):
+    """vorhandenen Clip behalten, wenn er inhaltlich gleich ist (stabile IDs, ehrlicher Versionsvergleich)"""
+    if old is not None and _strip_ids(old) == _strip_ids(new):
+        return old
+    return new
 
 
 def apply_changes(plan, changes, scope_shots, ref_style=None):
@@ -721,7 +762,7 @@ def apply_changes(plan, changes, scope_shots, ref_style=None):
             setv('motion_blur', lambda v: v + 0.2)
             for tg in targets:
                 tw = dict(get(tg, 'transitions'))
-                for k in ('glitch', 'shake', 'rgb', 'flash'):
+                for k in ('glitch', 'shake', 'rgb', 'flash', 'spin', 'pixelate', 'tile'):
                     tw.pop(k, None)
                 for k in ('zoom_in', 'dissolve', 'blur', 'morph', 'whip'):
                     tw[k] = tw.get(k, 0.05) + 0.12

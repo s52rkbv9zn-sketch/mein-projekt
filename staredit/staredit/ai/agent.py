@@ -116,8 +116,9 @@ class EditAgent:
                 notes.append('Ruckeln: Zwischenbilder per Fluss und mehr Bewegungsunschärfe in Szenen %s' % ', '.join(str(i + 1) for i in idx))
             elif fx == 'color':
                 st['quality_boost'] = True
+                st['match_boost'] = st.get('match_boost', 0) + 1
                 stages.add('color')
-                notes.append('Farbsprünge: Angleichung verstärkt')
+                notes.append('Farbsprünge: Angleichung verstärkt (Stufe %d)' % st['match_boost'])
             elif fx == 'flash':
                 st['flash'] *= 0.5
                 stages.add('effects')
@@ -198,7 +199,17 @@ class EditAgent:
         if not p.get('ai', {}).get('plan'):
             raise AgentError('Noch kein KI-Edit in diesem Projekt (erst create).')
         plan = copy.deepcopy(p['ai']['plan'])
-        ch = language.parse_change(text, len(plan['shots']))
+        ch = None
+        how = 'Offline-Sprachverständnis'
+        from . import llm
+        if llm.available():
+            r = llm.parse_change(text, plan)
+            if r and not r.get('error') and not r['unknown']:
+                ch, how = r, 'Claude (Sprachmodell)'
+            elif r and r.get('error'):
+                self.say('Sprachmodell nicht nutzbar (%s), nehme das Offline-Verständnis' % r['error'])
+        if ch is None:
+            ch = language.parse_change(text, len(plan['shots']))
         if ch['unknown']:
             return {'changed': False, 'message': 'Nicht verstanden: „%s“. Beispiele: „weniger Shakes“, „Übergänge flüssiger“, '
                                                  '„nur das Coloring anders“, „Clip 3 tauschen“, „Drop stärker“.' % text}
@@ -218,7 +229,7 @@ class EditAgent:
         analyses = self.media_analyses()
         music = self.music_analysis(p['ai']['opts']['song'])
         opts = dict(p['ai']['opts'], style=plan['style'])
-        notes = ['Verstanden: ' + ', '.join(ch['understood']), 'Bereich: ' + self._scope_text(ch['scope'], scope_shots),
+        notes = ['Verstanden (%s): ' % how + ', '.join(ch['understood']), 'Bereich: ' + self._scope_text(ch['scope'], scope_shots),
                  'neu berechnet: ' + ', '.join(sorted(stages))]
         seed = plan.get('seed', 1) + (7 if reseed else 0)
         prev_clips = {c.get('ai_shot'): c for t in p['tracks'] if t.get('ai_role') == 'video' for c in t['clips']}

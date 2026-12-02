@@ -1,0 +1,570 @@
+// StarEdit – Web-Oberfläche. Jede Bearbeitung läuft über die Werkzeug-API des Servers (/api/p/<id>/tool).
+'use strict';
+const $ = (s) => document.querySelector(s);
+const el = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'on') for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);
+    else if (k === 'class') e.className = v;
+    else if (k === 'html') e.innerHTML = v;
+    else if (v !== undefined && v !== null) e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined) e.append(k.nodeType ? k : document.createTextNode(k));
+  return e;
+};
+const S = { pid: null, p: null, versions: [], sel: null, T: 0, pps: 90, catalog: null, playing: false, gPath: null, drag: null };
+const CURVES = ['linear', 'hold', 'easeIn', 'easeOut', 'easeInOut', 'smooth', 'expoIn', 'expoOut', 'back', 'elastic', 'bounce', 'bezier'];
+
+function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), ms); }
+async function api(path, opts = {}) {
+  const r = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts));
+  const j = await r.json().catch(() => ({ error: 'Antwort nicht lesbar' }));
+  if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+  return j;
+}
+const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+async function tool(name, args = {}) {
+  try {
+    const r = await post(`/api/p/${S.pid}/tool`, { name, args });
+    if (r.project) { S.p = r.project; }
+    redraw();
+    return r.result;
+  } catch (e) { toast('⚠ ' + e.message, 4000); throw e; }
+}
+
+// ------------------------------------------------------------------ Bibliothek
+async function loadLibrary() {
+  const r = await api('/api/projects');
+  const list = $('#proj-list'); list.innerHTML = '';
+  if (!r.projects.length) list.append(el('div', { class: 'muted' }, 'Noch keine Projekte.'));
+  for (const p of r.projects) {
+    list.append(el('div', { class: 'proj' },
+      el('b', {}, p.name), el('span', { class: 'muted small' }, `${p.size} · ${p.fps} fps · ${p.duration} s · ${p.versions} Versionen${p.recoverable ? ' · ⚠ ungesicherte Änderungen' : ''}`),
+      el('button', { class: 'primary', on: { click: () => openProject(p.id) } }, 'Öffnen'),
+      el('button', { on: { click: async () => { const n = prompt('Neuer Name', p.name); if (n) { await post(`/api/projects/${p.id}/rename`, { name: n }); loadLibrary(); } } } }, 'Umbenennen'),
+      el('button', { on: { click: async () => { await post(`/api/projects/${p.id}/duplicate`, {}); loadLibrary(); } } }, 'Duplizieren'),
+      el('button', { on: { click: async () => { if (confirm('In den Papierkorb?')) { await post(`/api/projects/${p.id}/delete`); loadLibrary(); } } } }, 'Löschen')));
+  }
+  const tr = $('#trash-list'); tr.innerHTML = '';
+  if (!r.trash.length) tr.textContent = 'leer';
+  for (const t of r.trash) tr.append(el('div', { class: 'proj' }, el('b', {}, t.name), el('button', { on: { click: async () => { await post('/api/trash/restore', { entry: t.entry }); loadLibrary(); } } }, 'Wiederherstellen')));
+}
+$('#np-go').onclick = async () => {
+  const [w, h] = $('#np-size').value.split('x').map(Number);
+  const r = await post('/api/projects', { name: $('#np-name').value, width: w, height: h, fps: Number($('#np-fps').value) });
+  openProject(r.project);
+};
+$('#back').onclick = () => { $('#editor').classList.add('hidden'); $('#library').classList.remove('hidden'); S.pid = null; loadLibrary(); };
+
+async function openProject(pid) {
+  S.pid = pid;
+  const r = await api(`/api/p/${pid}`);
+  S.p = r.project; S.versions = r.versions; S.sel = null; S.T = 0;
+  if (r.recovered) toast('Ungesicherte Änderungen wurden wiederhergestellt.');
+  if (!S.catalog) S.catalog = await api('/api/catalog');
+  $('#library').classList.add('hidden'); $('#editor').classList.remove('hidden');
+  buildLibs(); redraw(); showFrame();
+}
+
+// ------------------------------------------------------------------ Hilfen Projekt
+const dur = () => { const s = S.p.settings; if (s.duration > 0) return s.duration; let e = 0; for (const t of S.p.tracks) for (const c of t.clips) e = Math.max(e, c.start + c.dur); return Math.max(e, 1); };
+function findClip(id) { for (const t of S.p.tracks) for (const c of t.clips) if (c.id === id) return [t, c]; return [null, null]; }
+const isAnim = (v) => v && typeof v === 'object' && !Array.isArray(v) && Array.isArray(v.keys);
+function valAt(spec, t) {
+  if (!isAnim(spec)) return spec;
+  const k = spec.keys; if (!k.length) return 0;
+  if (t <= k[0].t) return k[0].v; if (t >= k[k.length - 1].t) return k[k.length - 1].v;
+  for (let i = 0; i < k.length - 1; i++) if (t <= k[i + 1].t) { const u = (t - k[i].t) / Math.max(k[i + 1].t - k[i].t, 1e-9); return typeof k[i].v === 'number' ? k[i].v + (k[i + 1].v - k[i].v) * u : k[i].v; }
+  return k[k.length - 1].v;
+}
+const fmt = (x) => (typeof x === 'number' ? (Math.abs(x) >= 100 ? x.toFixed(0) : x.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')) : String(x));
+
+// ------------------------------------------------------------------ Seitenleisten
+document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
+  b.parentElement.querySelectorAll('button').forEach((x) => x.classList.remove('on')); b.classList.add('on');
+  b.closest('aside').querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.id === b.dataset.tab));
+});
+function buildLibs() {
+  const fl = $('#fx-lib'); fl.innerHTML = '';
+  const labels = { color: 'Farbe', blur: 'Unschärfe', glow: 'Leuchten', distortion: 'Verzerrung', motion: 'Bewegung', image: 'Bild', overlay: 'Overlay', layout: 'Layout', turbulence: 'Turbulenz-Labor' };
+  for (const [cat, list] of Object.entries(S.catalog.effects)) {
+    fl.append(el('div', { class: 'cat' }, labels[cat] || cat));
+    const ch = el('div', { class: 'chips' });
+    for (const e of list) ch.append(el('button', { title: e.desc || '', on: { click: () => tool('add_effect', { target: S.sel || 'grade', type: e.type }).then(() => toast(`${e.label} hinzugefügt`)) } }, e.label));
+    fl.append(ch);
+  }
+  const tl = $('#tr-lib'); tl.innerHTML = '';
+  tl.append(el('button', { on: { click: () => S.sel && tool('set_transition', { clip: S.sel, type: 'none' }) } }, 'kein Übergang'));
+  for (const t of S.catalog.transitions) tl.append(el('button', { on: { click: () => { if (!S.sel) return toast('Erst den späteren Clip auswählen'); tool('set_transition', { clip: S.sel, type: t.type, dur: 0.4 }); } } }, t.label));
+  buildPresets();
+}
+async function buildPresets() {
+  const r = await api(`/api/p/${S.pid}/presets`);
+  const box = $('#pre-lib'); box.innerHTML = '';
+  const names = { effect: 'Effekte', stack: 'Effekt-Stapel', grade: 'Farblooks', curve: 'Kurven', anim: 'Animationen', transition: 'Übergänge', shake: 'Shake', text: 'Text', layout: 'Layouts', mask: 'Masken' };
+  for (const [kind, list] of Object.entries(r)) {
+    if (!list.length) continue;
+    box.append(el('div', { class: 'cat' }, names[kind] || kind));
+    const ch = el('div', { class: 'chips' });
+    for (const p of list) ch.append(el('button', { title: p.builtin ? 'eingebaut' : 'eigenes Preset', on: { click: () => {
+      const args = { kind, name: p.name, target: S.sel || (kind === 'grade' ? 'grade' : null) };
+      if (kind === 'curve') { if (!S.gPath) return toast('Erst einen Wert im Graph-Editor wählen'); args.path = S.gPath; }
+      if (!args.target) return toast('Erst einen Clip auswählen');
+      tool('apply_preset', args).then(() => toast(`Preset „${p.name}“ angewendet`));
+    } } }, p.name + (p.builtin ? '' : ' ★')));
+    box.append(ch);
+  }
+}
+function renderMedia() {
+  const ml = $('#media-list'); ml.innerHTML = '';
+  for (const [id, m] of Object.entries(S.p.media)) {
+    const pers = (m.tags && m.tags.person || []).join(', ');
+    ml.append(el('div', { class: 'media' },
+      el('img', { src: `/api/p/${S.pid}/thumb/${id}?t=0.5&s=200`, loading: 'lazy' }),
+      el('div', { class: 'm-b' }, el('div', {}, m.name), el('div', { class: 'muted' }, `${m.kind} ${m.duration ? m.duration.toFixed(1) + ' s' : ''} ${pers ? '· ' + pers : ''}`),
+        el('div', { class: 'row' },
+          el('button', { on: { click: () => addMediaClip(id, m) } }, '+ Timeline'),
+          el('button', { on: { click: () => { const n = prompt('Wer ist zu sehen? (Komma getrennt)', pers); if (n !== null) tool('tag_media', { media: id, person: n.split(',').map((x) => x.trim()).filter(Boolean) }); } } }, 'Person')))));
+  }
+  const song = $('#ai-song'), ref = $('#ai-ref');
+  const keep = [song.value, ref.value];
+  song.innerHTML = ''; ref.innerHTML = '';
+  song.append(el('option', { value: '' }, 'Song: automatisch'));
+  ref.append(el('option', { value: '' }, 'Vorlage: keine'));
+  for (const [id, m] of Object.entries(S.p.media)) {
+    if (m.kind === 'audio' || m.has_audio) song.append(el('option', { value: id }, 'Song: ' + m.name));
+    if (m.kind === 'video') ref.append(el('option', { value: id }, 'Vorlage: ' + m.name));
+  }
+  song.value = keep[0]; ref.value = keep[1];
+}
+async function addMediaClip(id, m) {
+  const kind = m.kind === 'audio' ? 'audio' : 'video';
+  let tr = S.p.tracks.find((t) => t.kind === kind && !t.locked);
+  if (!tr) tr = { id: (await tool('add_track', { kind })).track };
+  const r = await tool('add_clip', { track: tr.id, media: id, start: S.T, dur: m.kind === 'image' ? 3 : null, snap: $('#snap').checked });
+  S.sel = r.clip; redraw();
+}
+$('#up-files').onchange = async (ev) => {
+  const files = ev.target.files; if (!files.length) return;
+  const fd = new FormData(); for (const f of files) fd.append('file', f); fd.append('person', $('#up-person').value);
+  $('#up-status').textContent = `Lade ${files.length} Datei(en) hoch …`;
+  try {
+    const r = await fetch(`/api/p/${S.pid}/import`, { method: 'POST', body: fd }); const j = await r.json();
+    if (j.error) throw new Error(j.error);
+    S.p = j.project; $('#up-status').textContent = `${j.imported.length} importiert.`; redraw();
+  } catch (e) { $('#up-status').textContent = '⚠ ' + e.message; }
+  ev.target.value = '';
+};
+
+// ------------------------------------------------------------------ Vorschau & Abspielen
+let frameTimer = null;
+function showFrame() {
+  clearTimeout(frameTimer);
+  frameTimer = setTimeout(() => { $('#frame').src = `/api/p/${S.pid}/frame?t=${S.T.toFixed(3)}&w=360&r=${Date.now()}`; }, 60);
+  $('#time').textContent = S.T.toFixed(2) + ' s';
+  $('#scrub').max = dur().toFixed(2); $('#scrub').value = S.T;
+}
+function setT(t) { S.T = Math.max(0, Math.min(dur(), t)); showFrame(); drawTimeline(); drawGraph(); }
+$('#scrub').oninput = (e) => setT(Number(e.target.value));
+$('#step-b').onclick = () => setT(S.T - 1 / S.p.settings.fps);
+$('#step-f').onclick = () => setT(S.T + 1 / S.p.settings.fps);
+$('#use-video').onchange = () => {
+  const v = $('#use-video').checked; $('#vid').classList.toggle('hidden', !v); $('#frame').classList.toggle('hidden', v);
+  if (v) { const last = [...S.versions].reverse().find((x) => x.preview); if (last) { $('#vid').src = `/api/p/${S.pid}/file?path=${encodeURIComponent(last.preview.split('/projects/' + S.pid + '/')[1] || '')}`; } else toast('Noch keine gerenderte Vorschau – erst KI-Edit oder Export.'); }
+};
+$('#play').onclick = async () => {
+  if ($('#use-video').checked) { const v = $('#vid'); v.paused ? v.play() : v.pause(); return; }
+  S.playing = !S.playing; $('#play').textContent = S.playing ? '❚❚' : '▶';
+  while (S.playing) {
+    const t0 = performance.now();
+    await new Promise((res) => { const img = new Image(); img.onload = img.onerror = res; img.src = `/api/p/${S.pid}/frame?t=${S.T.toFixed(3)}&w=270`; $('#frame').src = img.src; });
+    const step = Math.max(1 / 12, (performance.now() - t0) / 1000);
+    S.T += step; if (S.T >= dur()) { S.T = 0; }
+    $('#time').textContent = S.T.toFixed(2) + ' s'; $('#scrub').value = S.T; drawTimeline();
+  }
+};
+
+// ------------------------------------------------------------------ Timeline
+const TL = { head: 92, row: 38, ruler: 18 };
+function drawTimeline() {
+  if (!S.p) return;
+  const cv = $('#tl'), ctx = cv.getContext('2d');
+  const W = Math.max(cv.parentElement.clientWidth, TL.head + dur() * S.pps + 60), H = TL.ruler + S.p.tracks.length * TL.row + 4;
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#0b0c10'; ctx.fillRect(0, 0, W, H);
+  ctx.font = '11px system-ui'; ctx.fillStyle = '#8d93a5';
+  for (let s = 0; s <= dur() + 1; s += S.pps > 60 ? 1 : 2) { const x = TL.head + s * S.pps; ctx.fillRect(x, 0, 1, 6); ctx.fillText(s + 's', x + 2, 12); }
+  for (const m of S.p.markers || []) {
+    const x = TL.head + m.t * S.pps; ctx.fillStyle = m.kind === 'drop' ? '#ff5fa2' : m.kind === 'downbeat' ? '#7a8cff' : '#3a3f55';
+    ctx.fillRect(x, TL.ruler - (m.kind === 'beat' ? 5 : 9), m.kind === 'drop' ? 3 : 1, m.kind === 'beat' ? 5 : 9);
+  }
+  // Spuren: oben = oberste Ebene
+  const order = [...S.p.tracks].reverse();
+  order.forEach((tr, r) => {
+    const y = TL.ruler + r * TL.row;
+    ctx.fillStyle = r % 2 ? '#12141a' : '#101117'; ctx.fillRect(0, y, W, TL.row);
+    ctx.fillStyle = '#171920'; ctx.fillRect(0, y, TL.head, TL.row);
+    ctx.fillStyle = tr.visible ? '#e9eaf0' : '#555'; ctx.fillText((tr.locked ? '🔒' : '') + tr.name.slice(0, 11), 6, y + 15);
+    ctx.fillStyle = '#8d93a5'; ctx.fillText((tr.visible ? '👁' : '—') + ' ' + tr.kind, 6, y + 30);
+    for (const c of tr.clips) {
+      const x = TL.head + c.start * S.pps, w = Math.max(3, c.dur * S.pps);
+      const col = { video: '#3a4a8f', audio: '#2f7a6b', text: '#7a5a2b', adjust: '#5b3f8f' }[tr.kind] || '#3a4a8f';
+      ctx.fillStyle = c.id === S.sel ? '#ff5fa2' : col;
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y + 4, w, TL.row - 8, 6) : ctx.rect(x, y + 4, w, TL.row - 8); ctx.fill();
+      if (c.transition_in && c.transition_in.type) { ctx.fillStyle = '#ffffffaa'; ctx.beginPath(); ctx.moveTo(x - 6, y + TL.row - 5); ctx.lineTo(x + 6, y + 5); ctx.lineTo(x + 6, y + TL.row - 5); ctx.fill(); }
+      ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, TL.row); ctx.clip();
+      ctx.fillStyle = '#fff'; const m = S.p.media[c.media];
+      ctx.fillText((c.name || (m ? m.name : c.kind)) + (c.effects.length ? ' ✦' + c.effects.length : ''), x + 6, y + 17);
+      if (isAnim((c.time || {}).speed)) ctx.fillText('⏩ Velocity', x + 6, y + 30);
+      ctx.restore();
+    }
+  });
+  const px = TL.head + S.T * S.pps; ctx.fillStyle = '#ff5fa2'; ctx.fillRect(px, 0, 2, H);
+}
+function hitTimeline(x, y) {
+  const r = Math.floor((y - TL.ruler) / TL.row); const order = [...S.p.tracks].reverse();
+  if (r < 0 || r >= order.length) return { track: null };
+  const tr = order[r];
+  if (x < TL.head) return { track: tr, header: true };
+  const t = (x - TL.head) / S.pps;
+  for (const c of tr.clips) {
+    const x0 = TL.head + c.start * S.pps, x1 = x0 + c.dur * S.pps;
+    if (x >= x0 - 4 && x <= x1 + 4) return { track: tr, clip: c, edge: x - x0 < 7 ? 'start' : x1 - x < 7 ? 'end' : null, t };
+  }
+  return { track: tr, t };
+}
+const cvTl = $('#tl');
+cvTl.addEventListener('pointerdown', (e) => {
+  const rect = cvTl.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;
+  const h = hitTimeline(x, y);
+  if (h.header && h.track) { // Kopf: Sichtbarkeit / Sperre
+    if (x < 46) tool('set_track', { track: h.track.id, visible: !h.track.visible }); else tool('set_track', { track: h.track.id, locked: !h.track.locked });
+    return;
+  }
+  if (h.clip) {
+    S.sel = h.clip.id; renderInspector();
+    S.drag = { clip: h.clip, edge: h.edge, x0: x, start0: h.clip.start, dur0: h.clip.dur };
+    cvTl.setPointerCapture(e.pointerId);
+  } else if (y < TL.ruler + 2 || !h.clip) { setT((x - TL.head) / S.pps); S.sel = null; renderInspector(); }
+  drawTimeline();
+});
+cvTl.addEventListener('pointermove', (e) => {
+  if (!S.drag) return; const rect = cvTl.getBoundingClientRect(); const dx = (e.clientX - rect.left - S.drag.x0) / S.pps; const c = S.drag.clip;
+  if (S.drag.edge === 'start') { c.start = S.drag.start0 + dx; c.dur = S.drag.dur0 - dx; }
+  else if (S.drag.edge === 'end') c.dur = S.drag.dur0 + dx; else c.start = Math.max(0, S.drag.start0 + dx);
+  S.drag.moved = Math.abs(dx) > 0.01; drawTimeline();
+});
+cvTl.addEventListener('pointerup', async () => {
+  const d = S.drag; S.drag = null; if (!d || !d.moved) return;
+  const c = d.clip; const snap = $('#snap').checked;
+  try {
+    if (d.edge === 'start') await tool('trim_clip', { clip: c.id, edge: 'start', amount: +(c.start - d.start0).toFixed(4) });
+    else if (d.edge === 'end') await tool('trim_clip', { clip: c.id, edge: 'end', amount: +(d.dur0 - c.dur).toFixed(4) });
+    else await tool('move_clip', { clip: c.id, start: +c.start.toFixed(4), snap });
+  } catch (e) { const r = await api(`/api/p/${S.pid}`); S.p = r.project; redraw(); }
+});
+$('#tl-zoom').oninput = (e) => { S.pps = Number(e.target.value); drawTimeline(); };
+$('#split').onclick = () => S.sel && tool('split_clip', { clip: S.sel, at: S.T });
+$('#dup').onclick = () => S.sel && tool('duplicate_clip', { clip: S.sel });
+$('#del').onclick = () => { if (S.sel) { tool('delete_clip', { clip: S.sel }); S.sel = null; } };
+$('#add-track').onclick = () => tool('add_track', { kind: $('#add-track-kind').value });
+$('#add-text').onclick = async () => { let tr = S.p.tracks.find((t) => t.kind === 'text'); if (!tr) tr = { id: (await tool('add_track', { kind: 'text' })).track }; const r = await tool('add_clip', { track: tr.id, kind: 'text', text: 'Text', start: S.T, dur: 3 }); S.sel = r.clip; redraw(); };
+$('#add-adjust').onclick = async () => { let tr = S.p.tracks.find((t) => t.kind === 'adjust'); if (!tr) tr = { id: (await tool('add_track', { kind: 'adjust' })).track }; const r = await tool('add_clip', { track: tr.id, kind: 'adjust', start: S.T, dur: 2 }); S.sel = r.clip; redraw(); };
+$('#undo').onclick = () => tool('undo').then((r) => toast('Rückgängig: ' + r.undone));
+$('#redo').onclick = () => tool('redo').then((r) => toast('Wiederholt: ' + r.redone));
+document.addEventListener('keydown', (e) => {
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || !S.pid) return;
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); e.shiftKey ? $('#redo').click() : $('#undo').click(); }
+  else if (e.key === 's') $('#split').click(); else if (e.key === 'Delete' || e.key === 'Backspace') $('#del').click();
+  else if (e.key === 'ArrowLeft') setT(S.T - 1 / S.p.settings.fps); else if (e.key === 'ArrowRight') setT(S.T + 1 / S.p.settings.fps);
+  else if (e.key === ' ') { e.preventDefault(); $('#play').click(); }
+});
+
+// ------------------------------------------------------------------ Inspektor
+const TF = [['x', -1, 1, 0.001], ['y', -1, 1, 0.001], ['scale', 0.1, 4, 0.001], ['rotation', -360, 360, 0.1], ['opacity', 0, 1, 0.01],
+  ['anchor_x', 0, 1, 0.001], ['anchor_y', 0, 1, 0.001], ['scale_x', 0.1, 4, 0.01], ['scale_y', 0.1, 4, 0.01], ['skew_x', -60, 60, 0.1], ['skew_y', -60, 60, 0.1],
+  ['persp_x', -80, 80, 0.1], ['persp_y', -80, 80, 0.1], ['crop_l', 0, 0.9, 0.001], ['crop_t', 0, 0.9, 0.001], ['crop_r', 0, 0.9, 0.001], ['crop_b', 0, 0.9, 0.001]];
+const TF_DEF = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, anchor_x: 0.5, anchor_y: 0.5, scale_x: 1, scale_y: 1, skew_x: 0, skew_y: 0, persp_x: 0, persp_y: 0, crop_l: 0, crop_t: 0, crop_r: 0, crop_b: 0 };
+function paramRow(label, spec, def, lo, hi, step, onSet, path, c) {
+  const t = S.T - c.start, v = isAnim(spec) ? valAt(spec, t) : (spec === undefined ? def : spec);
+  const has = isAnim(spec) && spec.keys.some((k) => Math.abs(k.t - t) < 0.02);
+  const num = el('input', { type: 'number', step, value: fmt(Number(v)) });
+  const rng = el('input', { type: 'range', min: lo, max: hi, step, value: v });
+  const commit = (val) => isAnim(spec) ? tool('set_keyframe', { clip: c.id, path, t: +t.toFixed(4), value: Number(val) }) : onSet(Number(val));
+  rng.oninput = () => { num.value = rng.value; }; rng.onchange = () => commit(rng.value); num.onchange = () => commit(num.value);
+  const kf = el('button', { class: 'kf' + (has ? ' has' : ''), title: isAnim(spec) ? 'Keyframe setzen/löschen · Graph öffnen' : 'Keyframe setzen (animieren)', on: { click: () => {
+    if (has) tool('delete_keyframe', { clip: c.id, path, t: spec.keys.find((k) => Math.abs(k.t - t) < 0.02).t });
+    else tool('set_keyframe', { clip: c.id, path, t: +t.toFixed(4), value: Number(num.value), curve: 'easeInOut' });
+    S.gPath = path; $('#graph').classList.remove('hidden'); drawGraph();
+  } } }, '◆');
+  return el('div', { class: 'prm' }, el('span', { title: path }, label), rng, num, kf);
+}
+function renderInspector() {
+  const box = $('#inspector'); box.innerHTML = ''; box.className = 'insp';
+  const [tr, c] = S.sel ? findClip(S.sel) : [null, null];
+  if (!c) {
+    box.append(el('h3', {}, 'Ganzes Video (Farblook)'));
+    box.append(effectStack('grade', S.p.grade || [], null));
+    box.append(el('div', { class: 'muted small' }, 'Effekte aus der Bibliothek landen hier, wenn kein Clip ausgewählt ist.'));
+    return;
+  }
+  const m = S.p.media[c.media];
+  box.append(el('h3', {}, (c.name || (m ? m.name : c.kind)) + ` · ${c.start.toFixed(2)}–${(c.start + c.dur).toFixed(2)} s`));
+  const general = el('div', { class: 'sec' });
+  const blend = el('select', { on: { change: (e) => tool('set_clip', { clip: c.id, blend: e.target.value }) } }, ...['normal', 'screen', 'multiply', 'overlay', 'add', 'soft_light', 'hard_light', 'darken', 'lighten', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity', 'subtract', 'color_dodge', 'color_burn', 'linear_light'].map((b) => el('option', { value: b }, b)));
+  blend.value = c.blend || 'normal';
+  const fit = el('select', { on: { change: (e) => tool('set_clip', { clip: c.id, fit: e.target.value }) } }, ...['cover', 'contain', 'stretch', 'none'].map((b) => el('option', { value: b }, b)));
+  fit.value = c.fit || 'cover';
+  general.append(el('div', { class: 'row small' }, 'Mischmodus', blend, 'Einpassen', fit,
+    el('label', {}, el('input', { type: 'checkbox', ...(c.locked ? { checked: '' } : {}), on: { change: (e) => tool('set_clip', { clip: c.id, locked: e.target.checked }) } }), ' gesperrt')));
+  box.append(general);
+  const tsec = el('div', { class: 'sec' }, el('b', {}, 'Transformation'));
+  for (const [k, lo, hi, st] of TF) tsec.append(paramRow(k, (c.transform || {})[k], TF_DEF[k], lo, hi, st, (v) => tool('set_value', { clip: c.id, path: 'transform.' + k, value: v }), 'transform.' + k, c));
+  tsec.append(el('div', { class: 'row small' }, el('button', { on: { click: () => tool('set_value', { clip: c.id, path: 'transform.flip_h', value: !(c.transform || {}).flip_h }) } }, '↔ Spiegeln'),
+    el('button', { on: { click: () => tool('set_value', { clip: c.id, path: 'transform.flip_v', value: !(c.transform || {}).flip_v }) } }, '↕ Spiegeln')));
+  box.append(tsec);
+  if (c.kind === 'media') {
+    const tm = c.time || {};
+    const sp = el('div', { class: 'sec' }, el('b', {}, 'Tempo / Velocity'));
+    sp.append(paramRow('Tempo', tm.speed, 1, 0, 4, 0.01, (v) => tool('set_speed', { clip: c.id, speed: v }), 'time.speed', c));
+    const interp = el('select', { on: { change: (e) => tool('set_speed', { clip: c.id, interp: e.target.value }) } }, ...[['nearest', 'Bild halten'], ['blend', 'Überblenden'], ['flow', 'Optischer Fluss'], ['ai', 'KI (RIFE)']].map(([v, l]) => el('option', { value: v }, l)));
+    interp.value = tm.interp || 'blend';
+    sp.append(el('div', { class: 'row small' }, 'Zwischenbilder', interp,
+      el('label', {}, el('input', { type: 'checkbox', ...(tm.reverse ? { checked: '' } : {}), on: { change: (e) => tool('set_speed', { clip: c.id, reverse: e.target.checked }) } }), ' rückwärts'),
+      el('button', { on: { click: () => tool('apply_preset', { kind: 'anim', name: 'Velocity-Rampe', target: c.id }) } }, 'Velocity-Rampe'),
+      el('button', { on: { click: () => tool('freeze_frame', { clip: c.id, at: +(S.T - c.start).toFixed(3), length: 0.5 }) } }, 'Standbild')));
+    box.append(sp);
+    const mb = c.motion_blur || {};
+    box.append(el('div', { class: 'sec' }, el('b', {}, 'Bewegungsunschärfe'),
+      el('div', { class: 'row small' }, el('label', {}, el('input', { type: 'checkbox', ...(mb.on ? { checked: '' } : {}), on: { change: (e) => tool('set_motion_blur', { clip: c.id, on: e.target.checked }) } }), ' an'),
+        'Verschluss°', el('input', { type: 'number', value: mb.shutter || 180, style: 'width:5em', on: { change: (e) => tool('set_motion_blur', { clip: c.id, on: true, shutter: Number(e.target.value) }) } }),
+        'Proben', el('input', { type: 'number', value: mb.samples || 12, style: 'width:4em', on: { change: (e) => tool('set_motion_blur', { clip: c.id, on: true, samples: Number(e.target.value) }) } }))));
+    const au = c.audio || {};
+    box.append(el('div', { class: 'sec' }, el('b', {}, 'Ton'),
+      el('div', { class: 'row small' }, 'Lautst.', el('input', { type: 'number', step: 0.05, value: typeof au.volume === 'number' ? au.volume : 1, style: 'width:5em', on: { change: (e) => tool('set_audio', { clip: c.id, volume: Number(e.target.value) }) } }),
+        'Ein', el('input', { type: 'number', step: 0.1, value: au.fade_in || 0, style: 'width:4em', on: { change: (e) => tool('set_audio', { clip: c.id, fade_in: Number(e.target.value) }) } }),
+        'Aus', el('input', { type: 'number', step: 0.1, value: au.fade_out || 0, style: 'width:4em', on: { change: (e) => tool('set_audio', { clip: c.id, fade_out: Number(e.target.value) }) } }),
+        'Halbtöne', el('input', { type: 'number', step: 1, value: au.pitch || 0, style: 'width:4em', on: { change: (e) => tool('set_audio', { clip: c.id, pitch: Number(e.target.value) }) } }),
+        el('label', {}, el('input', { type: 'checkbox', ...(au.mute ? { checked: '' } : {}), on: { change: (e) => tool('set_audio', { clip: c.id, mute: e.target.checked }) } }), ' stumm'))));
+  }
+  if (c.kind === 'text') {
+    const tx = c.text;
+    const anim = el('select', { on: { change: (e) => tool('set_text', { clip: c.id, props: { anim_in: { type: e.target.value, dur: 0.6, stagger: 0.05 } } }) } },
+      ...['none', 'fade', 'slide', 'drop', 'slide_left', 'slide_right', 'pop', 'scale', 'rotate', 'swing', 'bounce', 'reveal', 'typewriter', 'blur', 'tracking'].map((a) => el('option', { value: a }, a)));
+    anim.value = (tx.anim_in || {}).type || 'none';
+    box.append(el('div', { class: 'sec' }, el('b', {}, 'Text'),
+      el('textarea', { rows: 2, on: { change: (e) => tool('set_text', { clip: c.id, props: { text: e.target.value } }) } }, typeof tx.text === 'string' ? tx.text : ''),
+      el('div', { class: 'row small' }, 'Schrift', el('input', { value: tx.font, style: 'width:8em', on: { change: (e) => tool('set_text', { clip: c.id, props: { font: e.target.value } }) } }),
+        'Größe', el('input', { type: 'number', value: typeof tx.size === 'number' ? tx.size : 96, style: 'width:5em', on: { change: (e) => tool('set_text', { clip: c.id, props: { size: Number(e.target.value) } }) } }),
+        'Farbe', el('input', { type: 'color', value: rgbHex(tx.color), on: { change: (e) => tool('set_text', { clip: c.id, props: { color: hexRgb(e.target.value) } }) } }),
+        'Kontur', el('input', { type: 'number', value: tx.stroke || 0, style: 'width:4em', on: { change: (e) => tool('set_text', { clip: c.id, props: { stroke: Number(e.target.value) } }) } }),
+        'Animation', anim,
+        el('label', {}, el('input', { type: 'checkbox', ...((tx.glow || {}).on ? { checked: '' } : {}), on: { change: (e) => tool('set_text', { clip: c.id, props: { glow: { on: e.target.checked } } }) } }), ' Leuchten'))));
+  }
+  box.append(el('div', { class: 'sec' }, el('b', {}, 'Effekte (Reihenfolge = Wirkung)'), effectStack(c.id, c.effects, c)));
+  const ms = el('div', { class: 'sec' }, el('b', {}, 'Masken'));
+  ms.append(el('div', { class: 'chips' }, ...[['circle', 'Kreis'], ['rect', 'Rechteck'], ['shape', 'Form'], ['linear', 'Verlauf'], ['radial', 'Radial'], ['freehand', 'Freihand'], ['subject', 'Person (KI)']].map(([t, l]) =>
+    el('button', { on: { click: () => tool('add_mask', { clip: c.id, type: t, props: t === 'shape' ? { shape: 'heart' } : {} }) } }, '+ ' + l))));
+  for (const mk of c.masks || []) {
+    const row = el('div', { class: 'eff' }, el('div', { class: 'eff-h' }, el('b', {}, `${mk.type} (${mk.mode || 'add'})`),
+      el('button', { on: { click: () => tool('set_mask', { clip: c.id, mask: mk.id, props: { invert: !mk.invert } }) } }, mk.invert ? 'umgekehrt' : 'umkehren'),
+      el('button', { on: { click: () => tool('remove_mask', { clip: c.id, mask: mk.id }) } }, '✕')));
+    for (const [k, lo, hi, st] of [['cx', 0, 1, 0.001], ['cy', 0, 1, 0.001], ['w', 0, 2, 0.001], ['h', 0, 2, 0.001], ['rotation', -180, 180, 0.5], ['feather', 0, 0.5, 0.001], ['expand', -0.2, 0.2, 0.001], ['opacity', 0, 1, 0.01]])
+      row.append(paramRow(k, mk[k], 0, lo, hi, st, (v) => tool('set_mask', { clip: c.id, mask: mk.id, props: { [k]: v } }), `masks.${mk.id}.${k}`, c));
+    ms.append(row);
+  }
+  box.append(ms);
+  const trd = c.transition_in || {};
+  box.append(el('div', { class: 'sec' }, el('b', {}, 'Übergang hinein'), el('div', { class: 'row small' }, trd.type || 'keiner',
+    trd.type ? el('input', { type: 'number', step: 0.05, value: trd.dur, style: 'width:5em', on: { change: (e) => tool('set_transition', { clip: c.id, type: trd.type, dur: Number(e.target.value), params: trd.params || {} }) } }) : null,
+    el('span', { class: 'muted' }, '(Liste: Übergänge)'))));
+}
+function effectStack(target, effs, c) {
+  const box = el('div', {});
+  const byType = {}; for (const list of Object.values(S.catalog.effects)) for (const e of list) byType[e.type] = e;
+  effs.forEach((e, i) => {
+    const sch = byType[e.type] || { label: e.type, params: [] };
+    const card = el('div', { class: 'eff' }, el('div', { class: 'eff-h' },
+      el('input', { type: 'checkbox', ...(e.on !== false ? { checked: '' } : {}), on: { change: (ev) => tool('set_effect', { target, effect: e.id, on: ev.target.checked }) } }),
+      el('b', {}, sch.label), el('button', { title: 'hoch', on: { click: () => tool('move_effect', { target, effect: e.id, index: Math.max(0, i - 1) }) } }, '▲'),
+      el('button', { title: 'runter', on: { click: () => tool('move_effect', { target, effect: e.id, index: i + 1 }) } }, '▼'),
+      el('button', { title: 'duplizieren', on: { click: () => tool('duplicate_effect', { target, effect: e.id }) } }, '⧉'),
+      el('button', { title: 'als Preset', on: { click: () => { const n = prompt('Name des Presets'); if (n && c) post(`/api/p/${S.pid}/tool`, { name: 'save_preset', args: { kind: 'effect', name: n, clip: c.id, effect: e.id } }).then(() => { toast('gespeichert'); buildPresets(); }); } } }, '★'),
+      el('button', { title: 'entfernen', on: { click: () => tool('remove_effect', { target, effect: e.id }) } }, '✕')));
+    for (const p of sch.params) {
+      const path = `effects.${e.id}.params.${p.name}`, spec = e.params[p.name];
+      if (p.kind === 'float' || p.kind === 'int') {
+        if (c) card.append(paramRow(p.label, spec, p.default, p.min ?? 0, p.max ?? 1, p.kind === 'int' ? 1 : ((p.max ?? 1) - (p.min ?? 0)) / 500, (v) => tool('set_effect', { target, effect: e.id, params: { [p.name]: v } }), path, c));
+        else card.append(el('div', { class: 'prm' }, el('span', {}, p.label), el('input', { type: 'range', min: p.min ?? 0, max: p.max ?? 1, step: 'any', value: spec, on: { change: (ev) => tool('set_effect', { target, effect: e.id, params: { [p.name]: Number(ev.target.value) } }) } }), el('span', {}, fmt(Number(spec))), el('span')));
+      } else if (p.kind === 'choice') {
+        const s = el('select', { on: { change: (ev) => tool('set_effect', { target, effect: e.id, params: { [p.name]: ev.target.value } }) } }, ...p.choices.map((o) => el('option', { value: o }, o))); s.value = spec;
+        card.append(el('div', { class: 'row small' }, p.label, s));
+      } else if (p.kind === 'bool') {
+        card.append(el('label', { class: 'small' }, el('input', { type: 'checkbox', ...(spec ? { checked: '' } : {}), on: { change: (ev) => tool('set_effect', { target, effect: e.id, params: { [p.name]: ev.target.checked } }) } }), ' ' + p.label));
+      } else if (p.kind === 'color') {
+        card.append(el('div', { class: 'row small' }, p.label, el('input', { type: 'color', value: rgbHex(spec), on: { change: (ev) => tool('set_effect', { target, effect: e.id, params: { [p.name]: hexRgb(ev.target.value) } }) } })));
+      } else {
+        card.append(el('div', { class: 'row small' }, p.label, el('input', { value: JSON.stringify(spec), style: 'flex:1', on: { change: (ev) => { try { tool('set_effect', { target, effect: e.id, params: { [p.name]: JSON.parse(ev.target.value) } }); } catch (x) { toast('Ungültiger Wert'); } } } })));
+      }
+    }
+    box.append(card);
+  });
+  return box;
+}
+const rgbHex = (c) => '#' + (Array.isArray(c) ? c : [1, 1, 1]).map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.substr(i, 2), 16) / 255);
+
+// ------------------------------------------------------------------ Graph-Editor
+$('#graph-toggle').onclick = () => { $('#graph').classList.toggle('hidden'); drawGraph(); };
+$('#g-curve').append(...CURVES.map((cv) => el('option', { value: cv }, cv)));
+const G = { pad: 26, sel: null, handles: null, drag: null };
+function graphData() {
+  const [, c] = S.sel ? findClip(S.sel) : [null, null];
+  if (!c || !S.gPath) return null;
+  const parts = S.gPath.split('.'); let spec;
+  if (parts[0] === 'transform') spec = (c.transform || {})[parts[1]];
+  else if (parts[0] === 'time') spec = (c.time || {})[parts[1]];
+  else if (parts[0] === 'effects') { const e = c.effects.find((x) => x.id === parts[1]); spec = e && e.params[parts[3]]; }
+  else if (parts[0] === 'masks') { const m = (c.masks || []).find((x) => x.id === parts[1]); spec = m && m[parts[2]]; }
+  else if (parts[0] === 'audio') spec = (c.audio || {})[parts[1]];
+  return isAnim(spec) ? { c, spec } : null;
+}
+function easeJs(curve, x) {
+  if (Array.isArray(curve)) { const [x1, y1, x2, y2] = curve; let lo = 0, hi = 1, s = x; for (let i = 0; i < 30; i++) { s = (lo + hi) / 2; const bx = 3 * (1 - s) ** 2 * s * x1 + 3 * (1 - s) * s * s * x2 + s ** 3; if (bx < x) lo = s; else hi = s; } return 3 * (1 - s) ** 2 * s * y1 + 3 * (1 - s) * s * s * y2 + s ** 3; }
+  const B = { easeIn: [0.42, 0, 1, 1], easeOut: [0, 0, 0.58, 1], easeInOut: [0.42, 0, 0.58, 1], smooth: [0.4, 0, 0.2, 1], sineInOut: [0.37, 0, 0.63, 1] };
+  if (B[curve]) return easeJs(B[curve], x);
+  if (curve === 'hold') return x < 1 ? 0 : 1; if (curve === 'expoIn') return x <= 0 ? 0 : 2 ** (10 * x - 10); if (curve === 'expoOut') return x >= 1 ? 1 : 1 - 2 ** (-10 * x);
+  if (curve === 'back') { const c1 = 1.70158, c3 = 2.70158; return 1 + c3 * (x - 1) ** 3 + c1 * (x - 1) ** 2; }
+  if (curve === 'elastic') return x <= 0 ? 0 : x >= 1 ? 1 : 2 ** (-10 * x) * Math.sin((x * 10 - 0.75) * (2 * Math.PI / 3)) + 1;
+  if (curve === 'bounce') { const n = 7.5625, d = 2.75; if (x < 1 / d) return n * x * x; if (x < 2 / d) return n * (x -= 1.5 / d) * x + 0.75; if (x < 2.5 / d) return n * (x -= 2.25 / d) * x + 0.9375; return n * (x -= 2.625 / d) * x + 0.984375; }
+  if (curve && curve.points) return x; return x;
+}
+function drawGraph() {
+  const cv = $('#gc'); if ($('#graph').classList.contains('hidden')) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#0b0c10'; ctx.fillRect(0, 0, W, H);
+  const d = graphData(); $('#g-title').textContent = 'Graph-Editor' + (S.gPath ? ': ' + S.gPath : '');
+  if (!d) { ctx.fillStyle = '#8d93a5'; ctx.font = '12px system-ui'; ctx.fillText('Wert mit ◆ animieren, dann erscheint hier seine Kurve.', 12, 24); return; }
+  const { c, spec } = d, keys = spec.keys, vals = keys.map((k) => k.v).filter((v) => typeof v === 'number');
+  let lo = Math.min(...vals), hi = Math.max(...vals); if (hi - lo < 1e-6) { lo -= 1; hi += 1; } const pad = (hi - lo) * 0.15; lo -= pad; hi += pad;
+  const X = (t) => G.pad + (t / Math.max(c.dur, 1e-3)) * (W - 2 * G.pad), Y = (v) => H - G.pad - (v - lo) / (hi - lo) * (H - 2 * G.pad);
+  G.map = { X, Y, W, H, lo, hi, c, spec };
+  ctx.strokeStyle = '#2b2f3a'; ctx.beginPath(); ctx.moveTo(G.pad, H - G.pad); ctx.lineTo(W - G.pad, H - G.pad); ctx.stroke();
+  ctx.strokeStyle = '#7a8cff'; ctx.lineWidth = 2; ctx.beginPath();
+  for (let i = 0; i <= 300; i++) {
+    const t = c.dur * i / 300; let v;
+    if (t <= keys[0].t) v = keys[0].v; else if (t >= keys[keys.length - 1].t) v = keys[keys.length - 1].v;
+    else for (let j = 0; j < keys.length - 1; j++) if (t <= keys[j + 1].t) { const u = (t - keys[j].t) / Math.max(keys[j + 1].t - keys[j].t, 1e-9); v = keys[j].v + (keys[j + 1].v - keys[j].v) * easeJs(keys[j].i || 'linear', u); break; }
+    i ? ctx.lineTo(X(t), Y(v)) : ctx.moveTo(X(t), Y(v));
+  }
+  ctx.stroke(); ctx.lineWidth = 1;
+  G.handles = null;
+  keys.forEach((k, i) => { ctx.fillStyle = i === G.sel ? '#ff5fa2' : '#e9eaf0'; ctx.beginPath(); ctx.arc(X(k.t), Y(k.v), 5, 0, 7); ctx.fill(); });
+  if (G.sel !== null && G.sel < keys.length - 1 && Array.isArray(keys[G.sel].i)) {
+    const a = keys[G.sel], b = keys[G.sel + 1], [x1, y1, x2, y2] = a.i;
+    const h1 = [X(a.t + (b.t - a.t) * x1), Y(a.v + (b.v - a.v) * y1)], h2 = [X(a.t + (b.t - a.t) * x2), Y(a.v + (b.v - a.v) * y2)];
+    ctx.strokeStyle = '#ff5fa2'; ctx.beginPath(); ctx.moveTo(X(a.t), Y(a.v)); ctx.lineTo(...h1); ctx.moveTo(X(b.t), Y(b.v)); ctx.lineTo(...h2); ctx.stroke();
+    for (const h of [h1, h2]) { ctx.fillStyle = '#ff5fa2'; ctx.fillRect(h[0] - 4, h[1] - 4, 8, 8); }
+    G.handles = [h1, h2];
+  }
+  const px = X(S.T - c.start); ctx.fillStyle = '#ff5fa2'; ctx.fillRect(px, 0, 1, H);
+  if (G.sel !== null && keys[G.sel]) $('#g-curve').value = Array.isArray(keys[G.sel].i) ? 'bezier' : (keys[G.sel].i || 'linear');
+}
+const gc = $('#gc');
+gc.addEventListener('pointerdown', (e) => {
+  const d = G.map; if (!d) return; const r = gc.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (G.handles) for (let h = 0; h < 2; h++) if (Math.hypot(x - G.handles[h][0], y - G.handles[h][1]) < 8) { G.drag = { handle: h }; gc.setPointerCapture(e.pointerId); return; }
+  const i = d.spec.keys.findIndex((k) => Math.hypot(d.X(k.t) - x, d.Y(k.v) - y) < 8);
+  if (i >= 0) {
+    if (e.button === 2) { tool('delete_keyframe', { clip: d.c.id, path: S.gPath, t: d.spec.keys[i].t }); G.sel = null; return; }
+    G.sel = i; G.drag = { key: i, t0: d.spec.keys[i].t }; gc.setPointerCapture(e.pointerId); drawGraph();
+  } else G.sel = null;
+});
+gc.addEventListener('contextmenu', (e) => e.preventDefault());
+gc.addEventListener('pointermove', (e) => {
+  const d = G.map; if (!G.drag || !d) return; const r = gc.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const t = Math.max(0, Math.min(d.c.dur, (x - G.pad) / (d.W - 2 * G.pad) * d.c.dur)), v = d.lo + (d.H - G.pad - y) / (d.H - 2 * G.pad) * (d.hi - d.lo);
+  if (G.drag.handle !== undefined) {
+    const a = d.spec.keys[G.sel], b = d.spec.keys[G.sel + 1], bz = [...a.i];
+    const ux = Math.max(0, Math.min(1, (t - a.t) / Math.max(b.t - a.t, 1e-6))), uy = (v - a.v) / ((b.v - a.v) || 1);
+    if (G.drag.handle === 0) { bz[0] = ux; bz[1] = uy; } else { bz[2] = ux; bz[3] = uy; } a.i = bz; G.drag.curve = bz;
+  } else { const k = d.spec.keys[G.drag.key]; k.t = t; k.v = v; G.drag.moved = true; }
+  drawGraph();
+});
+gc.addEventListener('pointerup', async () => {
+  const d = G.map, dr = G.drag; G.drag = null; if (!dr || !d) return;
+  if (dr.curve) return tool('set_curve', { clip: d.c.id, path: S.gPath, t: d.spec.keys[G.sel].t, curve: dr.curve.map((v) => +v.toFixed(3)) });
+  if (dr.moved) { const k = d.spec.keys[dr.key]; await tool('move_keyframe', { clip: d.c.id, path: S.gPath, t: dr.t0, new_t: +k.t.toFixed(4) }); await tool('set_keyframe', { clip: d.c.id, path: S.gPath, t: +k.t.toFixed(4), value: +k.v.toFixed(4) }); }
+});
+gc.addEventListener('dblclick', (e) => {
+  const d = G.map; if (!d) return; const r = gc.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const t = (x - G.pad) / (d.W - 2 * G.pad) * d.c.dur, v = d.lo + (d.H - G.pad - y) / (d.H - 2 * G.pad) * (d.hi - d.lo);
+  tool('set_keyframe', { clip: d.c.id, path: S.gPath, t: +t.toFixed(4), value: +v.toFixed(4), curve: 'easeInOut' });
+});
+$('#g-curve').onchange = (e) => { const d = G.map; if (!d || G.sel === null) return; const cv = e.target.value === 'bezier' ? [0.42, 0, 0.58, 1] : e.target.value; tool('set_curve', { clip: d.c.id, path: S.gPath, t: d.spec.keys[G.sel].t, curve: cv }); };
+$('#g-copy').onclick = () => { const d = G.map; if (d && G.sel !== null) post(`/api/p/${S.pid}/tool`, { name: 'copy', args: { what: 'graph', clip: d.c.id, path: S.gPath, t: d.spec.keys[G.sel].t } }).then(() => toast('Kurve kopiert')); };
+$('#g-paste').onclick = () => { const d = G.map; if (d) tool('paste', { what: 'graph', target: d.c.id, path: S.gPath, t: G.sel !== null ? d.spec.keys[G.sel].t : null }); };
+$('#g-preset').onclick = () => { const d = G.map; const n = d && G.sel !== null && prompt('Name der Kurve'); if (n) post(`/api/p/${S.pid}/tool`, { name: 'save_preset', args: { kind: 'curve', name: n, clip: d.c.id, path: S.gPath, t: d.spec.keys[G.sel].t } }).then(() => { toast('Kurve gespeichert'); buildPresets(); }); };
+
+// ------------------------------------------------------------------ KI & Versionen
+function logLine(text, cls = '') { $('#ai-log').append(el('div', { class: cls }, text)); $('#ai-log').scrollTop = 1e9; }
+async function runJob(path, body) {
+  const { job } = await post(path, body); let seen = 0;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 1200));
+    const j = await api(`/api/jobs/${job}`);
+    for (; seen < j.log.length; seen++) logLine('… ' + j.log[seen]);
+    if (j.status !== 'läuft') return j;
+  }
+}
+async function ai(kind) {
+  const text = $('#ai-text').value.trim(); if (!text) return toast('Bitte beschreiben, was die KI machen soll.');
+  $('#ai-log').innerHTML = ''; logLine(kind === 'create' ? 'KI baut das Edit …' : 'KI ändert das Edit …');
+  const body = kind === 'create' ? { prompt: text, song: $('#ai-song').value, reference: $('#ai-ref').value, duration: $('#ai-dur').value } : { text };
+  const j = await runJob(`/api/p/${S.pid}/ai/${kind === 'create' ? 'create' : 'instruct'}`, body);
+  if (j.status !== 'fertig') { logLine('⚠ ' + (j.error || j.status), 'err'); return; }
+  const r = j.result;
+  if (!r.changed) { logLine(r.message, 'warn'); return; }
+  for (const n of r.notes) logLine('• ' + n);
+  if (r.qa) { logLine(`Prüfung: ${r.qa.score}/100`, r.qa.score >= 85 ? 'ok' : 'warn'); for (const f of r.qa.findings) logLine('  – ' + f.message, f.severity === 'error' ? 'err' : 'warn'); }
+  logLine(`Version ${r.version} gespeichert (${r.seconds} s).`, 'ok');
+  const p = await api(`/api/p/${S.pid}`); S.p = p.project; S.versions = p.versions; redraw(); showFrame();
+}
+$('#ai-create').onclick = () => ai('create');
+$('#ai-change').onclick = () => ai('change');
+function renderVersions() {
+  const box = $('#versions'); box.innerHTML = '';
+  for (const v of [...S.versions].reverse()) box.append(el('div', { class: 'ver' },
+    el('b', {}, 'V' + v.v), el('span', {}, `${v.author === 'ki' ? '🤖' : '✋'} ${v.note || ''} ${v.qa ? '· Prüfung ' + v.qa.score : ''}`),
+    v.preview ? el('button', { on: { click: () => { $('#use-video').checked = true; $('#vid').classList.remove('hidden'); $('#frame').classList.add('hidden'); $('#vid').src = `/api/p/${S.pid}/file?path=${encodeURIComponent(v.preview.split('/projects/' + S.pid + '/')[1] || '')}`; } } }, 'ansehen') : null,
+    el('button', { on: { click: async () => { const d = await post(`/api/p/${S.pid}/tool`, { name: 'diff_versions', args: { a: v.v, b: 'aktuell' } }); alert('Unterschiede zu jetzt:\n' + d.result.join('\n')); } } }, 'vergleichen'),
+    el('button', { on: { click: () => tool('restore_version', { v: v.v }).then(() => toast('Version ' + v.v + ' wiederhergestellt (Rückgängig möglich)')) } }, 'wiederherstellen')));
+}
+$('#save-version').onclick = async () => { const n = prompt('Notiz zur Version', ''); if (n === null) return; await post(`/api/p/${S.pid}/tool`, { name: 'save_version', args: { note: n } }); const p = await api(`/api/p/${S.pid}`); S.versions = p.versions; renderVersions(); toast('Version gespeichert'); };
+
+// ------------------------------------------------------------------ Export
+let exJob = null;
+$('#export-open').onclick = () => { $('#ex-prog').value = 0; $('#ex-msg').textContent = ''; $('#export-dlg').showModal(); };
+$('#ex-close').onclick = () => $('#export-dlg').close();
+$('#ex-cancel').onclick = () => exJob && post(`/api/jobs/${exJob}/cancel`);
+$('#ex-go').onclick = async () => {
+  const { job } = await post(`/api/p/${S.pid}/export`, { resolution: $('#ex-res').value, fps: $('#ex-fps').value, codec: $('#ex-codec').value, container: $('#ex-cont').value, bitrate: $('#ex-br').value });
+  exJob = job; $('#ex-msg').textContent = 'Rendert …';
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 800)); const j = await api(`/api/jobs/${job}`);
+    $('#ex-prog').value = j.progress || 0; if (j.eta) $('#ex-msg').textContent = `noch ca. ${Math.round(j.eta)} s`;
+    if (j.status === 'fertig') { const f = j.result.file; $('#ex-msg').innerHTML = ''; $('#ex-msg').append('Fertig: ', el('a', { href: `/api/p/${S.pid}/file?path=${encodeURIComponent(f)}`, download: '' }, f.split('/').pop()), ` (${(j.result.bytes / 1e6).toFixed(1)} MB, ${j.result.seconds} s)`); break; }
+    if (j.status !== 'läuft') { $('#ex-msg').textContent = '⚠ ' + (j.error || j.status); break; }
+  }
+  exJob = null;
+};
+
+// ------------------------------------------------------------------ Gesamt
+function redraw() {
+  if (!S.p) return;
+  $('#p-name').textContent = S.p.name; renderMedia(); drawTimeline(); renderInspector(); renderVersions(); drawGraph(); showFrame();
+}
+window.addEventListener('resize', () => { drawTimeline(); drawGraph(); });
+loadLibrary();

@@ -29,9 +29,13 @@ def shot_stats(analysis, src_in, src_out):
 
 
 def match_params(stats_list, style, strength=0.9):
-    """Parameter für color_match je Szene: alle Szenen auf ein gemeinsames Ziel (Median) ziehen"""
+    """Parameter für color_match je Szene: alle Szenen auf ein gemeinsames Ziel (Median) ziehen.
+    style['match_boost'] (von der Qualitätsprüfung erhöht) zieht stärker an das gemeinsame Ziel."""
     if not stats_list:
         return []
+    boost = float(style.get('match_boost', 0))
+    k_l, lim_l = min(0.95, 0.75 + 0.1 * boost), 14.0 + 6.0 * boost
+    k_c, lim_c = min(0.95, 0.6 + 0.15 * boost), 8.0 + 4.0 * boost
     Ls = np.array([s['L'] for s in stats_list])
     As = np.array([s['a'] for s in stats_list])
     Bs = np.array([s['b'] for s in stats_list])
@@ -43,9 +47,9 @@ def match_params(stats_list, style, strength=0.9):
         dl = tL - s['L']
         # dunkle Szenen über Versatz (wirkt wie Gamma in den Mitten) statt Verstärkung aufhellen, begrenzt
         out.append({'l_gain': float(np.clip(tC / max(s['contrast'], 1.0), 0.85, 1.2)), 'l_mean': float(s['L']),
-                    'l_off': float(np.clip(dl * 0.75, -14.0, 14.0)), 'a_gain': 1.0, 'b_gain': 1.0,
-                    'a_off': float(np.clip((tA - s['a']) * 0.6, -8, 8)), 'b_off': float(np.clip((tB - s['b']) * 0.6, -8, 8)),
-                    'strength': strength, 'protect_skin': 0.6})
+                    'l_off': float(np.clip(dl * k_l, -lim_l, lim_l)), 'a_gain': 1.0, 'b_gain': 1.0,
+                    'a_off': float(np.clip((tA - s['a']) * k_c, -lim_c, lim_c)), 'b_off': float(np.clip((tB - s['b']) * k_c, -lim_c, lim_c)),
+                    'strength': min(1.0, strength + 0.05 * boost), 'protect_skin': 0.6})
     return out
 
 

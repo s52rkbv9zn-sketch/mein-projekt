@@ -200,6 +200,12 @@ def diff(a, b):
     for k in ('width', 'height', 'fps', 'duration'):
         if sa.get(k) != sb.get(k):
             out.append('Einstellung %s: %s -> %s' % (k, sa.get(k), sb.get(k)))
+    def strip(o):
+        if isinstance(o, dict):
+            return {k: strip(v) for k, v in o.items() if k != 'id'}
+        if isinstance(o, list):
+            return [strip(v) for v in o]
+        return o
     ca = {c['id']: (t, c) for t in a['tracks'] for c in t['clips']}
     cb = {c['id']: (t, c) for t in b['tracks'] for c in t['clips']}
     for cid in ca.keys() - cb.keys():
@@ -220,11 +226,11 @@ def diff(a, b):
         eb = [e['type'] for e in y.get('effects', [])]
         if ea != eb:
             ch.append('Effekte %s -> %s' % (','.join(ea) or '-', ','.join(eb) or '-'))
-        elif json.dumps(x.get('effects'), sort_keys=True) != json.dumps(y.get('effects'), sort_keys=True):
+        elif json.dumps(strip(x.get('effects')), sort_keys=True) != json.dumps(strip(y.get('effects')), sort_keys=True):
             ch.append('Effekt-Werte geändert')
         if ch:
             out.append('Clip %s: %s' % (cid, '; '.join(ch)))
-    if json.dumps(a.get('grade'), sort_keys=True) != json.dumps(b.get('grade'), sort_keys=True):
+    if json.dumps(strip(a.get('grade')), sort_keys=True) != json.dumps(strip(b.get('grade')), sort_keys=True):
         out.append('Farblook (Grade) geändert: %s -> %s' % (','.join(e['type'] for e in a.get('grade', [])) or '-',
                                                             ','.join(e['type'] for e in b.get('grade', [])) or '-'))
     return out or ['keine Unterschiede']

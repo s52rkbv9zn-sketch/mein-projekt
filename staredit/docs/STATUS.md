@@ -1,0 +1,70 @@
+# StarEdit – Entwicklungsstand
+
+Stand: 2026-12-02 · Tests: `cd staredit && python3 -m pytest -q tests` (32 Tests: Engine, Export, Audio, Werkzeuge, KI Ende-zu-Ende)
+
+Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe Spalte) · ❌ fehlt noch
+
+## Engine (Bearbeiten und Rendern)
+
+| Modul | Stand | Umgesetzt | Grenzen / nächste Schritte |
+|---|---|---|---|
+| 1 Projektbibliothek | ✅ | anlegen, umbenennen, duplizieren, löschen (Papierkorb), wiederherstellen, öffnen, speichern, Autosave mit Wiederherstellung nach Absturz | Medien werden verlinkt, nicht kopiert (Upload über die Web-Oberfläche kopiert in den Projektordner) |
+| 2 Medien-Import | ✅ | Video, Bild (auch mit Transparenz), Audio; Eigenschaften, Vorschaubilder, Wellenform, Person-Markierung | HEIC nur, wenn ffmpeg/Pillow es lesen kann |
+| 3 Arbeitsbereich | 🟡 | Web-Oberfläche mit Vorschau, Timeline, Ebenen, Medien, Effekt-Bibliothek, Inspektor, Keyframes, Graph-Editor, Masken, Ton, Export, KI-Chat, Versionen | Vorschau zeigt gerenderte Einzelbilder (Abspielen ruckelig, ca. 5-12 Bilder/s); flüssig: Vorschau-Video der KI oder Export |
+| 4 Timeline | ✅ | mehrere Video-/Bild-/Audio-/Text-/Effekt-Spuren, Reihenfolge, Auswahl, Trimmen, Teilen, Duplizieren, Löschen (auch Ripple), Verschieben, Gruppen, Sperren, Sichtbarkeit, Zoom, Einrasten (Kanten, Marken), bildgenaue Zeiten, Undo/Redo | Mehrfachauswahl in der Oberfläche fehlt (API kann Gruppen) |
+| 5 Clip-Transformer | ✅ | Position, Skalierung (auch getrennt x/y), Drehung, Zuschnitt, Deckkraft, Anker, Perspektive, Scherung, Spiegeln, Rückwärts, Tempo, Zeitabbildung, Kamera-Effekte, Unschärfe, Masken, Farbe – alles mit Keyframes | |
+| 6 Effekt-Werkstatt (Re-Effect) | ✅ | beliebig viele Effekte je Clip, Parameter mit Keyframes, Reihenfolge, entfernen, duplizieren, kopieren/einfügen, als Preset, Effekt-Maske, Stärke (mix), auf andere Clips/ganzes Video | |
+| 7 Effekt-Bibliothek | ✅ | 97 Effekte in 9 Gruppen (Farbe 28, Unschärfe 8, Leuchten 7, Verzerrung 13, Bewegung 11, Bild 11, Overlay 7, Layout 11, Turbulenz 1) | Sticker = eigene Formen (Stern, Herz, Funkeln …) oder eigene Bilder; keine fremden Grafiken |
+| 8 Keyframes | ✅ | linear, hold, easeIn/Out/InOut, smooth, expo, back (Überschwingen), elastic, bounce, kubische Bezier, eigene Kurven (Punkte); Zahlen, Farben, Punktlisten | |
+| 9 Graph-Editor | ✅ | Kurve sehen, Punkte setzen/verschieben/löschen, Bezier-Griffe ziehen, Kurvenart wählen, kopieren/einfügen, als Preset speichern/anwenden | eigene Punkt-Kurven nur über die API (nicht in der Oberfläche zeichenbar) |
+| 10 Bewegungsunschärfe | ✅ | Verschlusswinkel, Probenzahl (adaptiv nach Weg), echte Zeit-Proben der Transformation **und** des Bildinhalts, Vektor-Unschärfe aus optischem Fluss | Vektor-Unschärfe ist langsam (Export, nicht Vorschau) |
+| 11 Motion Morph | 🟡 | Zwischenbilder per optischem Fluss (DIS, mit Verdeckungs-Prüfung) oder KI (RIFE v4.6), Morph-Übergang zwischen zwei Clips, Bildmischung | KI-Zwischenbilder nur im Export (zu langsam für Vorschau) |
+| 12 Velocity & Time Mapper | ✅ | Zeitlupe, Zeitraffer, rückwärts, Standbild, Rampen, Geschwindigkeitskurven mit Keyframes, direkte Zeitabbildung, Zwischenbilder, Stottern | Ton bei Tempo-Kurven folgt wie ein Tonband (Tonhöhe ändert sich mit); bei festem Tempo bleibt die Tonhöhe |
+| 13 Masken | ✅ | Kreis, Rechteck (rund), Vieleck, Freihand, Formen, linearer und radialer Verlauf, Person (KI-Freistellung, wenn Modell da); Lage, Größe, Drehung, Weichheit, Unschärfe, Deckkraft, umkehren, ausdehnen/schrumpfen, verrechnen; animierbar; auf Clips und auf Effekte | Personen-Maske braucht das RobustVideoMatting-Modell (STAREDIT_RVM); Freihand-Zeichnen fehlt in der Oberfläche |
+| 14 Ebenen-Compositing | ✅ | beliebig viele Ebenen mit eigener Transformation, Keyframes, Effekten, Masken, Deckkraft, Mischmodus; Gruppen, Reihenfolge, Sichtbarkeit, Sperre, Duplikat; Effekt-Ebenen (wirken auf alles darunter) | |
+| 15 Mischmodi | ✅ | alle 15 geforderten + subtract, color dodge/burn, linear light (19) | |
+| 16 Color Grading | ✅ | alle geforderten Regler, RGB- und Gesamtkurven, Farbräder (Lift/Gamma/Gain), .cube-LUTs, selektive Farbe, Farb-Isolierung, Teiltonung, Looks speichern/kopieren/anwenden | |
+| 17 Übergänge | ✅ | 24: Schnitt, Überblenden, Ab-/Schwarz-/Weißblende, Blitz, Zoom rein/raus, Unschärfe, Drehung, Wischer (Whip), Schieben, Kante, Kreis, Formen (Stern, Herz …), Uhr, Jalousie, Wackeln, Glitch, RGB, Verzerren, Kacheln, Helligkeit, Verpixeln, Strecken, Morph; Dauer, Kurve, Lage | eigene Übergänge über Keyframes der Clips |
+| 18 Layout-Effekte | ✅ | Raster, Multi-Raster, Kacheln, Spiegel, Kaleidoskop, Streifen, Vieleck, Waben, Rauten, Kreise, Spirale; Kachel-Animation (Pop, Drehen, Klappen, Einblenden, Schieben, Welle, Mischen) mit Versatz und Reihenfolge | |
+| 19 Turbulenz-Labor | ✅ | Perlin, Simplex, Value-Noise; fBm, ridged, billow, turbulence; Stärke, Größe, Frequenz, Komplexität, Richtung, Entwicklung, Wandern, Verwirbeln, Wellen – alles animierbar | |
+| 20 Text | ✅ | Schriftart, Größe, Fett, Laufweite, Ausrichtung, Farbe, Verlauf, Kontur, Schatten, Leuchten, Deckkraft, Drehung, Perspektive; 14 Animationen (fade, slide, drop, pop, scale, rotate, swing, bounce, reveal, typewriter, blur, tracking …) | Projektregel: Text nur, wenn der Nutzer ihn ausdrücklich will |
+| 21 Audio | ✅ | mehrere Spuren, Trimmen, Teilen, Lautstärke (auch Keyframes), Ein-/Ausblenden, Tonhöhe, Tempo, rückwärts, Wellenform, Schlag-/BPM-Erkennung, Schlag-Marken, Schnitte auf Schläge ziehen | |
+| 22 Presets | ✅ | Effekte, Stapel, Farblooks, Kurven, Animationen, Übergänge, Shake, Text, Layouts, Masken: speichern, laden, duplizieren, löschen, anwenden; eingebaute Presets | |
+| 23 Render-Engine | 🟡 | Dekodieren mit Puffer und Duplikat-Erkennung, nur sichtbarer Bildbereich, Compositing, Effekte, Masken, Keyframes, Bewegung, Grading, Audio-Mix; Vorschau = gleiche Logik in kleiner | **CPU** (keine Grafikkarte hier): 1080×1920 ca. 0,3-1 s je Bild und Prozess; Export parallel mit 4 Prozessen |
+| 24 Export | ✅ | MP4/MOV, H.264/HEVC, 720p-4K, 24/25/30/50/60 fps, Bitrate oder Qualitätsstufe, Ton synchron, Fortschritt, Abbruch (Teildatei wird gelöscht), Fehlermeldungen | |
+| 25 Speichern | ✅ | Autosave, Undo/Redo (200 Schritte), Wiederherstellung, Duplikat, Papierkorb, Versionen mit Notiz und Vergleich | |
+| 26 Bedienung | 🟡 | Web-Oberfläche, auch am Handy nutzbar (Spalten untereinander, KI zuerst) | keine native iPhone-App (siehe Grenzen) |
+| 27 Tests | ✅ | 32 automatische Tests mit künstlichen und echten Medien | |
+
+## KI-Editor („AI Edit Studio“)
+
+| Baustein | Stand | Umgesetzt | Grenzen |
+|---|---|---|---|
+| Agent | ✅ | Wunsch -> Analyse -> Plan -> Timeline -> Vorschau rendern -> messen -> selbst korrigieren (bis 2 Runden) -> Version mit Notizen | |
+| Clip-Analyse | ✅ | Bildbereich (Leisten/iPhone-Aufnahmen), echte Bildrate, Helligkeit, Kontrast, Farbe, Schärfe, Rauschen, Bewegung (Person/Kamera), Wackeln, Gesichter (Lage/Größe), Szenen, Qualität, Eignung, beste Momente | **Wer** zu sehen ist, wird nicht am Gesicht erkannt (Projektregel, Datenschutz) – der Nutzer markiert es einmal |
+| Musik-Analyse | ✅ | BPM, Schläge (auf Kick gelegt, Latenz ausgeglichen), Takt-Anfänge, Kick/Snare/Hi-Hat, Lautstärke, Abschnitte, Drops, Stille | Abschnittsnamen und Gesang sind Schätzungen |
+| Vorlagen-Analyse | 🟡 | Schnitte, Szenenlängen, Übergangsarten, Zoom, Schwenk, Shake, Drehung, Tempo-Wechsel, Blitze, Schwarzbilder, S/W, Farbe, Vignette, Unschärfe, Gesichter, Schnitte auf Takt; alles mit „gemessen/geschätzt“ | an Vorlage 14 geprüft: 13 von 16 Schnitten gefunden, 6 Fehlalarme; Übergangsarten nur geschätzt |
+| Regisseur | ✅ | Song-Ausschnitt um den Drop, Abschnitte mit Intensität (Wunsch des Nutzers hat Vorrang), Schnitte auf Schlägen (gewichtet), Clip-Auswahl (Qualität, Bewegung, Gesicht, Abwechslung, nie gleich hintereinander), Velocity (3 Rampenformen, Zeitlupe im ruhigen Teil), Kamera (Gesicht mittig, Dauer-Zoom, Zoom-Stöße, Shakes auf Akzenten), Ränder-Schutz, Übergänge je Schnitt, Akzent-Effekte im Budget, Coloring | |
+| Sprachverständnis | ✅ | Deutsch/Englisch offline: Stile, Aspekte, mehr/weniger, Stärke, Bereiche (Anfang, Drop, Clip 3, Sekunde 5), Sperren, „nur …“; Unbekanntes wird gemeldet | Wortlisten – freie, ungewöhnliche Sätze besser mit Claude |
+| Claude-Anbindung | 🟡 | freie Sätze -> dieselben Absichten (strukturierte Ausgabe, Ablehnungs-Fallback serverseitig aktiv) | braucht `pip install anthropic` und einen Zugang (ANTHROPIC_API_KEY); hier ohne Schlüssel nur mit nachgebauter Antwort getestet |
+| Coloring | ✅ | Szenen angleichen (Lab), Haut geschützt, Look aus Stil, andere Looks auf Wunsch, Angleichung wird bei Farbsprüngen stufenweise stärker | |
+| Qualitätsprüfung | ✅ | Schwarzbilder, Standbilder, Flackern, Ränder (exakt über die Geometrie), schwarze Kanten, Wackeln, Ruckeln, Farbsprünge, Schnitte neben dem Takt, Überladung, Überschärfe, Ton-Länge/-Spitzen | misst technische Fehler, nicht Geschmack |
+| Versionen | ✅ | jede KI-Änderung = neue Version mit Notizen und Prüfbericht; Bereichs-Änderungen lassen alle anderen Szenen unverändert (getestet) | |
+
+## Grenzen dieser Umgebung (ehrlich)
+
+* **Keine native iPhone-App:** Hier gibt es kein Xcode, kein Swift für iOS und kein Metal. StarEdit läuft als Programm auf einem
+  Rechner (Linux, macOS, Windows mit Python 3.10+ und ffmpeg) mit Web-Oberfläche; das iPhone kann sie im selben WLAN öffnen.
+  In dieser Cloud-Sitzung bedient Claude StarEdit über den Chat.
+* **Keine Grafikkarte:** Rendern läuft auf der CPU (numpy/OpenCV, parallel). Die Effekte sind als reine Bildfunktionen
+  geschrieben, damit sie später als GPU-Shader (Metal/WebGL) umgesetzt werden können.
+* **Fertige KI-Programme von GitHub** (ncnn-Varianten) wurden von der Sicherheitsprüfung blockiert; die KI-Modelle (RIFE,
+  Real-ESRGAN) sind deshalb aus ihren Gewichten selbst nachgebaut (`edit-toolkit/ai`).
+
+## Nächste Schritte (Vorschlag)
+
+1. Vorschau flüssiger: Proxy-Dateien (kleine Kopien der Clips) und Bild-Cache für die Timeline-Wiedergabe.
+2. GPU-Pfad: Effekte als Shader (WebGL in der Oberfläche oder Metal in einer späteren iOS-App).
+3. Oberfläche: Freihand-Masken zeichnen, Mehrfachauswahl, Keyframe-Spuren direkt in der Timeline.
+4. Vorlagen-Analyse genauer (Schnitt-Erkennung mit Fluss-Prüfung, Übergangsarten an Beispielen eichen).
+5. KI-Hochrechnen (Real-ESRGAN) als Option im Export der KI-Edits.

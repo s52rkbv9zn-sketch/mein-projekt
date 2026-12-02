@@ -80,7 +80,12 @@ def norm(text):
 
 
 def _has(t, words):
-    return any(re.search(r'(?<![a-z])' + re.escape(w) + r'(?![a-z])', t) for w in words)
+    """Wort (bei längeren Wörtern auch mit Endung, z. B. smooth -> smoothes) im Text?"""
+    for w in words:
+        tail = r'[a-z]{0,3}' if len(w) >= 4 and w[-1].isalpha() else ''
+        if re.search(r'(?<![a-z])' + re.escape(w) + tail + r'(?![a-z])', t):
+            return True
+    return False
 
 
 def _clauses(t):
@@ -202,6 +207,8 @@ def parse_prompt(text, known_persons=()):
             res['understood'].append('scharf')
         if _has(c, ['dunkel', 'dunkles', 'dunkle', 'dark']) and _has(c, ASPECTS['color'] + ['coloring', 'look']):
             ov['darkness'] = 0.55
+            ov['look'] = 'Dunkel & scharf'                      # ausdrücklicher Farbwunsch entscheidet den Look
+            res['understood'].append('Look: dunkel & scharf')
         if _has(c, ASPECTS['overload']) or _has(c, ['nicht uberladen', 'nicht zu viel']):
             ov['budget'] = 3
             ov['rgb'] = 0.0
@@ -211,6 +218,14 @@ def parse_prompt(text, known_persons=()):
             if q:
                 res['text'] = q.group(1)
                 res['understood'].append('Text: ' + q.group(1))
+    if re.search(r'(dunkl|dark)\w*\W+(?:\w+\W+){0,3}(coloring|look|farb\w*|color\w*|grading)', t):
+        ov['darkness'] = max(ov.get('darkness', 0), 0.55)
+        ov['look'] = 'Dunkel & scharf'                          # ausdrücklicher Farbwunsch entscheidet den Look
+        if 'Look: dunkel & scharf' not in res['understood']:
+            res['understood'].append('Look: dunkel & scharf')
+    if res['styles'].get('smooth') and ov.get('trans_density', 0) >= 0.6:
+        # gute, smoothe Übergänge: keine harten Effekt-Übergänge
+        ov['transitions'] = {'zoom_in': 0.32, 'whip': 0.24, 'dissolve': 0.2, 'blur': 0.12, 'morph': 0.12}
     if 'start' in res['sections'] and 'drop' not in res['sections'] and res['sections']['start'] < 0.5:
         res['sections']['drop'] = 0.8
     return res
