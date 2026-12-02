@@ -224,6 +224,8 @@ class EditAgent:
             opts['transfer'] = True
             if ref_cuts:                                               # verfeinerte Schnitte (auch hinter Schwarzbildern)
                 opts['cuts'] = [round(b / float(prof['fps']), 4) for b in prof['bounds'][1:-1]]
+                opts['ref_speed'] = prof.get('speed')                  # Tempo je Szene
+                opts['ref_dissolves'] = prof.get('dissolves')          # Überblendungen an Schnitten
             self.say('Vorlage Bild für Bild vermessen (%d Bilder, %.1f s)' % (prof['n'], time.time() - t_x))
         notes.append('Stil: ' + styles_mod.describe(style))
 

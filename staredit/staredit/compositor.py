@@ -434,6 +434,7 @@ class Renderer:
                 self._xfer = RefTransfer.load(self.p, self.project_dir, self.W, self.H) or False
                 if self._xfer:
                     self._xfer.raw_fn = lambda t: np.clip(self.frame(t, transfer=False), 0, 1).astype(np.float32)
+                    self._xfer.step = float(self._xfer.p['fps']) / float(self.fps or self._xfer.p['fps'])
             if self._xfer:
                 canvas = self._xfer.apply(np.clip(canvas, 0, 1).astype(np.float32), T)
         return np.clip(canvas, 0, 1)

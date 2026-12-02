@@ -108,6 +108,7 @@ class RefTransfer:
                 self.M[i] = mats[j] @ Z
                 self.Mprev[i] = (mats[j - 1] @ Z) if j > 0 else None
         self.raw_fn = None                                                  # Bild ohne Übertragung (vom Compositor)
+        self.step = 1.0                                                     # Vorlagenbilder je Ausgabebild (60 fps: 0,5)
         self._own = {}
         self.scene_of = np.zeros(n, int)
         self.rep = []
@@ -122,6 +123,8 @@ class RefTransfer:
         self.fx = np.array(prof.get('fx') or [0.0] * n)
         self.rel = np.array(prof['rel'])
         self.bars = {int(k): np.array(v, np.uint8) for k, v in (prof.get('bars') or {}).items()}
+        self.rgb = np.array(prof.get('rgb') or [[0.0, 0.0]] * n, np.float64)
+        self.ref_w = float((prof.get('size') or [256, 256])[0])
 
     @classmethod
     def load(cls, project, project_dir, W, H):
@@ -138,6 +141,28 @@ class RefTransfer:
     def index(self, T):
         return int(min(self.p['n'] - 1, max(0, round(T * self.p['fps']))))
 
+    def _scene_start(self, i):
+        return self.p['bounds'][int(self.scene_of[i])]
+
+    def _M_at(self, x):
+        """Kameramatrix an einer Bruchstelle x (Vorlagenbilder) innerhalb der Szene, linear zwischen den Bildern"""
+        i0 = int(np.floor(x + 1e-9))
+        i0 = min(max(i0, 0), self.p['n'] - 1)
+        u = x - i0
+        if u < 1e-6 or i0 + 1 >= self.p['n'] or self.scene_of[i0 + 1] != self.scene_of[i0]:
+            return self.M[i0]
+        return self.M[i0] + (self.M[i0 + 1] - self.M[i0]) * u
+
+    def position(self, T):
+        """(Vorlagenbild, Anteil zum nächsten Bild derselben Szene) – für Ausgaben mit mehr Bildern/s als die Vorlage
+        (z. B. 60 fps): die Kamera läuft dann flüssig zwischen den Vorlagenbildern, Effekte gelten je Vorlagenbild."""
+        x = T * self.p['fps']
+        i0 = int(min(self.p['n'] - 1, max(0, np.floor(x + 1e-6))))
+        u = float(x - i0)
+        if u < 0.02 or i0 + 1 >= self.p['n'] or self.scene_of[i0 + 1] != self.scene_of[i0]:
+            return int(min(self.p['n'] - 1, round(x))), 0.0
+        return i0, u
+
     def _px(self, M):
         P = np.diag([self.W, self.W, 1.0])
         return (P @ M @ np.linalg.inv(P))[:2].astype(np.float32)
@@ -147,10 +172,12 @@ class RefTransfer:
 
     def apply(self, img, T):
         """img: float32 RGB 0..1 (H, W, 3)"""
-        i = self.index(T)
+        i, u = self.position(T)
         out = img
         if 'motion' in self.parts:
-            M, Mp = self.M[i], self.Mprev[i]
+            x = i + u
+            M = self._M_at(x)
+            Mp = self._M_at(x - self.step) if x - self.step >= self._scene_start(i) - 1e-6 else None
             if Mp is not None and not np.allclose(M, Mp, atol=2e-3):
                 # echte Bewegungsunschärfe: Zwischenlagen der Bewegung während der Belichtung mitteln
                 acc = np.zeros_like(img)
@@ -168,11 +195,23 @@ class RefTransfer:
             rx, ry = self.rel[i]
             if min(rx, ry) < 0.9 and not self.p['dark'][i]:
                 out = self._blur(out, rx, ry, sharp0, self.bars.get(i))
+        if 'rgb' in self.parts or 'color' in self.parts:
+            dx, dy = self.rgb[i]
+            if abs(dx) + abs(dy) > 0:                                   # Glitch: Rot und Blau gegeneinander versetzt
+                out = self._rgb(out, dx * self.W / self.ref_w, dy * self.W / self.ref_w)
         if 'color' in self.parts:
             out = self._color(out, self.tone[i], self.fx[i], self.p['dark'][i], self._scene_own(i))
         if self.s < 1.0:
             out = img * (1 - self.s) + out * self.s
         return np.clip(out, 0.0, 1.0)
+
+    def _rgb(self, img, dx, dy):
+        out = img.copy()
+        for ch, sgn in ((0, -0.5), (2, 0.5)):
+            M = np.float32([[1, 0, sgn * dx], [0, 1, sgn * dy]])
+            out[..., ch] = cv2.warpAffine(np.ascontiguousarray(img[..., ch]), M, (self.W, self.H), flags=cv2.INTER_LINEAR,
+                                          borderMode=cv2.BORDER_REPLICATE)
+        return out
 
     def _small_gray(self, img):
         sw = 256

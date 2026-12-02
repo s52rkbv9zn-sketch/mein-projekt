@@ -107,13 +107,94 @@ def refine_cuts(thumbs, bright, dark, grids, cuts):
     return res
 
 
+def rgb_shift(f):
+    """Versatz zwischen Rot- und Blaukanal (Glitch/RGB-Split) in Pixeln bei 256er Bildbreite: (dx, dy); 0 wenn keiner"""
+    r = f[..., 0].astype(np.float32)
+    b = f[..., 2].astype(np.float32)
+    if r.std() < 4 or b.std() < 4:
+        return 0.0, 0.0
+    win = cv2.createHanningWindow((f.shape[1], f.shape[0]), cv2.CV_32F)
+    (dx, dy), resp = cv2.phaseCorrelate(r, b, win)
+    if resp < 0.25 or (abs(dx) < 1.5 and abs(dy) < 1.5) or max(abs(dx), abs(dy)) > 30:
+        return 0.0, 0.0
+    return float(dx), float(dy)
+
+
+def scene_speeds(act, bounds, fps):
+    """Tempo je Szene aus der Bewegung der Person in der Vorlage (geschätzt): ruhige Szenen = Zeitlupe, Bewegungsspitzen
+    = schneller (Velocity). Rückgabe je Szene: Liste von (Zeit in der Szene, Tempo) oder 1.0."""
+    from scipy.ndimage import gaussian_filter1d
+    vals = np.array([a for a in act if a is not None and a > 0])
+    if len(vals) < 10:
+        return [1.0] * (len(bounds) - 1)
+    glob = float(np.median(vals))
+    out = []
+    for a0, a1 in zip(bounds[:-1], bounds[1:]):
+        seq = [act[i] for i in range(a0, a1)]
+        ok = [v for v in seq if v is not None and v > 0]
+        if len(ok) < max(4, 0.5 * (a1 - a0)):
+            out.append(1.0)
+            continue
+        filled = np.array([v if (v is not None and v > 0) else np.median(ok) for v in seq])
+        sm = gaussian_filter1d(filled, 2.0, mode='nearest')
+        sp = np.clip((sm / glob) ** 0.5, 0.6, 1.4)
+        if sp.max() - sp.min() < 0.35:
+            v = float(np.median(sp))
+            out.append(round(v, 3) if abs(v - 1) > 0.15 else 1.0)
+        else:
+            step = max(1, (a1 - a0) // 6)
+            keys = [(round((j) / float(fps), 4), round(float(sp[j]), 3)) for j in range(0, a1 - a0, step)]
+            if keys[-1][0] < (a1 - a0 - 1) / float(fps):
+                keys.append((round((a1 - a0) / float(fps), 4), round(float(sp[-1]), 3)))
+            out.append(keys)
+    return out
+
+
+def cut_dissolves(small, bounds):
+    """Überblendungen an Schnitten: Bilder um den Schnitt sind Mischungen aus der Szene davor und danach, mit
+    gleichmäßig wanderndem Mischanteil. Gesucht wird das Fenster [a, b] um den Schnitt, das die Bilder dazwischen am
+    besten als Mischung erklärt. Rückgabe: {Schnittbild: Länge in Bildern}"""
+    out = {}
+    n = len(small)
+    for c in bounds[1:-1]:
+        best = None
+        for a in range(c - 6, c):
+            for b in range(c + 1, c + 6):
+                if a < 0 or b >= n or b - a < 3:
+                    continue
+                A, B = small[a], small[b]
+                d = (A - B).ravel()
+                dd = float(np.dot(d, d))
+                if dd < 0.1 * d.size:
+                    continue                                        # beide Seiten fast gleich: keine Aussage
+                inner, als = [], []
+                for i in range(a + 1, b):
+                    C = small[i]
+                    al = float(np.clip(np.dot((C - B).ravel(), d) / dd, 0, 1))
+                    em = np.abs(C - (al * A + (1 - al) * B)).mean()
+                    r = em / max(min(np.abs(C - A).mean(), np.abs(C - B).mean()), 1e-3)
+                    als.append(al)
+                    if 0.12 < al < 0.88:
+                        inner.append(r)
+                mono = all(als[j] >= als[j + 1] - 0.05 for j in range(len(als) - 1))
+                if mono and len(inner) >= 2:
+                    sc = float(np.mean(inner))
+                    if best is None or sc < best[0]:
+                        best = (sc, len(inner))
+        if best and best[0] < 0.62:
+            out[str(c)] = best[1]
+    return out
+
+
 def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progress=None):
     """Ein Durchlauf über die Vorlage (Bild für Bild gelesen, auch für mehrminütige Videos mit wenig Speicher)."""
-    tone, sxy, dark, grids, thumbs, bright, cam = [], [], [], [], [], [], []
+    tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small = [], [], [], [], [], [], [], [], [], []
     prev, prev_special = None, True
+    size = None
     for i, t, f in iter_frames(path, fps, max_side):
         if duration and t >= duration - 1e-6:
             break
+        size = size or [int(f.shape[1]), int(f.shape[0])]
         tone.append(frame_tone(f))
         lab = cv2.cvtColor(f.astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
         L = lab[..., 0]
@@ -125,14 +206,19 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         dark.append(dk)
         bright.append(float(np.percentile(g, 5)) > 200)
         thumbs.append(_thumb(f))
+        small.append(cv2.resize(g, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32))
+        rgb.append(rgb_shift(f) if not dk else (0.0, 0.0))
         special = dk or gr is not None
         row = [0.0, 0.0, 1.0, 0.0, 0.0]
+        a_i = None
         if prev is not None and not special and not prev_special:
             dx, dy, z, rot, res = camera_motion(prev, f)
+            a_i = float(res)
             if not (abs(dx) < 0.0015 and abs(dy) < 0.0015 and abs(z - 1) < 0.002 and abs(rot) < 0.1):
                 row = [float(np.clip(dx, -0.3, 0.3)), float(np.clip(dy, -0.3, 0.3)), float(np.clip(z, 0.7, 1.4)),
                        float(np.clip(rot, -20, 20)), float(res)]     # res: Restfehler (hoch = Messung unsicher)
         cam.append(row)
+        act.append(a_i)
         prev, prev_special = f.copy(), special
         if progress and i % 150 == 0:
             progress(i)
@@ -186,8 +272,13 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
                         w = float(np.clip((dq - 20) / 15.0, 0.0, 1.0))
             fxw[i] = w
             target[i] = w * tone[i] + (1 - w) * base
+    # Tempo nur aus scharfen Bildern schätzen (in verwischten Übergangsbildern misst man die Unschärfe, nicht die Person)
+    speed = scene_speeds([a if (a is not None and min(rel[i]) >= 0.75 and fxw[i] < 0.5) else None for i, a in enumerate(act)],
+                         bounds, fps)
+    diss = cut_dissolves(small, bounds)
     out_grids = {str(i): g.tolist() for i, g in enumerate(grids) if g is not None}
-    return {'fps': fps, 'n': n, 'bounds': bounds,
+    return {'fps': fps, 'n': n, 'size': size, 'bounds': bounds,
             'tone': np.round(target, 3).tolist(), 'fx': np.round(fxw, 3).tolist(), 'rel': np.round(rel, 3).tolist(),
             'cam': np.round(cam, 5).tolist(), 'dark': [bool(d) for d in dark], 'bars': out_grids,
-            'measured': ['tone', 'fx', 'rel', 'cam', 'dark', 'bars']}
+            'rgb': [[round(float(a), 2), round(float(b), 2)] for a, b in rgb], 'speed': speed, 'dissolves': diss,
+            'measured': ['tone', 'fx', 'rel', 'cam', 'dark', 'bars', 'rgb', 'speed (geschätzt aus der Bewegung)', 'dissolves']}

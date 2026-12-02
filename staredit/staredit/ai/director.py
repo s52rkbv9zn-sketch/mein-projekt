@@ -196,8 +196,13 @@ class Director:
         return st
 
     def _speed_plan(self, plan, shot, st, eff_fps, rng):
-        if self.opts.get('transfer'):
-            return 1.0, 'normal'                                       # Vorlage wird Bild für Bild übertragen
+        if self.opts.get('transfer'):                                  # Tempo der Vorlage-Szene (aus ihrer Bewegung)
+            sp = (self.opts.get('ref_speed') or [])
+            v = sp[shot['i']] if shot['i'] < len(sp) else 1.0
+            if isinstance(v, list) and v:
+                return {'keys': [{'t': t, 'v': x, 'i': 'easeInOut'} for t, x in v]}, 'velocity'
+            v = float(v or 1.0)
+            return v, ('slow' if v < 0.95 else 'normal')
         dur = shot['end'] - shot['start']
         sec = self.section_at(plan, shot['start'])
         I = sec['intensity']
@@ -481,8 +486,13 @@ class Director:
     # ------------------------------------------------------------------ Übergänge
     def _transitions(self, plan, rng, only=None):
         if self.opts.get('transfer'):
+            fps = float(self.fps)
+            diss = self.opts.get('ref_dissolves') or {}
             for sh in plan['shots']:
                 sh['transition'] = None                                # Übergänge entstehen aus der Vorlage (Bild für Bild)
+                k = str(int(round(sh['start'] * fps)))
+                if sh['i'] > 0 and k in diss:                           # Überblendung der Vorlage an diesem Schnitt
+                    sh['transition'] = {'type': 'dissolve', 'dur': round(max(2, diss[k] + 1) / fps, 4), 'align': 0.5, 'params': {}}
             return
         bd = 60.0 / plan['bpm']
         shots = plan['shots']

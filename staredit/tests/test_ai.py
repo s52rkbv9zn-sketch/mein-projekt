@@ -250,3 +250,55 @@ def test_reference_transfer_never_shows_borders():
     for M in rt.M:
         assert _cover(M, 1.0) <= 1.0 + 1e-3                     # Abdeckung gegeben
         assert np.sqrt(abs(np.linalg.det(M[:2, :2]))) <= MAX_PREZOOM * 1.6
+
+
+def test_reference_speed_dissolve_glitch_and_60fps(tmp_path):
+    """Vorlage mit ruhiger Szene (Zeitlupe), Überblendung am Schnitt und RGB-Glitch; 60-fps-Ausgabe läuft flüssig"""
+    import subprocess as sp
+    import cv2
+    from staredit.analysis.transfer import transfer_profile
+    from staredit.reftransfer import RefTransfer
+    rng = np.random.default_rng(7)
+    S = 256
+
+    def scene(seed):                                    # natürliches Bild: Kanäle hängen zusammen (Helligkeit + Tönung)
+        r = np.random.default_rng(seed)
+        g = cv2.GaussianBlur((r.random((S + 80, S + 80)) * 255).astype(np.uint8), (0, 0), 2)
+        for k in range(15):
+            cv2.circle(g, (int(r.integers(10, S + 70)), int(r.integers(10, S + 70))), int(r.integers(6, 24)), int(r.integers(0, 255)), -1)
+        return np.clip(np.stack([g * 1.0, g * 0.9, g * 0.8], -1), 0, 255).astype(np.uint8)
+    A, B = scene(1), scene(2)
+    frames = []
+    for i in range(60):
+        if i < 30:
+            f = A[10 + i // 3:10 + i // 3 + S, 10:10 + S].copy()             # langsame Bewegung
+        else:
+            o = 2 + (i - 30) * 2
+            f = B[o:o + S, o:o + S].copy()                                    # schnelle Bewegung
+        if 28 <= i <= 31:                                                     # Überblendung über den Schnitt
+            w = (i - 27) / 5.0
+            g = B[2:2 + S, 2:2 + S]
+            f = (A[10 + i // 3:10 + i // 3 + S, 10:10 + S] * (1 - w) + g * w).astype(np.uint8)
+        if i in (45, 46):                                                     # Glitch: Rot und Blau versetzt
+            f = f.copy()
+            f[..., 0] = np.roll(f[..., 0], -4, axis=1)
+            f[..., 2] = np.roll(f[..., 2], 4, axis=1)
+        frames.append(f)
+    ref = tmp_path / 'vorlage.mp4'
+    p = sp.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '%dx%d' % (S, S), '-r', '30', '-i', '-',
+                  '-c:v', 'libx264', '-crf', '8', '-pix_fmt', 'yuv444p', str(ref)], stdin=sp.PIPE)
+    p.stdin.write(np.stack(frames).tobytes())
+    p.stdin.close()
+    p.wait()
+    prof = transfer_profile(str(ref), cuts=[1.0])
+    assert prof['bounds'][1] in (29, 30, 31)
+    sp0, sp1 = prof['speed'][0], prof['speed'][1]
+    v0 = sp0 if not isinstance(sp0, list) else np.median([v for _, v in sp0])
+    v1 = sp1 if not isinstance(sp1, list) else np.median([v for _, v in sp1])
+    assert v0 < v1                                                             # ruhige Szene langsamer als schnelle
+    assert str(prof['bounds'][1]) in prof['dissolves']
+    assert abs(prof['rgb'][45][0]) >= 1.5 or abs(prof['rgb'][46][0]) >= 1.5
+    rt = RefTransfer(prof, 256, 256)
+    rt.step = 0.5                                                              # 60 fps
+    i, u = rt.position(40.5 / 30.0)
+    assert u > 0.4 and i == 40

@@ -52,7 +52,7 @@ def main(argv=None):
     a.add_argument('--out', required=True)
     a.add_argument('--size', help='z. B. 1080x1920; sonst Seitenverhältnis der Vorlage')
     a.add_argument('--res', default='1080p')
-    a.add_argument('--fps', type=float, default=30)
+    a.add_argument('--fps', type=float, help='Bildrate; sonst die der Vorlage (24/25/30/50/60)')
     a.add_argument('--duration', type=float)
     a.add_argument('--name')
     a.add_argument('--seed', type=int, default=1)
@@ -200,6 +200,11 @@ def make(lib, args):
         ref_path = join_videos(refs, os.path.join(lib.root, 'vorlagen', 'vorlage_%d_teile_%s.mp4' % (len(refs), time.strftime('%Y%m%d%H%M%S'))))
         log('Vorlage aus %d Teilen verbunden' % len(refs))
     ref_info = probe(ref_path) if ref_path else None
+    fps = args.fps
+    if not fps:
+        rf = (ref_info or {}).get('fps') or 30
+        fps = float(min((24, 25, 30, 50, 60), key=lambda v: abs(v - rf)))
+    args.fps = fps
     if args.size:
         W, H = (int(v) for v in args.size.lower().split('x'))
     elif ref_info:
