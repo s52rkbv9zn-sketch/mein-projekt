@@ -350,8 +350,11 @@ def frame_stats(rgb):
 _DIS = None
 
 
-def camera_motion(prev, cur):
-    """(Kamera dx, dy in Bildbreiten, Zoom, Drehung in Grad, Restbewegung der Person in Bildbreiten)"""
+def camera_motion(prev, cur, ring=False):
+    """(Kamera dx, dy in Bildbreiten, Zoom, Drehung in Grad, Restbewegung der Person in Bildbreiten).
+    ring=True: nur der Rand des Bildes zählt (dort ist Hintergrund; Zoom/Drehung/Wackeln eines Edits wirken dort am
+    stärksten, die Bewegung der Person in der Mitte verfälscht die Kamerabewegung nicht). Zu wenig Struktur am Rand:
+    ganzes Bild."""
     global _DIS
     if _DIS is None:
         _DIS = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
@@ -360,6 +363,13 @@ def camera_motion(prev, cur):
     h, w = a.shape
     f = _DIS.calc(a, b, None)
     ys, xs = np.mgrid[4:h - 4:max(1, h // 18), 4:w - 4:max(1, w // 18)]
+    if ring:
+        rx, ry = np.abs(xs - w / 2.0) / (w / 2.0), np.abs(ys - h / 2.0) / (h / 2.0)
+        sel = np.maximum(rx, ry) > 0.55
+        gm = np.hypot(cv2.Sobel(a, cv2.CV_32F, 1, 0), cv2.Sobel(a, cv2.CV_32F, 0, 1))
+        tex = gm[ys, xs] > max(8.0, float(np.percentile(gm, 40)))
+        if (sel & tex).sum() >= 40:
+            ys, xs = ys[sel & tex], xs[sel & tex]
     p0 = np.stack([xs.ravel(), ys.ravel()], 1).astype(np.float32)
     v = f[ys.ravel(), xs.ravel()]
     p1 = p0 + v

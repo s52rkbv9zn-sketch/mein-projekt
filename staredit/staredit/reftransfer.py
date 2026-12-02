@@ -9,7 +9,7 @@ import cv2
 
 from .analysis.transfer import GRID, frame_tone, sharp_xy
 
-MAX_PREZOOM = 1.3          # mehr Vergrößerung macht niedrig aufgelöste Clips blockig
+MAX_PREZOOM = 1.4          # Projektregel: Zoom höchstens ~1,4x (mehr macht niedrig aufgelöste Clips blockig)
 
 
 def _sim(dx, dy, z, rot, h):
@@ -69,9 +69,9 @@ def smooth_path(d):
         post = p[-1] + (p[-1] - p[-2]) * np.arange(1, k + 1)[:, None]
         pp = np.vstack([pre, p, post])
         calm = gaussian_filter1d(pp, 2.0, axis=0)[k:-k]
-        light = gaussian_filter1d(pp, 0.6, axis=0)[k:-k]
+        light = gaussian_filter1d(pp, 0.5, axis=0)[k:-k]
         speed = np.abs(np.gradient(light, axis=0)).sum(axis=1)
-        w = np.clip((speed - 0.003) / 0.006, 0.0, 1.0)[:, None]
+        w = np.clip((speed - 0.0015) / 0.0035, 0.0, 1.0)[:, None]   # nur feinstes Zittern stark glätten
         p = calm * (1 - w) + light * w
     p -= p[0]
     p[:, 2] = np.clip(p[:, 2], np.log(0.6), np.log(1.8))

@@ -364,8 +364,8 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         a_i = None
         flows_i = None
         if prev is not None and not special and not prev_special:
-            dx, dy, z, rot, res = camera_motion(prev, f)
-            a_i = float(res)
+            a_i = float(camera_motion(prev, f)[4])
+            dx, dy, z, rot, res = camera_motion(prev, f, ring=True)     # Kamera am Bildrand messen (Person stört nicht)
             flows_i = flow_speed(prev, f)
             if not (abs(dx) < 0.0015 and abs(dy) < 0.0015 and abs(z - 1) < 0.002 and abs(rot) < 0.1):
                 row = [float(np.clip(dx, -0.3, 0.3)), float(np.clip(dy, -0.3, 0.3)), float(np.clip(z, 0.7, 1.4)),
