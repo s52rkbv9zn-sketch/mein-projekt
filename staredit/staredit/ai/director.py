@@ -484,8 +484,11 @@ class Director:
                 if types:
                     tr = rng.choices(types, w)[0]
             if tr == 'morph':
+                # Morph verformt Bild A in Bild B: sauber nur bei derselben Aufnahme kurz hintereinander (Sprung-Schnitt);
+                # zwischen verschiedenen Clips „schmilzt“ das Gesicht -> Überblendung
                 fa, fb = pr.get('face'), sh.get('face')
-                if not (fa and fb and abs(fa[0] - fb[0]) < 0.12 and abs(fa[2] - fb[2]) < 0.1):
+                same = pr.get('media') == sh.get('media') and abs(pr.get('src_in', 0) + pr.get('src_len', 0) - sh.get('src_in', 0)) < 1.5
+                if not (same and fa and fb and abs(fa[0] - fb[0]) < 0.12 and abs(fa[2] - fb[2]) < 0.1):
                     tr = 'dissolve'
             if tr is None:
                 sh['transition'] = None

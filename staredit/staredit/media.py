@@ -398,6 +398,13 @@ def flow_interpolate(a, b, u, fl, roi=None):
     cb = u / (1 + eb)
     m = (cb / np.maximum(ca + cb, 1e-6))[..., None]
     out = wa.astype(np.float32) * (1 - m) + wb.astype(np.float32) * m
+    # Fluss in beiden Richtungen unsicher (Überblendung, Verdeckung, sehr schnelle Bewegung): verformte Bilder sähen
+    # „geschmolzen“ aus -> dort weich überblenden (bis 1,5 px Fehler: Fluss, ab 4 px: Mischung)
+    err = np.minimum(ea, eb)
+    if float(err.max()) > 1.5:
+        conf = np.clip((4.0 - err) / 2.5, 0.0, 1.0)[..., None]
+        lin = a[y0:y1, x0:x1].astype(np.float32) * (1 - u) + b[y0:y1, x0:x1].astype(np.float32) * u
+        out = out * conf + lin * (1 - conf)
     return np.clip(out + 0.5, 0, 255).astype(np.uint8)
 
 

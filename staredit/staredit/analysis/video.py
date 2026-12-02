@@ -163,6 +163,10 @@ def caption_bands(frames, times=None, min_frames=2, y_tol=0.015):
         x1 = min(1.0, max(x for _, x in gr['xs']) / W + 0.01)
         if not (y1 - y0 <= 0.16 and (y0 >= 0.66 or y1 <= 0.3)):
             continue                                        # Mitte: Muster/Kleidung, nicht vermeidbar ohne die Person
+        if y0 >= 0.66:
+            y0 -= 0.03                                      # Abstand zur Bildmitte: kleine Namensschilder über dem Untertitel
+        else:
+            y1 += 0.02
         ts = sorted(float(times[f]) for f in gr['f'])
         runs = [[ts[0], ts[0]]]
         for t in ts[1:]:
@@ -187,6 +191,51 @@ def caption_bands(frames, times=None, min_frames=2, y_tol=0.015):
         else:
             merged.append(list(bnd))
     return merged
+
+
+def source_dissolves(path, crop=None, fps=15, max_side=200, k=2):
+    """Überblendungen in der Quelle (z. B. TV-Kamerawechsel mit kurzer Überblendung): Zeiträume [[t0, t1], ...].
+    Ein Bild mitten in einer Überblendung ist eine Mischung seiner Nachbarn (Abstand k Bilder), die sich durch Bewegung
+    nicht ineinander überführen lassen. Gemessen mit 15 Bildern/s, weil solche Überblendungen oft nur 0,2 s dauern."""
+    frames, times, _ = decode_samples(path, fps, max_side, crop=crop)
+    n = len(frames)
+    if n < 2 * k + 3:
+        return []
+    g = np.stack([cv2.GaussianBlur(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), 1.0) for f in frames])
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+    h, w = g.shape[1:]
+    gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    m = 5
+
+    def photo(a, b):
+        f = dis.calc(a.astype(np.uint8), b.astype(np.uint8), None)
+        wb = cv2.remap(b, gx + f[..., 0], gy + f[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return float(np.abs(a - wb)[m:-m, m:-m].mean() / (a.std() + 8.0))
+
+    cand, ph = [], {}
+    for i in range(k, n - k):
+        a, b, c = g[i - k], g[i + k], g[i]
+        d = (a - b).ravel()
+        al = float(np.clip(np.dot((c - b).ravel(), d) / (np.dot(d, d) + 1e-6), 0.0, 1.0))
+        if not 0.2 < al < 0.8:
+            continue
+        em = np.abs(c - (al * a + (1 - al) * b)).mean()
+        r = em / max(min(np.abs(c - a).mean(), np.abs(c - b).mean()), 1e-3)
+        if r < 0.55:
+            cand.append(i)
+    if not cand:
+        return []
+    ref = [photo(g[i - k], g[i + k]) for i in range(k, n - k, max(1, (n - 2 * k) // 40))]
+    med = float(np.median(ref)) if ref else 0.0
+    hits = [i for i in cand if photo(g[i - k], g[i + k]) >= 1.5 * med]
+    out = []
+    for i in hits:
+        t0, t1 = float(times[i]) - (k + 1.5) / fps, float(times[i]) + (k + 1.5) / fps
+        if out and t0 <= out[-1][1] + 0.1:
+            out[-1][1] = t1
+        else:
+            out.append([t0, t1])
+    return [[round(max(0.0, a), 3), round(b, 3)] for a, b in out]
 
 
 def layout_breaks(frames):
@@ -295,6 +344,10 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None, crop
     captions = caption_bands(hi, hi_t)
     del hi
     breaks = layout_breaks(frames)
+    dissolves = source_dissolves(path, crop)
+    for a_, b_ in dissolves:
+        breaks |= (times >= a_ - 0.5 / sample_fps) & (times <= b_ + 0.5 / sample_fps)
+    bad_iv = dissolves + [[float(times[i]) - 0.5 / sample_fps, float(times[i]) + 0.5 / sample_fps] for i in np.flatnonzero(breaks)]
     stats = [frame_stats(f) for f in frames]
     cam = [(0.0, 0.0, 1.0, 0.0, 0.0)] + [camera_motion(frames[i - 1], frames[i]) for i in range(1, n)]
     det = face_detector() if faces else None
@@ -340,6 +393,11 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None, crop
         if screen_rec:                                       # Anfang/Ende einer Bildschirmaufnahme: Bedienleiste, Wischen
             seg['start'] = round(max(seg['start'], 0.3), 3)
             seg['end'] = round(min(seg['end'], info['duration'] - 0.4), 3)
+        for a_, b_ in bad_iv:                                # nicht in Überblendungen/Brüche hineinragen
+            if a_ < seg['start'] < b_:
+                seg['start'] = round(b_, 3)
+            if a_ < seg['end'] < b_ or (seg['start'] < a_ < seg['end'] and b_ >= seg['end']):
+                seg['end'] = round(a_, 3)
         seg['duration'] = round(seg['end'] - seg['start'], 3)
         if seg['duration'] < 0.3:
             continue
@@ -355,10 +413,10 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None, crop
            'face_h': [round(f[2], 3) for f in fdat], 'cut_dist': [round(float(d), 3) for d in dist]}
     return {'path': path, 'kind': 'video', 'duration': info['duration'], 'fps': info['fps'], 'eff_fps': eff_fps, 'dup_ratio': round(dup, 2),
             'size': [info['width'], info['height']], 'crop': crop, 'captions': captions, 'cuts': cuts, 'segments': segments,
-            'layout_breaks': [round(float(times[i]), 3) for i in np.flatnonzero(breaks)],
+            'layout_breaks': [round(float(times[i]), 3) for i in np.flatnonzero(breaks)], 'dissolves': dissolves,
             'highlights': _highlights(per, segments, sample_fps), 'samples': per, 'person': person or [],
             'measured': ['L', 'contrast', 'color', 'sharp', 'noise', 'motion', 'cam_*', 'face_*', 'cuts', 'dup_ratio', 'crop', 'captions',
-                         'layout_breaks'],
+                         'layout_breaks', 'dissolves'],
             'estimated': ['quality', 'tags', 'highlights']}
 
 
