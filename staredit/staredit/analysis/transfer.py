@@ -8,6 +8,7 @@ import numpy as np
 import cv2
 
 from .video import iter_frames, camera_motion
+from . import glitch as glitch_mod
 
 QUANT = (2, 25, 50, 75, 98)
 GRID = 16
@@ -332,7 +333,7 @@ def cut_dissolves(small, bounds):
     return out
 
 
-def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progress=None):
+def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progress=None, glitch_scan=True):
     """Ein Durchlauf über die Vorlage (Bild für Bild gelesen, auch für mehrminütige Videos mit wenig Speicher)."""
     tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small, blacks, raws, eqs, flw = [], [], [], [], [], [], [], [], [], [], [], [], [], []
     prev, prev_special = None, True
@@ -388,6 +389,29 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     bounds = [0] + cut_idx + [n]
     for c in cut_idx:
         cam[c] = [0.0, 0.0, 1.0, 0.0, 0.0]                         # am Schnitt keine Kamerabewegung
+    # Glitch-Übergänge (Streifen-Versatz, Welle, schwarze Teilung): zweiter Durchlauf, jedes Effektbild gegen das
+    # nächste saubere Bild derselben Szene gemessen
+    glitches = {}
+    if glitch_scan:
+        raw_rel = np.ones((n, 2))
+        for a0, a1 in zip(bounds[:-1], bounds[1:]):
+            ok = [i for i in range(a0, a1) if not dark[i] and sxy[i].max() > 0]
+            if ok:
+                ref = np.percentile(sxy[ok], 75, axis=0)
+                for i in ok:
+                    raw_rel[i] = sxy[i] / np.maximum(ref, 1e-4)
+        bad = [i for i in range(n) if dark[i] or raw_rel[i].min() < 0.8]
+        glitches = glitch_mod.scan(((i, f) for i, t, f in iter_frames(path, fps, max_side)), bounds, n, bad=bad)
+        cutset = set(cut_idx)
+        for k, g in glitches.items():
+            if g.get('sxy') is not None:
+                sxy[k] = g.pop('sxy')
+            if k in cutset:
+                continue
+            # Kamera im Effektbild nicht messbar: Bewegung der Nachbarbilder derselben Szene
+            nb = [cam[j] for j in (k - 1, k + 1) if 0 <= j < n and j not in glitches and j not in cutset
+                  and np.searchsorted(bounds, j, 'right') == np.searchsorted(bounds, k, 'right')]
+            cam[k] = np.mean(nb, axis=0) if nb else [0.0, 0.0, 1.0, 0.0, 0.0]
     # Balken sind kurze Effekte: echte Balken haben eine harte Kante ODER blitzen nur kurz auf (3 Bilder davor/danach
     # ist die Stelle nicht schwarz); dunkle Hintergründe bleiben stehen und laufen weich aus
     i = 0
@@ -427,8 +451,9 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         ref = np.percentile(sxy[ok], 75, axis=0)
         for i in ok:
             rel[i] = np.clip(sxy[i] / np.maximum(ref, 1e-4), 0.0, 1.0)
-        if a1 - a0 >= 3:
-            rel[a0:a1] = median_filter(rel[a0:a1], size=(3, 1), mode='nearest')
+        if a1 - a0 >= 3:                                         # leichtes Pumpen glätten, starke Einzelbild-Unschärfe
+            med = median_filter(rel[a0:a1], size=(3, 1), mode='nearest')   # (Schlieren am Übergang) bleibt
+            rel[a0:a1] = np.where(rel[a0:a1] < 0.6, rel[a0:a1], med)
     rel = np.where(rel > 0.75, 1.0, rel)
     # Farbe: normale Bilder = ruhige Szenenfarbe; nur echte Effekte bekommen eigene Werte:
     # Schwarzbild, weißer Blitz, kurzer Helligkeitsstoß bei gleichem Bildinhalt, Schwarz-Weiß-Bild
@@ -479,4 +504,6 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
             'cam': np.round(cam, 5).tolist(), 'dark': [bool(d) for d in dark], 'bars': out_grids,
             'rgb': [[round(float(a), 2), round(float(b), 2)] for a, b in rgb], 'speed': speed, 'dissolves': diss, 'flat': flat,
             'effect_cuts': effect_cuts, 'flow_scene': flow_scene,
-            'measured': ['tone', 'fx', 'rel', 'cam', 'dark', 'bars', 'rgb', 'speed (geschätzt aus der Bewegung)', 'dissolves']}
+            'glitch': {str(k): v for k, v in sorted(glitches.items())},
+            'measured': ['tone', 'fx', 'rel', 'cam', 'dark', 'bars', 'rgb', 'speed (geschätzt aus der Bewegung)', 'dissolves',
+                         'glitch (Streifen, Welle, Teilung)']}

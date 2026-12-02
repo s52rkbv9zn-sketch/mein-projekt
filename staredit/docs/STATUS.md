@@ -1,6 +1,6 @@
 # StarEdit – Entwicklungsstand
 
-Stand: 2026-12-02 · Tests: `cd staredit && python3 -m pytest -q tests` (40 Tests: Engine, Export, Audio, Werkzeuge, Upload, KI Ende-zu-Ende, Vorlagen-Nachbau, Vergleich)
+Stand: 2026-12-02 · Tests: `cd staredit && python3 -m pytest -q tests` (43 Tests: Engine, Export, Audio, Werkzeuge, Upload, KI Ende-zu-Ende, Vorlagen-Nachbau, Glitch, Vergleich)
 
 Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe Spalte) · ❌ fehlt noch
 
@@ -34,7 +34,7 @@ Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe S
 | 24 Export | ✅ | MP4/MOV, H.264/HEVC, 720p-4K, 24/25/30/50/60 fps, Bitrate oder Qualitätsstufe, Ton synchron, Fortschritt, Abbruch (Teildatei wird gelöscht), Fehlermeldungen; Teilprozesse frisch gestartet (kein Hängenbleiben), Lesepuffer nach Speicher begrenzt, bei Absturz eines Prozesses automatische Wiederholung mit weniger Prozessen | |
 | 25 Speichern | ✅ | Autosave, Undo/Redo (200 Schritte), Wiederherstellung, Duplikat, Papierkorb, Versionen mit Notiz und Vergleich | |
 | 26 Bedienung | 🟡 | Web-Oberfläche, auch am Handy nutzbar (Spalten untereinander, KI zuerst) | keine native iPhone-App (siehe Grenzen) |
-| 27 Tests | ✅ | 40 automatische Tests mit künstlichen und echten Medien | |
+| 27 Tests | ✅ | 43 automatische Tests mit künstlichen und echten Medien | |
 
 ## KI-Editor („AI Edit Studio“)
 
@@ -59,9 +59,9 @@ Ein Befehl: `python3 -m staredit make "Wunsch" --ref VORLAGE [TEIL2 …] --clips
 |---|---|---|---|
 | Schnitte & Timing | ✅ | Schnitte der Vorlage bildgenau, auch versteckte hinter Schwarzbildern/Blitzen/geteilten Bildern; Länge, Ton (Original-Tonspur, ohne TikTok-Endkarte), Bildrate der Vorlage | Abschluss-Prüfung: 34 von 35 Schnitten ±1 Bild |
 | Kamerabewegung | ✅ | je Bild gemessen (Zoom, Drehung, Verschiebung), Zittern geglättet, schnelle Übergangsbewegungen erhalten, echte Bewegungsunschärfe, nie Ränder (Bewegung wird sonst abgeschwächt), 60 fps flüssig | Bewegung an Schnitten im Mittel 70-85 % der Vorlage (Vergrößerung höchstens 1,3x) |
-| Licht & Farbe | ✅ | Schwarzbilder, Blitze, Schwarz-Weiß je Bild; Szenenfarbe ruhig je Szene (kein Flackern); Filter der Vorlage, Lichter nicht ausgebrannt | Farbe wird auf die eigenen Clips übertragen, nicht 1:1 kopiert |
+| Licht & Farbe | ✅ | Schwarzbilder, Blitze, Schwarz-Weiß je Bild; Szenenfarbe ruhig je Szene (kein Flackern); Filter der Vorlage, Lichter nicht ausgebrannt; fast farblose Vorlagen: Farbstich ganz übernommen (keine bunten Clip-Farben) | Farbe wird auf die eigenen Clips übertragen, nicht 1:1 kopiert |
 | Unschärfe | ✅ | je Bild und Richtung (Schwenk waagerecht/senkrecht), relativ zur Szene, auch in hellen verwischten Bildern | |
-| Geteilte Bilder, Glitch | ✅ | schwarze Balken/Bildhälften, RGB-Versatz je Bild | weiße Flächen werden bewusst nicht als Balken gedeutet |
+| Geteilte Bilder, Glitch | ✅ | schwarze Balken/Bildhälften, RGB-Versatz je Bild; Glitch-Übergänge Bild für Bild gemessen (`analysis/glitch.py`, zweiter Durchlauf): Streifen-Versatz (Zeilenversatz gegen das saubere Nachbarbild derselben Szene, jede Streifenkante muss eine neue harte Kante sein), Welle (Zickzack von Zeile zu Zeile), schwarze Teilung (ganze Zeilen schwarz) – auf die eigenen Clips mit denselben Zeilen übertragen; Schlieren (starke Einzelbild-Unschärfe) bleiben erhalten | weiße Flächen werden bewusst nicht als Balken gedeutet; senkrechtes Stauchen in Wellenbildern wird nicht nachgebaut |
 | Überblendungen | ✅ | an Schnitten erkannt (Mischanteil wandert gleichmäßig), als Überblendung gleicher Länge nachgebaut | |
 | Tempo / Velocity | 🟡 | je Szene aus der Bewegung der Person geschätzt (Zeitlupe, Rampen 0,6-1,4x) | Schätzung: das Original-Tempo der Vorlagen-Clips ist nicht messbar |
 | Text/Logos der Vorlage | – | werden absichtlich nicht übernommen (Projektregel); Text nur auf ausdrücklichen Wunsch | |

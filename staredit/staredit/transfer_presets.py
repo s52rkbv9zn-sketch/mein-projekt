@@ -19,7 +19,8 @@ def _active(prof, i, base_q50):
     rel = min(prof['rel'][i])
     dl = abs(prof['tone'][i][2] - base_q50)
     rgb = abs(prof['rgb'][i][0]) + abs(prof['rgb'][i][1]) if prof.get('rgb') else 0.0
-    return move > 0.006 or rel < 0.85 or prof['dark'][i] or dl > 15 or str(i) in (prof.get('bars') or {}) or rgb > 0
+    return (move > 0.006 or rel < 0.85 or prof['dark'][i] or dl > 15 or str(i) in (prof.get('bars') or {}) or rgb > 0
+            or str(i) in (prof.get('glitch') or {}))
 
 
 def extract(prof, prefix, max_side=8):
@@ -45,7 +46,8 @@ def extract(prof, prefix, max_side=8):
             frames.append({'d': i - c, 'cam': [round(float(v), 5) for v in prof['cam'][i][:4]] if i != c else [0.0, 0.0, 1.0, 0.0],
                            'rel': [round(float(v), 3) for v in prof['rel'][i]], 'dark': bool(prof['dark'][i]),
                            'dL': round(float(prof['tone'][i][2] - base), 2) if prof['fx'][i] >= 0.5 else 0.0,
-                           'bars': (prof.get('bars') or {}).get(str(i)), 'rgb': (prof.get('rgb') or [[0, 0]] * prof['n'])[i]})
+                           'bars': (prof.get('bars') or {}).get(str(i)), 'rgb': (prof.get('rgb') or [[0, 0]] * prof['n'])[i],
+                           'glitch': (prof.get('glitch') or {}).get(str(i))})
         labels = []
         mv = max(abs(f['cam'][0]) + abs(f['cam'][1]) for f in frames)
         zm = max(abs(np.log(max(f['cam'][2], 1e-3))) for f in frames)
@@ -65,6 +67,9 @@ def extract(prof, prefix, max_side=8):
             labels.append('Unschärfe')
         if any(abs(f['rgb'][0]) + abs(f['rgb'][1]) > 0 for f in frames):
             labels.append('Glitch')
+        for kind, label in (('streifen', 'Streifen'), ('welle', 'Welle'), ('teilung', 'Teilung')):
+            if any((f.get('glitch') or {}).get('kind') == kind for f in frames):
+                labels.append(label)
         if not labels:
             continue                                               # harter Schnitt ohne Effekt: kein eigenes Preset
         out.append({'name': '%s #%02d (%s)' % (prefix, k + 1, ', '.join(labels)), 'labels': labels, 'fps': prof['fps'],
@@ -117,6 +122,7 @@ class PresetTransfer(RefTransfer):
         prof = {'fps': preset.get('fps', 30), 'n': n, 'size': preset.get('size') or [256, 256], 'bounds': bounds,
                 'cam': [f['cam'] for f in fr], 'rel': [f['rel'] for f in fr], 'dark': [f['dark'] for f in fr],
                 'bars': {str(j): f['bars'] for j, f in enumerate(fr) if f.get('bars')}, 'rgb': [f['rgb'] for f in fr],
+                'glitch': {str(j): f['glitch'] for j, f in enumerate(fr) if f.get('glitch')},
                 'tone': [[0, 25, 50, 75, 100, 0, 1, 0, 1]] * n, 'fx': [1.0 if (f['dark'] or abs(f['dL']) > 0) else 0.0 for f in fr]}
         super().__init__(prof, W, H)
         self.dL = [f['dL'] for f in fr]

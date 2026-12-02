@@ -8,6 +8,7 @@ import numpy as np
 import cv2
 
 from .analysis.transfer import GRID, frame_tone, sharp_xy
+from .analysis import glitch as glitch_mod
 
 MAX_PREZOOM = 1.4          # Projektregel: Zoom höchstens ~1,4x (mehr macht niedrig aufgelöste Clips blockig)
 
@@ -116,7 +117,8 @@ class RefTransfer:
         fxl = prof.get('fx') or [0.0] * n
         for k, (a0, a1) in enumerate(zip(b[:-1], b[1:])):
             self.scene_of[a0:a1] = k
-            ok = [i for i in range(a0, a1) if not dark[i] and fxl[i] < 0.5 and str(i) not in (prof.get('bars') or {})]
+            ok = [i for i in range(a0, a1) if not dark[i] and fxl[i] < 0.5 and str(i) not in (prof.get('bars') or {})
+                  and str(i) not in (prof.get('glitch') or {})]
             mid = (a0 + a1 - 1) / 2.0
             self.rep.append(min(ok, key=lambda i: abs(i - mid)) if ok else None)
         self.tone = np.array(prof['tone'])
@@ -126,6 +128,7 @@ class RefTransfer:
         self.rgb = np.array(prof.get('rgb') or [[0.0, 0.0]] * n, np.float64)
         self.flat = prof.get('flat') or [False] * n
         self.ref_w = float((prof.get('size') or [256, 256])[0])
+        self.glitch = {int(k): v for k, v in (prof.get('glitch') or {}).items()}
 
     @classmethod
     def load(cls, project, project_dir, W, H):
@@ -196,6 +199,8 @@ class RefTransfer:
             rx, ry = self.rel[i]
             if min(rx, ry) < 0.9 and not self.p['dark'][i]:
                 out = self._blur(out, rx, ry, sharp0, self.bars.get(i))
+        if ('bars' in self.parts or 'glitch' in self.parts) and i in self.glitch:
+            out = glitch_mod.apply(out, self.glitch[i])                # Streifen-Versatz, Welle, schwarze Teilung
         if 'rgb' in self.parts or 'color' in self.parts:
             dx, dy = self.rgb[i]
             if abs(dx) + abs(dy) > 0:                                   # Glitch: Rot und Blau gegeneinander versetzt
@@ -332,10 +337,13 @@ class RefTransfer:
             # Vorlage deutlich dunkler: Lichtkegel um das Gesicht (Mitte, oberes Drittel) statt alles gleich abzudunkeln
             Lm = Lm * (1.0 - self._spot_strength(own[2], ref[2]) * (1.0 - self._spot()))
         lab[..., 0] = np.clip(Lm, 0, 100)
+        # fast farblose Vorlage (entsättigter Look, z. B. grau mit leichtem Stich): Farbstich ganz übernehmen,
+        # sonst bleibt die Farbe der eigenen Clips (lila Bühne, orange Zimmer) sichtbar; bunte Vorlagen: zur Hälfte
+        muted = float(np.hypot(ref[5], ref[7])) < 6.0 and max(ref[6], ref[8]) < 6.0
         for ch, (mo, so, mr, sr) in ((1, (own[5], own[6], ref[5], ref[6])), (2, (own[7], own[8], ref[7], ref[8]))):
             if not dark and fx < 0.5:
                 g = float(np.clip(sr / max(so, 0.5), 0.35, 1.15))   # Sättigung der Vorlage (auch fast farblos), Haut bleibt natürlich
-                target = mo + 0.5 * (mr - mo)                        # Farbstich nur zur Hälfte
+                target = mr if muted else mo + 0.5 * (mr - mo)
             else:
                 g = float(np.clip(sr / max(so, 0.5), 0.0, 2.0))
                 target = mr
