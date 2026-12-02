@@ -134,6 +134,76 @@ def _thumb(f):
     return g / (np.linalg.norm(g) + 1e-6)
 
 
+_CLAHE = None
+
+
+def _eq_thumb(gray):
+    """Vorschaubild mit angeglichener Helligkeit/Kontrast: dieselbe Szene bleibt gleich, auch wenn sie abgedunkelt,
+    aufgeblitzt oder ausgeblendet wird"""
+    global _CLAHE
+    if _CLAHE is None:
+        _CLAHE = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(4, 4))
+    t = cv2.resize(_CLAHE.apply(gray), (40, 40), interpolation=cv2.INTER_AREA).astype(np.float32)
+    return cv2.GaussianBlur(t, (0, 0), 1.0)
+
+
+def _same_shot_score(a, b, sh=3):
+    """Ähnlichkeit zweier angeglichener Vorschaubilder, kleine Verschiebungen (Bewegung) erlaubt: 1 = gleiche Szene"""
+    c = a[sh:-sh, sh:-sh]
+    c = (c - c.mean()) / (c.std() + 1e-6)
+    best = -1.0
+    for dy in range(-sh, sh + 1):
+        for dx in range(-sh, sh + 1):
+            d = b[sh + dy:b.shape[0] - sh + dy, sh + dx:b.shape[1] - sh + dx]
+            d = (d - d.mean()) / (d.std() + 1e-6)
+            best = max(best, float((c * d).mean()))
+    return best
+
+
+def drop_effect_cuts(cuts, eqs, special, soft, limit=0.8):
+    """Schnitte entfernen, an denen die Vorlage gar nicht schneidet: dieselbe Szene läuft hinter einem Blitz,
+    Schwarzbild, geteilten Bild oder Unschärfe-Stoß weiter (verglichen werden die sauberen Bilder davor und danach,
+    unabhängig von der Helligkeit). Gibt (verbleibende Schnitte, entfernte Schnitte) zurück."""
+    n = len(eqs)
+    keep, dropped = [], []
+    for c in cuts:
+        # mit etwas Abstand zum Schnitt vergleichen (Überblendungen mischen die Nachbarbilder)
+        before = [k for k in range(c - 2, max(-1, c - 9), -1) if not special[k] and not soft[k]][:2]
+        after = [k for k in range(c + 2, min(n, c + 9)) if not special[k] and not soft[k]][:2]
+        if not before or not after:
+            keep.append(c)
+            continue
+        sc = max(_same_shot_score(eqs[a], eqs[b]) for a in before for b in after)
+        (dropped if sc >= limit else keep).append(c)
+    # kurze Abschnitte nur aus Effektbildern (z. B. geteiltes Bild vor dem Schnitt): gehören sie zur Szene davor oder
+    # danach? Dann ist nur einer der beiden Schnitte echt.
+    changed = True
+    while changed:
+        changed = False
+        for k in range(len(keep) - 1):
+            a, b = keep[k], keep[k + 1]
+            if b - a > 6 or (b - a > 3 and any(not special[j] and not soft[j] for j in range(a, b))):
+                continue                                        # nur sehr kurze Abschnitte oder reine Effektbilder
+            pre = [j for j in range(a - 1, max(-1, a - 8), -1) if not special[j] and not soft[j]][:1]
+            post = [j for j in range(b, min(n, b + 8)) if not special[j] and not soft[j]][:1]
+            if not pre or not post:
+                continue
+            sim_pre = np.mean([_same_shot_score(eqs[j], eqs[pre[0]], 2) for j in range(a, b)])
+            sim_post = np.mean([_same_shot_score(eqs[j], eqs[post[0]], 2) for j in range(a, b)])
+            effect = any(special[j] or soft[j] for j in range(a, b))
+            if max(sim_pre, sim_post) < 0.45 and not effect:
+                continue                                        # saubere kurze Einblendung: beide Schnitte bleiben
+            if max(sim_pre, sim_post) < 0.45:
+                drop = a                                        # verzerrte Effektbilder (Wischer, Wellen): Übergang der Szene davor
+            else:
+                drop = a if sim_pre >= sim_post else b          # Effektbilder gehören zur Szene davor/danach
+            keep.remove(drop)
+            dropped.append(drop)
+            changed = True
+            break
+    return keep, sorted(dropped)
+
+
 def refine_cuts(thumbs, bright, dark, grids, cuts):
     """Schnitte ergänzen, die hinter Schwarzbildern, Blitzen oder geteilten Bildern versteckt sind (Szene A – schwarz –
     Szene B – schwarz – Szene C), und harte Schnitte zwischen zwei normalen Bildern. Rückgabe: Bildnummern."""
@@ -243,7 +313,7 @@ def cut_dissolves(small, bounds):
 
 def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progress=None):
     """Ein Durchlauf über die Vorlage (Bild für Bild gelesen, auch für mehrminütige Videos mit wenig Speicher)."""
-    tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small, blacks, raws = [], [], [], [], [], [], [], [], [], [], [], []
+    tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small, blacks, raws, eqs = [], [], [], [], [], [], [], [], [], [], [], [], []
     prev, prev_special = None, True
     size = None
     for i, t, f in iter_frames(path, fps, max_side):
@@ -265,6 +335,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         dark.append(dk)
         bright.append(float(np.percentile(g, 5)) > 200)
         thumbs.append(_thumb(f))
+        eqs.append(_eq_thumb(g))
         small.append(cv2.resize(g, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32))
         rgb.append(rgb_shift(f) if not dk else (0.0, 0.0))
         special = dk or gr is not None
@@ -286,6 +357,10 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         raise ValueError('Vorlage zu kurz')
     tone, sxy, cam = np.array(tone), np.array(sxy), np.array(cam)
     cut_idx = refine_cuts(thumbs, bright, dark, grids, sorted({int(round(c * fps)) for c in (cuts or []) if 0 < round(c * fps) < n}))
+    med_sx = float(np.median([np.mean(sxy[i]) for i in range(n) if not dark[i]] or [0.4]))
+    special = [bool(dark[i] or raws[i] is not None or bright[i]) for i in range(n)]
+    soft = [float(np.mean(sxy[i])) < 0.55 * med_sx for i in range(n)]
+    cut_idx, effect_cuts = drop_effect_cuts(cut_idx, eqs, special, soft)
     bounds = [0] + cut_idx + [n]
     for c in cut_idx:
         cam[c] = [0.0, 0.0, 1.0, 0.0, 0.0]                         # am Schnitt keine Kamerabewegung
@@ -374,4 +449,5 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
             'tone': np.round(target, 3).tolist(), 'fx': np.round(fxw, 3).tolist(), 'rel': np.round(rel, 3).tolist(),
             'cam': np.round(cam, 5).tolist(), 'dark': [bool(d) for d in dark], 'bars': out_grids,
             'rgb': [[round(float(a), 2), round(float(b), 2)] for a, b in rgb], 'speed': speed, 'dissolves': diss, 'flat': flat,
+            'effect_cuts': effect_cuts,
             'measured': ['tone', 'fx', 'rel', 'cam', 'dark', 'bars', 'rgb', 'speed (geschätzt aus der Bewegung)', 'dissolves']}
