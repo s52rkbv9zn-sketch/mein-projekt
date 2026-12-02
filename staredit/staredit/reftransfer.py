@@ -1,0 +1,148 @@
+"""Vorlage Bild für Bild auf das fertige Bild übertragen (Kamerabewegung, Unschärfe je Richtung, Tonkurve und Farbe).
+Wird vom Compositor nach allen Ebenen angewendet, wenn das Projekt 'transfer' gesetzt hat."""
+import json
+import os
+
+import numpy as np
+import cv2
+
+from .analysis.transfer import QUANT, frame_tone, sharp_xy
+
+
+def _sim(dx, dy, z, rot, h):
+    """Ähnlichkeitsabbildung um die Bildmitte in normierten Koordinaten (Breite 1, Höhe h)"""
+    c = np.array([0.5, h / 2])
+    a = np.radians(rot)
+    R = z * np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    M = np.eye(3)
+    M[:2, :2] = R
+    M[:2, 2] = c + np.array([dx, dy]) - R @ c
+    return M
+
+
+def _cover(M, h):
+    """kleinster Zusatz-Zoom k >= 1 (um die Mitte, vor M), mit dem das Bild nach M die ganze Fläche deckt"""
+    corners = np.array([[0, 0, 1], [1, 0, 1], [0, h, 1], [1, h, 1]], np.float64).T
+
+    def ok(k):
+        Mi = np.linalg.inv(M @ _sim(0, 0, k, 0, h))
+        q = Mi @ corners
+        x, y = q[0] / q[2], q[1] / q[2]
+        return x.min() >= -1e-4 and x.max() <= 1 + 1e-4 and y.min() >= -1e-4 and y.max() <= h + 1e-4
+    if ok(1.0):
+        return 1.0
+    lo, hi = 1.0, 3.0
+    for _ in range(24):
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if ok(mid) else (mid, hi)
+    return hi
+
+
+class RefTransfer:
+    def __init__(self, prof, W, H, strength=1.0, parts=('motion', 'blur', 'color')):
+        self.p, self.W, self.H, self.s, self.parts = prof, W, H, float(strength), set(parts)
+        n = prof['n']
+        h = H / float(W)
+        cam = np.array(prof['cam'])
+        self.M = [np.eye(3)] * n
+        b = prof['bounds']
+        for a0, a1 in zip(b[:-1], b[1:]):
+            C = np.eye(3)
+            mats = []
+            for i in range(a0, a1):
+                if i > a0:
+                    dx, dy, z, r = cam[i]
+                    C = _sim(dx, dy, z, r, h) @ C
+                    sc = np.sqrt(abs(np.linalg.det(C[:2, :2])))
+                    if not 0.6 < sc < 1.8:                          # Messfehler nicht aufsummieren
+                        C = _sim(dx, dy, 1.0, 0, h) @ mats[-1] if mats else np.eye(3)
+                mats.append(C.copy())
+            k = max(_cover(m, h) for m in mats) if mats else 1.0
+            Z = _sim(0, 0, k, 0, h)
+            for j, i in enumerate(range(a0, a1)):
+                self.M[i] = mats[j] @ Z
+        self.tone = np.array(prof['tone'])
+        self.rel = np.array(prof['rel'])
+
+    @classmethod
+    def load(cls, project, project_dir, W, H):
+        cfg = project.get('transfer') or {}
+        path = cfg.get('file')
+        if not path:
+            return None
+        if project_dir and not os.path.isabs(path):
+            path = os.path.join(project_dir, path)
+        with open(path, encoding='utf-8') as f:
+            prof = json.load(f)
+        return cls(prof, W, H, cfg.get('strength', 1.0), cfg.get('parts', ('motion', 'blur', 'color')))
+
+    def index(self, T):
+        return int(min(self.p['n'] - 1, max(0, round(T * self.p['fps']))))
+
+    def apply(self, img, T):
+        """img: float32 RGB 0..1 (H, W, 3)"""
+        i = self.index(T)
+        out = img
+        if 'motion' in self.parts:
+            M = self.M[i]
+            if not np.allclose(M, np.eye(3), atol=1e-5):
+                P = np.diag([self.W, self.W, 1.0])
+                Mp = P @ M @ np.linalg.inv(P)
+                out = cv2.warpAffine(out, Mp[:2].astype(np.float32), (self.W, self.H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if 'blur' in self.parts:
+            rx, ry = self.rel[i]
+            if min(rx, ry) < 0.9 and not self.p['dark'][i]:
+                out = self._blur(out, rx, ry)
+        if 'color' in self.parts:
+            out = self._color(out, self.tone[i])
+        if self.s < 1.0:
+            out = img * (1 - self.s) + out * self.s
+        return np.clip(out, 0.0, 1.0)
+
+    def _blur(self, img, rx, ry):
+        sw = 256
+        sh = max(8, int(round(sw * self.H / self.W)))
+        small = cv2.cvtColor(cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY) * 255.0
+        s0 = sharp_xy(small)
+
+        def solve(axis, rel):
+            if rel >= 0.9:
+                return 0.0
+            lo, hi = 0.0, 16.0
+            for _ in range(7):
+                mid = (lo + hi) / 2
+                b = cv2.GaussianBlur(small, (0, 0), sigmaX=mid if axis == 0 else 0.01, sigmaY=mid if axis == 1 else 0.01)
+                if sharp_xy(b)[axis] / max(s0[axis], 1e-4) > rel:
+                    lo = mid
+                else:
+                    hi = mid
+            return (lo + hi) / 2
+        sx, sy = solve(0, rx), solve(1, ry)
+        f = self.W / float(sw)
+        sx, sy = sx * f, sy * f
+        if sx < 0.3 and sy < 0.3:
+            return img
+        d = max(1.0, min(sx, sy) / 3.0) if min(sx, sy) > 6 else 1.0          # große Unschärfe verkleinert rechnen
+        if d > 1.0:
+            w2, h2 = max(8, int(self.W / d)), max(8, int(self.H / d))
+            sm = cv2.resize(img, (w2, h2), interpolation=cv2.INTER_AREA)
+            sm = cv2.GaussianBlur(sm, (0, 0), sigmaX=max(0.01, sx / d), sigmaY=max(0.01, sy / d))
+            return cv2.resize(sm, (self.W, self.H), interpolation=cv2.INTER_LINEAR)
+        return cv2.GaussianBlur(img, (0, 0), sigmaX=max(0.01, sx), sigmaY=max(0.01, sy))
+
+    def _color(self, img, ref):
+        sw = 256
+        small = cv2.resize(img, (sw, max(8, int(round(sw * self.H / self.W)))), interpolation=cv2.INTER_AREA)
+        own = frame_tone(small)
+        qo, qr = np.array(own[:5]), np.array(ref[:5])
+        qo = np.maximum.accumulate(qo + np.arange(5) * 1e-3)          # streng steigend
+        s0 = (qr[1] - qr[0]) / max(qo[1] - qo[0], 1e-3)
+        s4 = (qr[4] - qr[3]) / max(qo[4] - qo[3], 1e-3)
+        xk = np.concatenate([[qo[0] - 100], qo, [qo[4] + 100]])
+        yk = np.concatenate([[qr[0] - 100 * s0], qr, [qr[4] + 100 * s4]])
+        lab = cv2.cvtColor(np.ascontiguousarray(img.astype(np.float32)), cv2.COLOR_RGB2LAB)
+        lab[..., 0] = np.clip(np.interp(lab[..., 0], xk, yk), 0, 100)
+        for ch, (mo, so, mr, sr) in ((1, (own[5], own[6], ref[5], ref[6])), (2, (own[7], own[8], ref[7], ref[8]))):
+            g = float(np.clip(sr / max(so, 0.5), 0.0, 2.5))
+            lab[..., ch] = (lab[..., ch] - mo) * g + mr
+        return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)

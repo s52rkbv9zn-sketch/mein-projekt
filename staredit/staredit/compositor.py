@@ -428,6 +428,12 @@ class Renderer:
                    'opaque': True, 'project_dir': self.project_dir}
             rgba = fxb.apply_stack(self.p['grade'], rgba, T, ctx)
             canvas = rgba[..., :3]
+        if self.p.get('transfer'):                                      # Vorlage Bild für Bild übertragen
+            if getattr(self, '_xfer', None) is None:
+                from .reftransfer import RefTransfer
+                self._xfer = RefTransfer.load(self.p, self.project_dir, self.W, self.H) or False
+            if self._xfer:
+                canvas = self._xfer.apply(np.clip(canvas, 0, 1).astype(np.float32), T)
         return np.clip(canvas, 0, 1)
 
     def _track_items(self, tr, T):

@@ -189,3 +189,46 @@ def test_make_one_command_reference_to_video(tmp_path, media_dir, long_media):
     st = {s['codec_type']: s for s in probe_output(str(out))}
     assert int(st['video']['width']) == 360 and int(st['video']['height']) == 640
     assert abs(float(st['video']['duration']) - 6.0) < 0.2 and 'audio' in st
+
+
+def test_reference_transfer_black_bw_and_zoom(tmp_path):
+    """Vorlage Bild für Bild: Schwarzbild bleibt schwarz, Schwarz-Weiß-Bilder werden farblos, Zoom-Stoß wird übertragen"""
+    import subprocess as sp
+    import cv2
+    from staredit.analysis.transfer import transfer_profile
+    from staredit.reftransfer import RefTransfer
+    rng = np.random.default_rng(5)
+    S = 256
+    base = cv2.GaussianBlur((rng.random((S, S, 3)) * 255).astype(np.uint8), (0, 0), 3)
+    for k in range(12):
+        cv2.circle(base, (int(rng.integers(20, 236)), int(rng.integers(20, 236))), int(rng.integers(8, 30)),
+                   tuple(int(v) for v in rng.integers(0, 255, 3)), -1)
+    frames = []
+    for i in range(30):
+        f = base.copy()
+        if i >= 20:
+            M = cv2.getRotationMatrix2D((S / 2, S / 2), 0, 1.03 ** (i - 19))
+            f = cv2.warpAffine(base, M, (S, S), borderMode=cv2.BORDER_REFLECT)
+        if i == 10:
+            f = np.zeros_like(base)
+        if 15 <= i < 20:
+            g = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
+            f = np.stack([g] * 3, -1)
+        frames.append(f)
+    ref = tmp_path / 'vorlage.mp4'
+    p = sp.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '%dx%d' % (S, S), '-r', '30', '-i', '-',
+                  '-c:v', 'libx264', '-crf', '10', '-pix_fmt', 'yuv420p', str(ref)], stdin=sp.PIPE)
+    p.stdin.write(np.stack(frames).tobytes())
+    p.stdin.close()
+    p.wait()
+    prof = transfer_profile(str(ref), cuts=[])
+    rt = RefTransfer(prof, 320, 320)
+    img = np.zeros((320, 320, 3), np.float32)
+    img[..., 0] = np.linspace(0.2, 0.9, 320)[None, :]
+    img[..., 1] = 0.4
+    img[..., 2] = np.linspace(0.8, 0.1, 320)[:, None]
+    assert rt.apply(img, 10 / 30.0).mean() < 0.05
+    lab = cv2.cvtColor(rt.apply(img, 17 / 30.0), cv2.COLOR_RGB2LAB)
+    assert np.abs(lab[..., 1]).mean() < 4 and np.abs(lab[..., 2]).mean() < 4
+    sc = np.sqrt(abs(np.linalg.det(rt.M[29][:2, :2])))
+    assert sc > 1.15

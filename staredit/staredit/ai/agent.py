@@ -25,6 +25,11 @@ class AgentError(Exception):
     pass
 
 
+# bei übertragener Vorlage gewollt: Schwarzbilder, Blitze, Farbsprünge, Schnitte der Vorlage, Shakes
+INTENTIONAL = {'black_frames', 'color_jump', 'flicker', 'frozen', 'off_beat', 'overload', 'crushed_blacks', 'black_edges',
+               'oversharp', 'shake_strong'}
+
+
 class EditAgent:
     def __init__(self, session, log=None, preview_width=360):
         self.s = session
@@ -89,7 +94,8 @@ class EditAgent:
         t0 = time.time()
         rep = self.render(path)
         self.say('Prüf-Vorschau gerendert (%.0f s)' % (time.time() - t0))
-        q = qa_mod.check(self.s.p, path, plan, plan['style'], rep, analyses=self._analyses)
+        intent = INTENTIONAL if self.s.p.get('transfer') else None
+        q = qa_mod.check(self.s.p, path, plan, plan['style'], rep, analyses=self._analyses, intentional=intent)
         self.say(qa_mod.summary_de(q))
         return path, rep, q
 
@@ -146,8 +152,9 @@ class EditAgent:
 
     # ------------------------------------------------------------------ Neues Edit
     def create(self, prompt, song=None, reference=None, persons=None, duration=None, size=None, fps=None, seed=1, check=True,
-               max_rounds=2, quality=None, ref_cuts=False):
-        """ref_cuts: Schnitte der Vorlage übernehmen (sinnvoll, wenn der Song die Tonspur der Vorlage ist)"""
+               max_rounds=2, quality=None, ref_cuts=False, transfer=False):
+        """ref_cuts: Schnitte der Vorlage übernehmen (sinnvoll, wenn der Song die Tonspur der Vorlage ist);
+        transfer: Filter, Effekte, Übergänge und Kamerabewegung der Vorlage Bild für Bild übertragen"""
         t_all = time.time()
         parsed = language.parse_prompt(prompt, self.known_persons())
         song = self._pick_song(song)
@@ -204,6 +211,18 @@ class EditAgent:
                 'quality': quality, 'short': True}
         if ref_cuts and ref_prof:
             opts['cuts'] = list(ref_prof['cuts']['value'] or [])
+        xfer = None
+        if transfer and ref_prof:
+            from ..analysis.transfer import transfer_profile
+            t_x = time.time()
+            prof = transfer_profile(self.s.p['media'][reference]['path'], cuts=opts.get('cuts') or ref_prof['cuts']['value'],
+                                    duration=opts['duration'])
+            os.makedirs(self.s.dir, exist_ok=True)
+            with open(os.path.join(self.s.dir, 'transfer.json'), 'w', encoding='utf-8') as fh:
+                json.dump(prof, fh)
+            xfer = {'file': 'transfer.json', 'strength': 1.0}
+            opts['transfer'] = True
+            self.say('Vorlage Bild für Bild vermessen (%d Bilder, %.1f s)' % (prof['n'], time.time() - t_x))
         notes.append('Stil: ' + styles_mod.describe(style))
 
         def apply(p):
@@ -212,6 +231,10 @@ class EditAgent:
             d = Director(self.s, analyses, music, opts)
             plan = d.plan(seed=seed)
             d.build(plan, text=parsed['text'])
+            if xfer:
+                p['transfer'] = dict(xfer)
+            else:
+                p.pop('transfer', None)
             p['ai'] = {'plan': plan, 'prompt': prompt, 'opts': {k: v for k, v in opts.items() if k != 'style'}, 'reference': reference,
                        'ref_style': ref_prof['style'] if ref_prof else None, 'history': [{'type': 'create', 'text': prompt}]}
             return d.log

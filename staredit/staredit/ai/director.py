@@ -196,6 +196,8 @@ class Director:
         return st
 
     def _speed_plan(self, plan, shot, st, eff_fps, rng):
+        if self.opts.get('transfer'):
+            return 1.0, 'normal'                                       # Vorlage wird Bild für Bild übertragen
         dur = shot['end'] - shot['start']
         sec = self.section_at(plan, shot['start'])
         I = sec['intensity']
@@ -396,7 +398,9 @@ class Director:
             s_top, s_bot = self._safe_rows(sh['media'], sh['src_in'], sh['src_in'] + sh.get('src_len', dur),
                                            fx0 - vis_w1 / 2 - 0.02, fx1 + vis_w1 / 2 + 0.02)
             need_z = max(1.0, vis_h1 / max(s_bot - s_top, 1e-3) * 1.01)       # Einblendungen bleiben außerhalb
-            total = 1.0 + (0.04 + 0.2 * st['zoom']) * min(1.6, max(0.5, dur / 1.2))
+            if self.opts.get('transfer'):                                  # Bewegung kommt aus der Vorlage: ruhiger Ausschnitt
+                st = dict(st, zoom=0.0, punch=0.0, shake=0.0)
+            total = 1.0 + (0.04 + 0.2 * st['zoom']) * min(1.6, max(0.5, dur / 1.2)) if not self.opts.get('transfer') else 1.0
             zoom_out = rng.random() < 0.25 * (1 - st['energy'])
             z_end = min(z0 * total, 1.45)
             if zoom_out:
@@ -476,6 +480,10 @@ class Director:
 
     # ------------------------------------------------------------------ Übergänge
     def _transitions(self, plan, rng, only=None):
+        if self.opts.get('transfer'):
+            for sh in plan['shots']:
+                sh['transition'] = None                                # Übergänge entstehen aus der Vorlage (Bild für Bild)
+            return
         bd = 60.0 / plan['bpm']
         shots = plan['shots']
         made = {}
@@ -527,6 +535,10 @@ class Director:
 
     # ------------------------------------------------------------------ Effekte & Farbe
     def _effects(self, plan, rng):
+        if self.opts.get('transfer'):
+            plan['fx'] = []
+            self.note('Effekte, Übergänge und Farbe: Bild für Bild aus der Vorlage übertragen')
+            return
         st = plan['style']
         D = plan['duration']
         fx = []
@@ -568,6 +580,8 @@ class Director:
         for sh, prm in zip(plan['shots'], params):
             sh['match'] = prm
         look, grade = coloring.build_grade(plan['style'], variant)
+        if self.opts.get('transfer'):
+            look, grade = 'aus der Vorlage', []                       # Farbe/Filter je Bild aus der Vorlage
         plan['look'] = look
         plan['grade'] = grade
         self.note('Coloring: Szenen angeglichen (Helligkeit, Kontrast, Farbstich, Haut geschützt), Look „%s“' % look)

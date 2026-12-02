@@ -213,7 +213,7 @@ def make(lib, args):
     s.save()
     ag = EditAgent(s, log=log)
     res = ag.create(args.prompt, song=song, reference=ref, duration=duration, seed=args.seed, check=not args.no_check,
-                    quality='ki' if args.ki else None, ref_cuts=bool(ref and not args.song))
+                    quality='ki' if args.ki else None, ref_cuts=bool(ref and not args.song), transfer=bool(ref))
     s.save()
     es = export_settings(s.p, resolution=args.res, fps=args.fps, container='mov' if args.out.lower().endswith('.mov') else 'mp4')
     last = [0]

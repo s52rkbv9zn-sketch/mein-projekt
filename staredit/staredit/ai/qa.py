@@ -26,7 +26,8 @@ def _find(code, sev, msg, measured, limit, where=None, shots=None, fix=None):
             'fix': fix}
 
 
-def check(project, video_path, plan=None, style=None, export_report=None, fps=30, analyses=None):
+def check(project, video_path, plan=None, style=None, export_report=None, fps=30, analyses=None, intentional=None):
+    """intentional: Befund-Arten, die gewollt sind (z. B. Schwarzbilder und Blitze einer übertragenen Vorlage)"""
     frames, (W0, H0) = _decode(video_path, 180, fps)
     n = len(frames)
     findings = []
@@ -232,6 +233,8 @@ def check(project, video_path, plan=None, style=None, export_report=None, fps=30
             findings.append(_find('audio_peak', 'info', 'Ton war zu laut und wurde begrenzt', a['peak_before_limiter'], 1.0))
         if abs(export_report.get('duration', dur) - model.project_duration(project)) > 0.06:
             findings.append(_find('duration', 'error', 'Videolänge passt nicht zum Projekt', export_report.get('duration'), model.project_duration(project)))
+    if intentional:
+        findings = [f for f in findings if f['code'] not in intentional]
     sev = {'error': 18, 'warn': 7, 'info': 1}
     score = max(0, 100 - sum(sev[f['severity']] for f in findings))
     return {'score': score, 'frames': n, 'findings': findings,
