@@ -244,6 +244,25 @@ class Renderer:
         Tp = np.array([[1, 0, ox], [0, 1, oy], [0, 0, 1]], np.float64)
         return Tp @ M, v
 
+    def cover_factor(self, clip, t, sw, sh, media=None):
+        """Wie viel zusätzlicher Zoom (um den Ankerpunkt) nötig ist, damit die Quelle das ganze Bild deckt (1 = deckt schon).
+        Exakt für affine Transformationen (Zoom, Drehung, Verschiebung, Shake); Perspektive wird nicht geprüft."""
+        M, v = self.matrix(clip, t, sw, sh, media)
+        if abs(M[2, 0]) > 1e-12 or abs(M[2, 1]) > 1e-12:
+            return 1.0
+        Mi = np.linalg.inv(M)
+        P = np.array([self.W / 2 + v['x'] * self.W, self.H / 2 + v['y'] * self.H, 1.0])
+        A = Mi @ P
+        f = 1.0
+        for cx, cy in ((0, 0), (self.W, 0), (0, self.H), (self.W, self.H)):
+            B = Mi @ np.array([cx, cy, 1.0])
+            for a, b, hi in ((A[0], B[0], sw), (A[1], B[1], sh)):
+                if b < -0.5:
+                    f = max(f, (a - b) / max(a, 1e-6))
+                elif b > hi + 0.5:
+                    f = max(f, (b - a) / max(hi - a, 1e-6))
+        return float(f)
+
     def _warp(self, src, M):
         if abs(M[2, 0]) < 1e-12 and abs(M[2, 1]) < 1e-12:
             return cv2.warpAffine(src, M[:2].astype(np.float32), (self.W, self.H), flags=self.interp, borderMode=cv2.BORDER_CONSTANT)

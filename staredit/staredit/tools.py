@@ -134,6 +134,25 @@ class Session:
     def dir(self):
         return self.lib.path(self.p['id'])
 
+    def bulk(self, label, fn):
+        """mehrere Änderungen (z. B. vom KI-Regisseur) als EIN Undo-Schritt, mit Prüfung und Autosave"""
+        before = json.dumps(self.p, ensure_ascii=False)
+        self.hist.push(self.p, label)
+        try:
+            res = fn(self.p)
+        except Exception:
+            self.p = json.loads(before)
+            self.hist.undo_stack.pop()
+            raise
+        prob = model.validate(self.p)
+        if prob:
+            self.p = json.loads(before)
+            self.hist.undo_stack.pop()
+            raise ToolError('Änderung abgelehnt: ' + '; '.join(prob[:3]))
+        self.dirty = True
+        self.lib.autosave(self.p)
+        return res
+
     def call(self, name, /, **args):
         if name not in TOOLS:
             raise ToolError('Werkzeug %r unbekannt' % name)

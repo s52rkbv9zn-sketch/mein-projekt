@@ -1,0 +1,330 @@
+"""Clip-Analyse: Bildbereich (Balken/Bedienleisten), doppelte Bilder, Helligkeit, Kontrast, Farbigkeit, Schärfe, Rauschen,
+Bewegung (Person und Kamera getrennt), Wackeln, Gesichter (Lage und Größe, ohne Erkennung WER es ist), Szenenwechsel.
+Daraus Abschnitte mit Qualitätswert und Eignung (Zeitlupe, Zoom, Drop, ruhig, Nah, Weit) und die besten Momente."""
+import math
+import os
+import subprocess
+import sys
+
+import numpy as np
+import cv2
+
+from ..media import probe
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLKIT = os.environ.get('STAREDIT_TOOLKIT', os.path.join(HERE, '..', '..', '..', 'edit-toolkit'))
+_FACE = None
+
+
+def face_detector():
+    global _FACE
+    if _FACE is None:
+        sys.path.insert(0, TOOLKIT)
+        from face_track import FaceTracker
+        _FACE = FaceTracker(score=0.6)
+    return _FACE
+
+
+def decode_samples(path, fps, max_side, crop=None, start=None, dur=None):
+    info = probe(path)
+    w, h = (crop[2], crop[3]) if crop else (info['width'], info['height'])
+    s = min(1.0, max_side / max(w, h))
+    ow, oh = max(2, int(round(w * s / 2)) * 2), max(2, int(round(h * s / 2)) * 2)
+    vf = []
+    if crop:
+        vf.append('crop=%d:%d:%d:%d' % tuple(int(v) for v in (crop[2], crop[3], crop[0], crop[1])))
+    vf += ['fps=%s:start_time=0' % fps, 'scale=%d:%d:flags=area' % (ow, oh)]
+    cmd = ['ffmpeg', '-v', 'error', '-nostdin']
+    if start:
+        cmd += ['-ss', '%.3f' % start]
+    cmd += ['-i', path]
+    if dur:
+        cmd += ['-t', '%.3f' % dur]
+    cmd += ['-an', '-vf', ','.join(vf), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
+    raw = subprocess.run(cmd, capture_output=True).stdout
+    n = len(raw) // (ow * oh * 3)
+    frames = np.frombuffer(raw[:n * ow * oh * 3], np.uint8).reshape(n, oh, ow, 3)
+    times = (start or 0.0) + np.arange(n) / fps
+    return frames, times, info
+
+
+def duplicate_ratio(path, info, seconds=4.0):
+    """Anteil doppelter Bilder bei voller Bildrate (Bildschirmaufnahmen: 60 fps mit 30 echten Bildern)"""
+    fr, _, _ = decode_samples(path, info['fps'] or 30, 96, dur=min(seconds, info['duration']))
+    if len(fr) < 4:
+        return 0.0, info['fps']
+    g = fr.mean(axis=3)
+    d = np.abs(np.diff(g, axis=0)).mean(axis=(1, 2))
+    typical = np.median(d[d > 0.3]) if np.any(d > 0.3) else 1.0
+    dup = float(np.mean(d < max(0.3, 0.08 * typical)))
+    return dup, round((info['fps'] or 30) * (1 - dup), 2)
+
+
+def content_box(frames, info):
+    """Bildbereich ohne feste Balken/Leisten an den Rändern (in Quellpixeln, gerade Werte) oder None"""
+    if len(frames) < 8:
+        return None
+    g = frames.mean(axis=3).astype(np.float32)
+    H, W = g.shape[1:]
+    tstd = g.std(axis=0)                                    # zeitliche Streuung je Pixel (feste Leisten: ~0)
+    mean = g.mean(axis=0)
+    thr_t = max(1.2, 0.08 * float(np.median(tstd)))
+    # sicher erkennbar: feste Leisten (ändern sich nie) und reines Schwarz (Letterbox). Unscharfe, bewegte Ränder von
+    # Bildschirmaufnahmen sind von dunklen Bildteilen nicht sicher zu trennen -> dafür die bekannte iPhone-Aufteilung.
+    rows_b = (tstd.mean(axis=1) < thr_t) | ((mean.mean(axis=1) < 5) & (tstd.mean(axis=1) < 3))
+    cols_b = (tstd.mean(axis=0) < thr_t) | ((mean.mean(axis=0) < 5) & (tstd.mean(axis=0) < 3))
+    if (info['width'], info['height']) in ((2556, 1180), (2532, 1170), (2796, 1290), (2778, 1284)):
+        side = int(round(W * 230 / 2556.0))                 # Querformat-Bildschirmaufnahme: Video sitzt mittig
+        cols_b[:side] = True
+        cols_b[W - side:] = True
+
+    def run(b):
+        a = 0
+        while a < len(b) and b[a]:
+            a += 1
+        e = len(b)
+        while e > a and b[e - 1]:
+            e -= 1
+        return a, e
+    y0, y1 = run(rows_b)
+    x0, x1 = run(cols_b)
+    if (y0 < 0.02 * H and H - y1 < 0.02 * H and x0 < 0.02 * W and W - x1 < 0.02 * W) or y1 - y0 < 0.3 * H or x1 - x0 < 0.3 * W:
+        return None
+    sx, sy = info['width'] / W, info['height'] / H
+    X0, Y0 = int(math.ceil(x0 * sx / 2)) * 2, int(math.ceil(y0 * sy / 2)) * 2
+    X1, Y1 = int(math.floor(x1 * sx / 2)) * 2, int(math.floor(y1 * sy / 2)) * 2
+    return [X0, Y0, X1 - X0, Y1 - Y0]
+
+
+def _colorfulness(rgb):
+    r, g, b = [rgb[..., i].astype(np.float32) for i in range(3)]
+    rg, yb = r - g, 0.5 * (r + g) - b
+    return float(np.sqrt(rg.std() ** 2 + yb.std() ** 2) + 0.3 * np.sqrt(rg.mean() ** 2 + yb.mean() ** 2))
+
+
+def frame_stats(rgb):
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    L = lab[..., 0] * (100.0 / 255.0)
+    g = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    gx, gy = cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)
+    grad = np.sqrt(gx * gx + gy * gy)
+    sharp = float(grad.mean() / (g.std() + 8.0))
+    hp = g - cv2.GaussianBlur(g, (0, 0), 1.0)
+    flat = grad < np.percentile(grad, 30)
+    noise = float(np.median(np.abs(hp[flat]))) if flat.any() else 0.0
+    a, b = lab[..., 1] - 128, lab[..., 2] - 128
+    return {'L': float(L.mean()), 'contrast': float(L.std()), 'color': _colorfulness(rgb), 'sharp': sharp, 'noise': noise,
+            'a': float(a.mean()), 'b': float(b.mean())}
+
+
+_DIS = None
+
+
+def camera_motion(prev, cur):
+    """(Kamera dx, dy in Bildbreiten, Zoom, Drehung in Grad, Restbewegung der Person in Bildbreiten)"""
+    global _DIS
+    if _DIS is None:
+        _DIS = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+    a = cv2.cvtColor(prev, cv2.COLOR_RGB2GRAY)
+    b = cv2.cvtColor(cur, cv2.COLOR_RGB2GRAY)
+    h, w = a.shape
+    f = _DIS.calc(a, b, None)
+    ys, xs = np.mgrid[4:h - 4:max(1, h // 18), 4:w - 4:max(1, w // 18)]
+    p0 = np.stack([xs.ravel(), ys.ravel()], 1).astype(np.float32)
+    v = f[ys.ravel(), xs.ravel()]
+    p1 = p0 + v
+    M, inl = cv2.estimateAffinePartial2D(p0, p1, method=cv2.RANSAC, ransacReprojThreshold=1.5)
+    if M is None:
+        mag = float(np.median(np.linalg.norm(v, axis=1))) / w
+        return 0.0, 0.0, 1.0, 0.0, mag
+    sc = float(math.hypot(M[0, 0], M[1, 0]))
+    rot = float(math.degrees(math.atan2(M[1, 0], M[0, 0])))
+    cx, cy = w / 2, h / 2
+    dx = (M[0, 0] * cx + M[0, 1] * cy + M[0, 2] - cx) / w
+    dy = (M[1, 0] * cx + M[1, 1] * cy + M[1, 2] - cy) / w
+    pred = p0 @ M[:, :2].T + M[:, 2]
+    resid = np.linalg.norm(p1 - pred, axis=1)
+    return float(dx), float(dy), sc, rot, float(np.percentile(resid, 75)) / w
+
+
+def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None):
+    info = probe(path)
+    if info['kind'] == 'image':
+        img = cv2.cvtColor(cv2.imread(path, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+        s = min(1.0, max_side / max(img.shape[:2]))
+        img = cv2.resize(img, (max(2, int(img.shape[1] * s)), max(2, int(img.shape[0] * s))), interpolation=cv2.INTER_AREA)
+        st = frame_stats(img)
+        fc = face_detector().detect(img, max_side) if faces else []
+        f = max(fc, key=lambda z: z[3] * z[4]) if fc else None
+        seg = dict(start=0.0, end=0.0, duration=0.0, **{k: round(v, 3) for k, v in st.items()},
+                   motion=0.0, cam_speed=0.0, shake=0.0, face_ratio=1.0 if f else 0.0,
+                   face_h=round(f[3] / img.shape[0], 3) if f else 0.0, face_cx=round(f[0] / img.shape[1], 3) if f else 0.5,
+                   face_cy=round(f[1] / img.shape[0], 3) if f else 0.4)
+        seg['quality'] = _quality(seg, info, 1.0)
+        seg['tags'] = _tags(seg, info['fps'] or 0)
+        return {'path': path, 'kind': 'image', 'duration': 0.0, 'size': [info['width'], info['height']], 'segments': [seg],
+                'highlights': [], 'person': person or []}
+    dup, eff_fps = duplicate_ratio(path, info)
+    frames, times, _ = decode_samples(path, sample_fps, max_side)
+    crop = content_box(frames, info)
+    if crop:
+        frames, times, _ = decode_samples(path, sample_fps, max_side, crop=crop)
+    n = len(frames)
+    if n == 0:
+        raise ValueError('keine Bilder lesbar: %s' % path)
+    H, W = frames.shape[1:3]
+    stats = [frame_stats(f) for f in frames]
+    cam = [(0.0, 0.0, 1.0, 0.0, 0.0)] + [camera_motion(frames[i - 1], frames[i]) for i in range(1, n)]
+    det = face_detector() if faces else None
+    fdat = []
+    for f in frames:
+        best = None
+        if det is not None:
+            fc = [z for z in det.detect(f, max_side) if z[3] > 0.04 * H]
+            if fc:
+                best = max(fc, key=lambda z: z[3] * z[4])
+        fdat.append((best[0] / W, best[1] / H, best[3] / H, len(fc)) if best is not None else (np.nan, np.nan, 0.0, 0))
+    # Szenenwechsel
+    hists = []
+    for f in frames:
+        hsv = cv2.cvtColor(f, cv2.COLOR_RGB2HSV)
+        hst = cv2.calcHist([hsv], [0, 1, 2], None, [8, 8, 8], [0, 180, 0, 256, 0, 256])
+        hists.append(cv2.normalize(hst, None).flatten())
+    dist = np.array([0.0] + [1 - cv2.compareHist(hists[i - 1], hists[i], cv2.HISTCMP_CORREL) for i in range(1, n)])
+    med = float(np.median(dist[1:])) if n > 2 else 0.0
+    cut_idx = [i for i in range(1, n) if dist[i] > max(0.45, 4 * med) and cam[i][4] > 0.01 or dist[i] > 0.8]
+    cuts = [round(float(times[i] - 0.5 / sample_fps), 3) for i in cut_idx]
+    bounds = [0] + cut_idx + [n]
+    segments = []
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        if b - a < 2:
+            continue
+        idx = range(a, b)
+        st = {k: float(np.median([stats[i][k] for i in idx])) for k in stats[0]}
+        cams = np.array([cam[i] for i in idx if i > a])
+        mot = float(np.median(cams[:, 4])) if len(cams) else 0.0
+        speed = float(np.median(np.hypot(cams[:, 0], cams[:, 1]) + np.abs(np.log(cams[:, 2])))) if len(cams) else 0.0
+        shake = float(np.std(np.diff(cams[:, 0]))) if len(cams) > 3 else 0.0
+        fd = np.array([fdat[i] for i in idx], np.float64)
+        has = ~np.isnan(fd[:, 0])
+        seg = dict(start=round(float(times[a]), 3), end=round(float(min(times[b - 1] + 1.0 / sample_fps, info['duration'])), 3),
+                   **{k: round(v, 3) for k, v in st.items()}, motion=round(mot, 4), cam_speed=round(speed, 4), shake=round(shake, 4),
+                   face_ratio=round(float(has.mean()), 2), face_h=round(float(np.median(fd[has, 2])), 3) if has.any() else 0.0,
+                   face_cx=round(float(np.median(fd[has, 0])), 3) if has.any() else 0.5,
+                   face_cy=round(float(np.median(fd[has, 1])), 3) if has.any() else 0.4)
+        seg['duration'] = round(seg['end'] - seg['start'], 3)
+        segments.append(seg)
+    sharp_ref = max([s['sharp'] for s in segments] + [1e-6])
+    for s in segments:
+        s['quality'] = _quality(s, info, s['sharp'] / sharp_ref)
+        s['tags'] = _tags(s, eff_fps)
+    per = {'t': [round(float(t), 3) for t in times], 'L': [round(s['L'], 2) for s in stats], 'sharp': [round(s['sharp'], 4) for s in stats],
+           'color': [round(s['color'], 2) for s in stats], 'motion': [round(c[4], 4) for c in cam],
+           'cam_dx': [round(c[0], 4) for c in cam], 'cam_dy': [round(c[1], 4) for c in cam], 'cam_zoom': [round(c[2], 4) for c in cam],
+           'face_cx': [None if np.isnan(f[0]) else round(f[0], 3) for f in fdat], 'face_cy': [None if np.isnan(f[1]) else round(f[1], 3) for f in fdat],
+           'face_h': [round(f[2], 3) for f in fdat], 'cut_dist': [round(float(d), 3) for d in dist]}
+    return {'path': path, 'kind': 'video', 'duration': info['duration'], 'fps': info['fps'], 'eff_fps': eff_fps, 'dup_ratio': round(dup, 2),
+            'size': [info['width'], info['height']], 'crop': crop, 'cuts': cuts, 'segments': segments,
+            'highlights': _highlights(per, segments, sample_fps), 'samples': per, 'person': person or [],
+            'measured': ['L', 'contrast', 'color', 'sharp', 'noise', 'motion', 'cam_*', 'face_*', 'cuts', 'dup_ratio', 'crop'],
+            'estimated': ['quality', 'tags', 'highlights']}
+
+
+def _quality(s, info, sharp_rel):
+    res = min(1.0, (min(info.get('width') or 1080, info.get('height') or 1080)) / 1080.0) ** 0.5
+    expo = 1.0 - min(1.0, max(0.0, abs(s['L'] - 52) - 22) / 30.0)
+    noise = 1.0 - min(1.0, s['noise'] / 6.0)
+    face = 0.15 if s.get('face_ratio', 0) > 0.6 else 0.0
+    q = 0.4 * sharp_rel + 0.2 * res + 0.2 * expo + 0.1 * noise + 0.1 + face
+    return round(float(min(1.0, q)), 3)
+
+
+def _tags(s, eff_fps):
+    t = []
+    if s['face_ratio'] > 0.6 and s['face_h'] > 0.22:
+        t.append('closeup')
+    if s['face_ratio'] < 0.3 or s['face_h'] < 0.1:
+        t.append('wide')
+    if s['motion'] < 0.004 and s['cam_speed'] < 0.006:
+        t.append('calm')
+    if s['motion'] > 0.012 or s['cam_speed'] > 0.02:
+        t.append('dynamic')
+    if (eff_fps or 0) >= 45 and s['motion'] > 0.003:
+        t.append('slowmo_ok')
+    elif s['motion'] < 0.01:
+        t.append('slowmo_flow')                      # langsam genug für KI-Zwischenbilder
+    if s['face_ratio'] > 0.5 and s['shake'] < 0.01:
+        t.append('zoom_ok')
+    if s['motion'] > 0.008 and s.get('quality', 0.5) >= 0.45:
+        t.append('drop_ok')
+    if s['L'] < 30:
+        t.append('dark')
+    if s['L'] > 72:
+        t.append('bright')
+    if s['color'] < 6:
+        t.append('bw')
+    elif s['color'] > 35:
+        t.append('colorful')
+    if s['shake'] > 0.012:
+        t.append('shaky')
+    return t
+
+
+def _highlights(per, segments, fps, win=1.5):
+    t = np.array(per['t'])
+    sh = np.array(per['sharp'])
+    sh = sh / (sh.max() + 1e-9)
+    mo = np.array(per['motion'])
+    face = np.array([0.0 if v is None else 1.0 for v in per['face_cx']])
+    out = []
+    for s in segments:
+        sel = np.where((t >= s['start'] + 0.15) & (t + win <= s['end'] - 0.15))[0]
+        cands = []
+        for i in sel:
+            j = np.where((t >= t[i]) & (t < t[i] + win))[0]
+            sc = 0.5 * sh[j].mean() + 0.35 * face[j].mean() + 0.15 * min(1.0, mo[j].mean() / 0.01)
+            cands.append((sc, float(t[i])))
+        cands.sort(reverse=True)
+        taken = []
+        for sc, t0 in cands:
+            if all(abs(t0 - x) >= win for _, x in taken):
+                taken.append((sc, t0))
+            if len(taken) >= 3:
+                break
+        for sc, t0 in taken:
+            out.append({'start': round(t0, 3), 'end': round(t0 + win, 3), 'score': round(sc, 3), 'segment_start': s['start']})
+    out.sort(key=lambda h: -h['score'])
+    return out
+
+
+def face_track(path, start, dur, crop=None, fps=10, max_side=480):
+    """Gesichtsspur in einem Bereich (für mittigen Ausschnitt), geglättet; Werte relativ zum (zugeschnittenen) Bild"""
+    frames, times, info = decode_samples(path, fps, max_side, crop=crop, start=start, dur=dur)
+    det = face_detector()
+    H, W = frames.shape[1:3] if len(frames) else (1, 1)
+    pts = []
+    for f in frames:
+        fc = [z for z in det.detect(f, max_side) if z[3] > 0.04 * H]
+        if fc:
+            z = max(fc, key=lambda q: q[3] * q[4])
+            pts.append((z[0] / W, z[1] / H, z[3] / H))
+        else:
+            pts.append((np.nan, np.nan, np.nan))
+    arr = np.array(pts, np.float64)
+    ok = ~np.isnan(arr[:, 0])
+    out = {'t': [round(float(x - (start or 0)), 3) for x in times], 'found': int(ok.sum()), 'n': len(arr)}
+    if ok.sum() >= 2:
+        from scipy.interpolate import UnivariateSpline
+        tt = np.array(out['t'])
+        sm = {}
+        for k, col in (('cx', 0), ('cy', 1), ('h', 2)):
+            y = np.interp(tt, tt[ok], arr[ok, col])
+            knots = max(4, len(tt) // 3)
+            try:
+                spl = UnivariateSpline(tt, y, k=3, s=len(tt) * (0.012 if col < 2 else 0.02) ** 2)
+                y = spl(tt)
+            except Exception:
+                y = np.convolve(np.pad(y, 3, mode='edge'), np.ones(7) / 7, mode='valid')
+            sm[k] = [round(float(v), 4) for v in y]
+        out.update(sm)
+    return out
