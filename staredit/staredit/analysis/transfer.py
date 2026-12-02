@@ -7,7 +7,7 @@ Normale Bilder bekommen die ruhige Farbe ihrer Szene; nur Effekt-Bilder (Blitz, 
 import numpy as np
 import cv2
 
-from .video import decode_samples, camera_motion
+from .video import iter_frames, camera_motion
 
 QUANT = (2, 25, 50, 75, 98)
 GRID = 16
@@ -79,13 +79,12 @@ def _thumb(f):
     return g / (np.linalg.norm(g) + 1e-6)
 
 
-def refine_cuts(frames, dark, grids, cuts):
+def refine_cuts(thumbs, bright, dark, grids, cuts):
     """Schnitte ergänzen, die hinter Schwarzbildern, Blitzen oder geteilten Bildern versteckt sind (Szene A – schwarz –
     Szene B – schwarz – Szene C), und harte Schnitte zwischen zwei normalen Bildern. Rückgabe: Bildnummern."""
-    n = len(frames)
-    bright = [float(np.percentile(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY), 5)) > 200 for f in frames]   # weißer Blitz
+    n = len(thumbs)
     special = [bool(dark[i] or grids[i] is not None or bright[i]) for i in range(n)]
-    th = [_thumb(f) for f in frames]
+    th = thumbs
     out = set(cuts)
     i = 1
     while i < n:
@@ -108,39 +107,43 @@ def refine_cuts(frames, dark, grids, cuts):
     return res
 
 
-def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256):
-    frames, times, info = decode_samples(path, fps, max_side)
-    if duration:
-        keep = times < duration - 1e-6
-        frames, times = frames[keep], times[keep]
-    n = len(frames)
-    if n < 2:
-        raise ValueError('Vorlage zu kurz')
-    tone, sxy, dark, grids = [], [], [], []
-    for f in frames:
+def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progress=None):
+    """Ein Durchlauf über die Vorlage (Bild für Bild gelesen, auch für mehrminütige Videos mit wenig Speicher)."""
+    tone, sxy, dark, grids, thumbs, bright, cam = [], [], [], [], [], [], []
+    prev, prev_special = None, True
+    for i, t, f in iter_frames(path, fps, max_side):
+        if duration and t >= duration - 1e-6:
+            break
         tone.append(frame_tone(f))
         lab = cv2.cvtColor(f.astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
         L = lab[..., 0]
         gr = bars(L)
         grids.append(gr)
-        content = None if gr is None else (gr == 0)
-        g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32)
-        sxy.append(sharp_xy(g, content))
-        dark.append(float(np.percentile(L, 98)) < 10 or float(L.std()) < 1.5)
-    tone, sxy = np.array(tone), np.array(sxy)
-    cut_idx = refine_cuts(frames, dark, grids, sorted({int(round(c * fps)) for c in (cuts or []) if 0 < round(c * fps) < n}))
+        g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY)
+        sxy.append(sharp_xy(g.astype(np.float32), None if gr is None else (gr == 0)))
+        dk = float(np.percentile(L, 98)) < 10 or float(L.std()) < 1.5
+        dark.append(dk)
+        bright.append(float(np.percentile(g, 5)) > 200)
+        thumbs.append(_thumb(f))
+        special = dk or gr is not None
+        row = [0.0, 0.0, 1.0, 0.0, 0.0]
+        if prev is not None and not special and not prev_special:
+            dx, dy, z, rot, res = camera_motion(prev, f)
+            if not (abs(dx) < 0.0015 and abs(dy) < 0.0015 and abs(z - 1) < 0.002 and abs(rot) < 0.1):
+                row = [float(np.clip(dx, -0.3, 0.3)), float(np.clip(dy, -0.3, 0.3)), float(np.clip(z, 0.7, 1.4)),
+                       float(np.clip(rot, -20, 20)), float(res)]     # res: Restfehler (hoch = Messung unsicher)
+        cam.append(row)
+        prev, prev_special = f.copy(), special
+        if progress and i % 150 == 0:
+            progress(i)
+    n = len(tone)
+    if n < 2:
+        raise ValueError('Vorlage zu kurz')
+    tone, sxy, cam = np.array(tone), np.array(sxy), np.array(cam)
+    cut_idx = refine_cuts(thumbs, bright, dark, grids, sorted({int(round(c * fps)) for c in (cuts or []) if 0 < round(c * fps) < n}))
     bounds = [0] + cut_idx + [n]
-    # Kamerabewegung je Bild (am Schnitt, in Schwarz-/Flächenbildern keine)
-    cam = np.zeros((n, 5))
-    cam[:, 2] = 1.0
-    for i in range(1, n):
-        if i in cut_idx or dark[i] or dark[i - 1] or grids[i] is not None or grids[i - 1] is not None:
-            continue
-        dx, dy, z, rot, res = camera_motion(frames[i - 1], frames[i])
-        if abs(dx) < 0.0015 and abs(dy) < 0.0015 and abs(z - 1) < 0.002 and abs(rot) < 0.1:
-            continue                                           # Rauschen
-        cam[i] = [float(np.clip(dx, -0.3, 0.3)), float(np.clip(dy, -0.3, 0.3)), float(np.clip(z, 0.7, 1.4)), float(np.clip(rot, -20, 20)),
-                  float(res)]                                  # res: Restfehler (hoch = Messung unsicher)
+    for c in cut_idx:
+        cam[c] = [0.0, 0.0, 1.0, 0.0, 0.0]                         # am Schnitt keine Kamerabewegung
     # Schärfe relativ zur Szene; nur deutliche Unschärfe zählt (Inhaltsbewegung der Vorlage soll nicht pumpen)
     from scipy.ndimage import median_filter
     rel = np.ones((n, 2))
@@ -156,7 +159,6 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256):
     rel = np.where(rel > 0.75, 1.0, rel)
     # Farbe: normale Bilder = ruhige Szenenfarbe; nur echte Effekte bekommen eigene Werte:
     # Schwarzbild, weißer Blitz, kurzer Helligkeitsstoß bei gleichem Bildinhalt, Schwarz-Weiß-Bild
-    thumbs = [_thumb(f) for f in frames]
     normal = [i for i in range(n) if not dark[i] and grids[i] is None]
     glob = np.median(tone[normal], axis=0) if normal else np.median(tone, axis=0)
     target = tone.copy()
@@ -185,7 +187,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256):
             fxw[i] = w
             target[i] = w * tone[i] + (1 - w) * base
     out_grids = {str(i): g.tolist() for i, g in enumerate(grids) if g is not None}
-    return {'fps': fps, 'n': n, 'size': [int(frames.shape[2]), int(frames.shape[1])], 'bounds': bounds,
+    return {'fps': fps, 'n': n, 'bounds': bounds,
             'tone': np.round(target, 3).tolist(), 'fx': np.round(fxw, 3).tolist(), 'rel': np.round(rel, 3).tolist(),
             'cam': np.round(cam, 5).tolist(), 'dark': [bool(d) for d in dark], 'bars': out_grids,
             'measured': ['tone', 'fx', 'rel', 'cam', 'dark', 'bars']}

@@ -7,7 +7,8 @@ import math
 import numpy as np
 import cv2
 
-from .video import decode_samples, frame_stats, camera_motion, face_detector
+from ..media import probe
+from .video import frame_stats, camera_motion, face_detector
 
 
 def _m(v, how='gemessen', **extra):
@@ -16,26 +17,49 @@ def _m(v, how='gemessen', **extra):
     return d
 
 
-def analyze_reference(path, fps=30, max_side=256, with_music=True):
-    frames, times, info = decode_samples(path, fps, max_side)
-    n = len(frames)
+def analyze_reference(path, fps=30, max_side=256, with_music=True, progress=None):
+    """Vorlage vermessen. Ein Durchlauf, Bild für Bild gelesen: auch mehrminütige Videos brauchen wenig Speicher
+    (je Bild werden nur Kennzahlen behalten)."""
+    from .video import iter_frames
+    info = probe(path)
+    st, hd, fd, cam, fh, a_s, b_s, corner_s, center_s, times = [], [0.0], [0.0], [(0.0, 0.0, 1.0, 0.0, 0.0)], [], [], [], [], [], []
+    det = face_detector()
+    prev, prev_hist, prev_g = None, None, None
+    H = W = None
+    for i, t, f in iter_frames(path, fps, max_side):
+        if H is None:
+            H, W = f.shape[:2]
+        times.append(t)
+        st.append(frame_stats(f))
+        hsv = cv2.cvtColor(f, cv2.COLOR_RGB2HSV)
+        hst = cv2.normalize(cv2.calcHist([hsv], [0, 1, 2], None, [8, 8, 8], [0, 180, 0, 256, 0, 256]), None).flatten()
+        g = f.mean(axis=2)
+        if prev is not None:
+            hd.append(1 - cv2.compareHist(prev_hist, hst, cv2.HISTCMP_CORREL))
+            fd.append(float(np.abs(g - prev_g).mean()))
+            cam.append(camera_motion(prev, f))
+        if i % max(1, fps // 3) == 0:                               # Gesichter (Bildaufbau) bei 3 Bildern/s
+            fc = [z for z in det.detect(f, max_side) if z[3] > 0.04 * H]
+            if fc:
+                z = max(fc, key=lambda q: q[3] * q[4])
+                fh.append((z[3] / H, z[0] / W, z[1] / H))
+        if i % 10 == 0:                                            # Farbe, Vignette: jedes 10. Bild
+            lab = cv2.cvtColor(f, cv2.COLOR_RGB2LAB).astype(np.float32)
+            a_s.append(lab[..., 1].mean() - 128)
+            b_s.append(lab[..., 2].mean() - 128)
+            corner_s.append(np.concatenate([g[:H // 6, :W // 6].ravel(), g[-H // 6:, -W // 6:].ravel()]).mean())
+            center_s.append(g[H // 3:2 * H // 3, W // 3:2 * W // 3].mean())
+        prev, prev_hist, prev_g = f.copy(), hst, g
+        if progress and i % 150 == 0:
+            progress(i)
+    n = len(st)
     if n < 10:
         raise ValueError('Vorlage zu kurz')
-    H, W = frames.shape[1:3]
-    st = [frame_stats(f) for f in frames]
+    times = np.array(times)
     L = np.array([s['L'] for s in st])
     sharp = np.array([s['sharp'] for s in st])
     color = np.array([s['color'] for s in st])
-    hists = []
-    for f in frames:
-        hsv = cv2.cvtColor(f, cv2.COLOR_RGB2HSV)
-        hst = cv2.calcHist([hsv], [0, 1, 2], None, [8, 8, 8], [0, 180, 0, 256, 0, 256])
-        hists.append(cv2.normalize(hst, None).flatten())
-    hd = np.array([0.0] + [1 - cv2.compareHist(hists[i - 1], hists[i], cv2.HISTCMP_CORREL) for i in range(1, n)])
-    g = frames.mean(axis=3)
-    fd = np.array([0.0] + [float(np.abs(g[i] - g[i - 1]).mean()) for i in range(1, n)])
-    cam = [(0.0, 0.0, 1.0, 0.0, 0.0)] + [camera_motion(frames[i - 1], frames[i]) for i in range(1, n)]
-    cam = np.array(cam)
+    hd, fd, cam = np.array(hd), np.array(fd), np.array(cam)
     # Schnitte: deutlicher Histogramm-Sprung oder sehr große Bildänderung, die nicht durch Kamerabewegung erklärt ist
     med_hd = float(np.median(hd[1:]))
     dark = L < 4
@@ -119,21 +143,9 @@ def analyze_reference(path, fps=30, max_side=256, with_music=True):
     rel_sharp = sharp / (np.median(sharp) + 1e-6)
     fast = sp_all > np.percentile(sp_all, 85)
     mb = float(max(0.0, 1 - rel_sharp[fast].mean())) if fast.any() else 0.0
-    # Gesichter (Bildaufbau) bei 3 Bildern/s
-    det = face_detector()
-    fh = []
-    for i in range(0, n, max(1, fps // 3)):
-        fc = [z for z in det.detect(frames[i], max_side) if z[3] > 0.04 * H]
-        if fc:
-            z = max(fc, key=lambda q: q[3] * q[4])
-            fh.append((z[3] / H, z[0] / W, z[1] / H))
     fh = np.array(fh) if fh else np.zeros((0, 3))
-    # Farbe
-    labs = [cv2.cvtColor(f, cv2.COLOR_RGB2LAB).astype(np.float32) for f in frames[::max(1, n // 40)]]
-    a_mean = float(np.mean([l[..., 1].mean() - 128 for l in labs]))
-    b_mean = float(np.mean([l[..., 2].mean() - 128 for l in labs]))
-    corner = float(np.mean([np.concatenate([f[:H // 6, :W // 6].ravel(), f[-H // 6:, -W // 6:].ravel()]).mean() for f in g[::max(1, n // 20)]]))
-    center = float(np.mean([f[H // 3:2 * H // 3, W // 3:2 * W // 3].mean() for f in g[::max(1, n // 20)]]))
+    a_mean, b_mean = float(np.mean(a_s)), float(np.mean(b_s))
+    corner, center = float(np.mean(corner_s)), float(np.mean(center_s))
     dur = n / fps
     prof = {
         'path': path, 'duration': round(dur, 3), 'frames': n, 'size': [info['width'], info['height']],

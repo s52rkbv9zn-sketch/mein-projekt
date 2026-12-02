@@ -48,6 +48,40 @@ def decode_samples(path, fps, max_side, crop=None, start=None, dur=None):
     return frames, times, info
 
 
+def iter_frames(path, fps, max_side, crop=None, start=None, dur=None):
+    """Bilder einzeln lesen (Generator): (Index, Zeit, RGB-Bild). Für lange Videos – es liegt immer nur ein Bild im
+    Speicher, egal wie lang das Video ist. Gleiche Zeitachse wie decode_samples (fps=…:start_time=0)."""
+    info = probe(path)
+    w, h = (crop[2], crop[3]) if crop else (info['width'], info['height'])
+    s = min(1.0, max_side / max(w, h))
+    ow, oh = max(2, int(round(w * s / 2)) * 2), max(2, int(round(h * s / 2)) * 2)
+    vf = []
+    if crop:
+        vf.append('crop=%d:%d:%d:%d' % tuple(int(v) for v in (crop[2], crop[3], crop[0], crop[1])))
+    vf += ['fps=%s:start_time=0' % fps, 'scale=%d:%d:flags=area' % (ow, oh)]
+    cmd = ['ffmpeg', '-v', 'error', '-nostdin']
+    if start:
+        cmd += ['-ss', '%.3f' % start]
+    cmd += ['-i', path]
+    if dur:
+        cmd += ['-t', '%.3f' % dur]
+    cmd += ['-an', '-vf', ','.join(vf), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=ow * oh * 3 * 4)
+    size = ow * oh * 3
+    i = 0
+    try:
+        while True:
+            buf = proc.stdout.read(size)
+            if len(buf) < size:
+                break
+            yield i, (start or 0.0) + i / float(fps), np.frombuffer(buf, np.uint8).reshape(oh, ow, 3)
+            i += 1
+    finally:
+        proc.stdout.close()
+        proc.kill()
+        proc.wait()
+
+
 def duplicate_ratio(path, info, seconds=4.0):
     """Anteil doppelter Bilder bei voller Bildrate (Bildschirmaufnahmen: 60 fps mit 30 echten Bildern)"""
     fr, _, _ = decode_samples(path, info['fps'] or 30, 96, dur=min(seconds, info['duration']))
@@ -103,6 +137,52 @@ def content_box(frames, info):
     return [X0, Y0, X1 - X0, Y1 - Y0]
 
 
+def _caption_comps(frame):
+    """Textzeilen-Kandidaten eines Bildes: [(y0, y1, x0, x1), ...] in Pixeln"""
+    H, W = frame.shape[:2]
+    k3 = np.ones((3, 3), np.uint8)
+    close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, W // 30), 1))
+    g = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+    grad = cv2.morphologyEx(g, cv2.MORPH_GRADIENT, k3)
+    bw = (grad > 70).astype(np.uint8)
+    gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0))
+    gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1))
+    lines = cv2.morphologyEx(bw, cv2.MORPH_CLOSE, close_k)
+    num, lab, stats, _ = cv2.connectedComponentsWithStats(lines, 8)
+    out = []
+    for i in range(1, num):
+        x, y, w, h, area = stats[i]
+        if not (0.05 * W <= w <= 0.92 * W) or not (0.012 * H <= h <= 0.1 * H) or w < 2.5 * h:
+            continue                                    # Textzeile: breit, flach, nicht über die ganze Breite
+        if y < 0.005 * H:
+            continue                                    # Einblendungen berühren den oberen Rand nicht
+        if area < 0.6 * w * h or bw[y:y + h, x:x + w].mean() < 0.28:
+            continue                                    # Schrift: dichte, kräftige Kanten (Haare/LED-Wände/Muster nicht)
+        if gx[y:y + h, x:x + w].mean() < 0.5 * gy[y:y + h, x:x + w].mean():
+            continue                                    # nur waagerechte Kanten (Streifen), keine Schrift
+        above = bw[max(0, y - h):y, x:x + w].mean() if y >= 2 else 0.0
+        below = bw[y + h:min(H, y + 2 * h), x:x + w].mean() if y + h <= H - 2 else 0.0
+        if min(above, below) > 0.08:
+            continue                                    # ringsum ebenso dichte Kanten: Fläche (LED-Wand, Muster)
+        out.append((y, y + h, x, x + w))
+    return out
+
+
+def caption_bands_stream(path, crop=None, fps=3, max_side=720, max_frames=400):
+    """wie caption_bands, aber Bild für Bild aus der Datei gelesen (lange Clips ohne großen Speicherbedarf)"""
+    info = probe(path)
+    dur = info.get('duration') or 0
+    use_fps = min(float(fps), max_frames / max(dur, 1e-3)) if dur else fps
+    comps, times, H, W = [], [], None, None
+    for i, t, f in iter_frames(path, '%.4f' % use_fps, max_side, crop=crop):
+        H, W = f.shape[:2]
+        times.append(t)
+        comps += [(i,) + c for c in _caption_comps(f)]
+    if len(times) < 3:
+        return []
+    return _caption_group(comps, np.array(times), H, W)
+
+
 def caption_bands(frames, times=None, min_frames=2, y_tol=0.015):
     """Eingeblendete Schrift (Untertitel, Namens- und Senderleisten) am oberen/unteren Rand.
     Rückgabe: [[y0, y1, t0, t1, x0, x1], ...] (Höhe/Breite in Anteilen des Bildes, Zeit in Sekunden der Quelle).
@@ -115,32 +195,14 @@ def caption_bands(frames, times=None, min_frames=2, y_tol=0.015):
         times = np.arange(n) / 3.0
     H, W = frames.shape[1:3]
     step = max(1, n // 48)
-    k3 = np.ones((3, 3), np.uint8)
-    close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, W // 30), 1))
     comps = []
     for fi in range(0, n, step):
-        g = cv2.cvtColor(frames[fi], cv2.COLOR_RGB2GRAY)
-        grad = cv2.morphologyEx(g, cv2.MORPH_GRADIENT, k3)
-        bw = (grad > 70).astype(np.uint8)
-        gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0))
-        gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1))
-        lines = cv2.morphologyEx(bw, cv2.MORPH_CLOSE, close_k)
-        num, lab, stats, _ = cv2.connectedComponentsWithStats(lines, 8)
-        for i in range(1, num):
-            x, y, w, h, area = stats[i]
-            if not (0.05 * W <= w <= 0.92 * W) or not (0.012 * H <= h <= 0.1 * H) or w < 2.5 * h:
-                continue                                    # Textzeile: breit, flach, nicht über die ganze Breite
-            if y < 0.005 * H:
-                continue                                    # Einblendungen berühren den oberen Rand nicht
-            if area < 0.6 * w * h or bw[y:y + h, x:x + w].mean() < 0.28:
-                continue                                    # Schrift: dichte, kräftige Kanten (Haare/LED-Wände/Muster nicht)
-            if gx[y:y + h, x:x + w].mean() < 0.5 * gy[y:y + h, x:x + w].mean():
-                continue                                    # nur waagerechte Kanten (Streifen), keine Schrift
-            above = bw[max(0, y - h):y, x:x + w].mean() if y >= 2 else 0.0
-            below = bw[y + h:min(H, y + 2 * h), x:x + w].mean() if y + h <= H - 2 else 0.0
-            if min(above, below) > 0.08:
-                continue                                    # ringsum ebenso dichte Kanten: Fläche (LED-Wand, Muster)
-            comps.append((fi, y, y + h, x, x + w))
+        comps += [(fi,) + c for c in _caption_comps(frames[fi])]
+    return _caption_group(comps, np.asarray(times), H, W, min_frames, y_tol, step)
+
+
+def _caption_group(comps, times, H, W, min_frames=2, y_tol=0.015, step=1):
+    n = len(times)
     groups = []
     for fi, a0, a1, c0, c1 in sorted(comps, key=lambda c: (c[1], c[2])):
         for gr in groups:
@@ -196,25 +258,31 @@ def caption_bands(frames, times=None, min_frames=2, y_tol=0.015):
 def source_dissolves(path, crop=None, fps=15, max_side=200, k=2):
     """Überblendungen in der Quelle (z. B. TV-Kamerawechsel mit kurzer Überblendung): Zeiträume [[t0, t1], ...].
     Ein Bild mitten in einer Überblendung ist eine Mischung seiner Nachbarn (Abstand k Bilder), die sich durch Bewegung
-    nicht ineinander überführen lassen. Gemessen mit 15 Bildern/s, weil solche Überblendungen oft nur 0,2 s dauern."""
-    frames, times, _ = decode_samples(path, fps, max_side, crop=crop)
-    n = len(frames)
-    if n < 2 * k + 3:
-        return []
-    g = np.stack([cv2.GaussianBlur(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), 1.0) for f in frames])
+    nicht ineinander überführen lassen. Gemessen mit 15 Bildern/s, weil solche Überblendungen oft nur 0,2 s dauern.
+    Bild für Bild gelesen (gleitendes Fenster), auch für lange Clips."""
+    from collections import deque
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
-    h, w = g.shape[1:]
-    gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    grid = {}
     m = 5
 
     def photo(a, b):
+        h, w = a.shape
+        if (h, w) not in grid:
+            grid[(h, w)] = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        gx, gy = grid[(h, w)]
         f = dis.calc(a.astype(np.uint8), b.astype(np.uint8), None)
         wb = cv2.remap(b, gx + f[..., 0], gy + f[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         return float(np.abs(a - wb)[m:-m, m:-m].mean() / (a.std() + 8.0))
 
-    cand, ph = [], {}
-    for i in range(k, n - k):
-        a, b, c = g[i - k], g[i + k], g[i]
+    win = deque(maxlen=2 * k + 1)
+    cand, ref = [], []
+    for i, t, f in iter_frames(path, fps, max_side, crop=crop):
+        win.append((t, cv2.GaussianBlur(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), 1.0)))
+        if len(win) < 2 * k + 1:
+            continue
+        (_, a), (tc, c), (_, b) = win[0], win[k], win[-1]
+        if (i - 2 * k) % 8 == 0:
+            ref.append(photo(a, b))                                   # Maßstab: typische Bewegung des Clips
         d = (a - b).ravel()
         al = float(np.clip(np.dot((c - b).ravel(), d) / (np.dot(d, d) + 1e-6), 0.0, 1.0))
         if not 0.2 < al < 0.8:
@@ -222,15 +290,15 @@ def source_dissolves(path, crop=None, fps=15, max_side=200, k=2):
         em = np.abs(c - (al * a + (1 - al) * b)).mean()
         r = em / max(min(np.abs(c - a).mean(), np.abs(c - b).mean()), 1e-3)
         if r < 0.55:
-            cand.append(i)
-    if not cand:
+            cand.append((tc, photo(a, b)))
+    if not cand or not ref:
         return []
-    ref = [photo(g[i - k], g[i + k]) for i in range(k, n - k, max(1, (n - 2 * k) // 40))]
-    med = float(np.median(ref)) if ref else 0.0
-    hits = [i for i in cand if photo(g[i - k], g[i + k]) >= 1.5 * med]
+    med = float(np.median(ref))
     out = []
-    for i in hits:
-        t0, t1 = float(times[i]) - (k + 1.5) / fps, float(times[i]) + (k + 1.5) / fps
+    for tc, ph in cand:
+        if ph < 1.5 * med:
+            continue
+        t0, t1 = tc - (k + 1.5) / fps, tc + (k + 1.5) / fps
         if out and t0 <= out[-1][1] + 0.1:
             out[-1][1] = t1
         else:
@@ -340,9 +408,7 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None, crop
     if n == 0:
         raise ValueError('keine Bilder lesbar: %s' % path)
     H, W = frames.shape[1:3]
-    hi, hi_t, _ = decode_samples(path, 3, 720, crop=crop)           # Schrift erst bei höherer Auflösung sicher erkennbar
-    captions = caption_bands(hi, hi_t)
-    del hi
+    captions = caption_bands_stream(path, crop)                     # Schrift erst bei höherer Auflösung sicher erkennbar
     breaks = layout_breaks(frames)
     dissolves = source_dissolves(path, crop)
     for a_, b_ in dissolves:
