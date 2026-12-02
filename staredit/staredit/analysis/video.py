@@ -72,6 +72,8 @@ def content_box(frames, info):
     # sicher erkennbar: feste Leisten (ändern sich nie) und reines Schwarz (Letterbox). Unscharfe, bewegte Ränder von
     # Bildschirmaufnahmen sind von dunklen Bildteilen nicht sicher zu trennen -> dafür die bekannte iPhone-Aufteilung.
     cols_b = (tstd.mean(axis=0) < thr_t) | ((mean.mean(axis=0) < 5) & (tstd.mean(axis=0) < 3))
+    # schwarz in fast allen Bildern (einzelne Bilder mit Einblendungen, z. B. Bedienleiste am Ende, zählen nicht)
+    cols_b |= (np.percentile(g, 95, axis=1) < 20).mean(axis=0) >= 0.75
     if (info['width'], info['height']) in ((2556, 1180), (2532, 1170), (2796, 1290), (2778, 1284)):
         side = int(round(W * 230 / 2556.0))                 # Querformat-Bildschirmaufnahme: Video sitzt mittig
         cols_b[:side] = True
@@ -81,6 +83,7 @@ def content_box(frames, info):
     cx1 = W - int(np.argmin(cols_b[::-1])) if not cols_b.all() else W
     inner_t, inner_m = tstd[:, cx0:cx1], mean[:, cx0:cx1]
     rows_b = (inner_t.mean(axis=1) < thr_t) | ((inner_m.mean(axis=1) < 5) & (inner_t.mean(axis=1) < 3))
+    rows_b |= (np.percentile(g[:, :, cx0:cx1], 95, axis=2) < 20).mean(axis=0) >= 0.75
 
     def run(b):
         a = 0
@@ -100,20 +103,23 @@ def content_box(frames, info):
     return [X0, Y0, X1 - X0, Y1 - Y0]
 
 
-def caption_bands(frames, min_share=0.12):
-    """Bänder mit eingeblendeter Schrift (Untertitel, Namens- und Senderleisten) als [(y0, y1), ...] in Anteilen der Bildhöhe.
-    Merkmale: breite, flache, kontrastreiche Textzeilen, die in vielen Bildern auf derselben Höhe stehen (Schrift auf der
-    Kleidung wandert mit der Person und zählt nicht)."""
+def caption_bands(frames, times=None, min_frames=2, y_tol=0.015):
+    """Eingeblendete Schrift (Untertitel, Namens- und Senderleisten) am oberen/unteren Rand.
+    Rückgabe: [[y0, y1, t0, t1, x0, x1], ...] (Höhe/Breite in Anteilen des Bildes, Zeit in Sekunden der Quelle).
+    Merkmale einer Textzeile: breit, flach, dicht gefüllt (nach waagerechtem Schließen), viele senkrechte Kanten, und in
+    mehreren Bildern auf genau derselben Höhe (Haare, Taschen, LED-Wände wandern oder füllen ihr Rechteck nicht)."""
     n = len(frames)
-    if n < 4:
+    if n < 3:
         return []
+    if times is None:
+        times = np.arange(n) / 3.0
     H, W = frames.shape[1:3]
-    sel = frames[::max(1, n // 24)]
-    hits = np.zeros(H, np.float32)
+    step = max(1, n // 48)
     k3 = np.ones((3, 3), np.uint8)
     close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, W // 30), 1))
-    for f in sel:
-        g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY)
+    comps = []
+    for fi in range(0, n, step):
+        g = cv2.cvtColor(frames[fi], cv2.COLOR_RGB2GRAY)
         grad = cv2.morphologyEx(g, cv2.MORPH_GRADIENT, k3)
         bw = (grad > 70).astype(np.uint8)
         gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0))
@@ -124,37 +130,83 @@ def caption_bands(frames, min_share=0.12):
             x, y, w, h, area = stats[i]
             if not (0.05 * W <= w <= 0.92 * W) or not (0.012 * H <= h <= 0.1 * H) or w < 2.5 * h:
                 continue                                    # Textzeile: breit, flach, nicht über die ganze Breite
-            dens = bw[y:y + h, x:x + w].mean()
-            if dens < 0.12:
-                continue
-            ex, ey = gx[y:y + h, x:x + w].mean(), gy[y:y + h, x:x + w].mean()
-            if ex < 0.5 * ey:
+            if y < 0.005 * H:
+                continue                                    # Einblendungen berühren den oberen Rand nicht
+            if area < 0.6 * w * h or bw[y:y + h, x:x + w].mean() < 0.28:
+                continue                                    # Schrift: dichte, kräftige Kanten (Haare/LED-Wände/Muster nicht)
+            if gx[y:y + h, x:x + w].mean() < 0.5 * gy[y:y + h, x:x + w].mean():
                 continue                                    # nur waagerechte Kanten (Streifen), keine Schrift
-            hits[y:y + h] += 1
-    rows = hits >= max(2.0, min_share * len(sel))
-    bands = []
-    y = 0
-    while y < H:
-        if rows[y]:
-            y0 = y
-            while y < H and rows[y]:
-                y += 1
-            bands.append([y0, y])
-        y += 1
-    merged = []
-    for b in bands:
-        if merged and b[0] - merged[-1][1] < 0.03 * H:
-            merged[-1][1] = b[1]
+            above = bw[max(0, y - h):y, x:x + w].mean() if y >= 2 else 0.0
+            below = bw[y + h:min(H, y + 2 * h), x:x + w].mean() if y + h <= H - 2 else 0.0
+            if min(above, below) > 0.08:
+                continue                                    # ringsum ebenso dichte Kanten: Fläche (LED-Wand, Muster)
+            comps.append((fi, y, y + h, x, x + w))
+    groups = []
+    for fi, a0, a1, c0, c1 in sorted(comps, key=lambda c: (c[1], c[2])):
+        for gr in groups:
+            if abs(gr['a'] - a0) <= y_tol * H and abs(gr['b'] - a1) <= y_tol * H:
+                gr['f'].add(fi)
+                gr['ys'].append((a0, a1))
+                gr['xs'].append((c0, c1))
+                break
         else:
-            merged.append(b)
-    pad = 0.015 * H
+            groups.append({'a': a0, 'b': a1, 'f': {fi}, 'ys': [(a0, a1)], 'xs': [(c0, c1)]})
+    dt = float(np.median(np.diff(times))) * step if n > 1 else 0.33
     out = []
-    for a, b in merged:
-        y0, y1 = max(0.0, (a - pad) / H), min(1.0, (b + pad) / H)
-        # Einblendungen stehen am oberen oder unteren Rand; Bänder in der Mitte sind Muster (Streifen, LED-Wände)
-        if y1 - y0 <= 0.16 and (y0 >= 0.68 or y1 <= 0.3):
-            out.append([round(y0, 4), round(y1, 4)])
-    return out
+    for gr in groups:
+        if len(gr['f']) < min_frames:
+            continue
+        y0 = (min(y for y, _ in gr['ys']) - 0.015 * H) / H
+        y1 = (max(y for _, y in gr['ys']) + 0.015 * H) / H
+        y0, y1 = max(0.0, y0), min(1.0, y1)
+        x0 = max(0.0, min(x for x, _ in gr['xs']) / W - 0.01)
+        x1 = min(1.0, max(x for _, x in gr['xs']) / W + 0.01)
+        if not (y1 - y0 <= 0.16 and (y0 >= 0.66 or y1 <= 0.3)):
+            continue                                        # Mitte: Muster/Kleidung, nicht vermeidbar ohne die Person
+        ts = sorted(float(times[f]) for f in gr['f'])
+        runs = [[ts[0], ts[0]]]
+        for t in ts[1:]:
+            if t - runs[-1][1] <= 1.6:
+                runs[-1][1] = t
+            else:
+                runs.append([t, t])
+        for r0, r1 in runs:
+            if r0 == r1 and len(gr['f']) < 3:
+                continue                                    # nur ein einzelnes Bild: zu unsicher
+            out.append([round(y0, 4), round(y1, 4), round(max(0.0, r0 - dt), 3), round(r1 + dt, 3), round(x0, 4), round(x1, 4)])
+    # überlappende Bänder (Höhe und Zeit) zusammenfassen
+    out.sort(key=lambda b: (b[2], b[0]))
+    merged = []
+    for bnd in out:
+        for m in merged:
+            if bnd[0] <= m[1] + 0.02 and bnd[1] >= m[0] - 0.02 and bnd[2] <= m[3] and bnd[3] >= m[2]:
+                m[0], m[1] = min(m[0], bnd[0]), max(m[1], bnd[1])
+                m[2], m[3] = min(m[2], bnd[2]), max(m[3], bnd[3])
+                m[4], m[5] = min(m[4], bnd[4]), max(m[5], bnd[5])
+                break
+        else:
+            merged.append(list(bnd))
+    return merged
+
+
+def layout_breaks(frames):
+    """Bilder, in denen das Video plötzlich kleiner wird oder verschwindet (Bildschirmaufnahme: Bedienleiste, Wischen, Ende):
+    links UND rechts (oder oben UND unten) wird der Rand schwarz, obwohl er sonst Bildinhalt zeigt. Rückgabe: bool je Bild."""
+    n = len(frames)
+    if n == 0:
+        return np.zeros(0, bool)
+    g = frames.mean(axis=3)
+    H, W = g.shape[1:]
+    bx, by = max(2, int(0.03 * W)), max(2, int(0.03 * H))
+    dark = lambda a: np.percentile(a.reshape(n, -1), 95, axis=1) < 20
+    lr = dark(g[:, :, :bx]) & dark(g[:, :, W - bx:])
+    tb = dark(g[:, :by, :]) & dark(g[:, H - by:, :])
+    whole = g.reshape(n, -1).mean(axis=1) < 3                   # ganz schwarz zählt nicht (Abblende gehört zum Clip)
+    bad = np.zeros(n, bool)
+    for m in (lr, tb):
+        if m.mean() < 0.5:                                  # nur wenn der Rand sonst Inhalt zeigt
+            bad |= m & ~whole
+    return bad
 
 
 def _colorfulness(rgb):
@@ -208,7 +260,9 @@ def camera_motion(prev, cur):
     return float(dx), float(dy), sc, rot, float(np.percentile(resid, 75)) / w
 
 
-def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None):
+def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None, crop=None):
+    """Clip vermessen. crop = [x, y, w, h] erzwingt einen Bildbereich (sonst automatisch ohne Leisten); alle Lagen
+    (Gesichter, Schrift) sind Anteile dieses Bereichs."""
     info = probe(path)
     if info['kind'] == 'image':
         img = cv2.cvtColor(cv2.imread(path, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
@@ -226,17 +280,21 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None):
         return {'path': path, 'kind': 'image', 'duration': 0.0, 'size': [info['width'], info['height']], 'segments': [seg],
                 'highlights': [], 'person': person or []}
     dup, eff_fps = duplicate_ratio(path, info)
-    frames, times, _ = decode_samples(path, sample_fps, max_side)
-    crop = content_box(frames, info)
+    if crop:
+        crop = [int(v) for v in crop]
+    else:
+        frames, times, _ = decode_samples(path, sample_fps, max_side)
+        crop = content_box(frames, info)
     if crop:
         frames, times, _ = decode_samples(path, sample_fps, max_side, crop=crop)
     n = len(frames)
     if n == 0:
         raise ValueError('keine Bilder lesbar: %s' % path)
     H, W = frames.shape[1:3]
-    hi, _, _ = decode_samples(path, 3, 720, crop=crop)              # Schrift erst bei höherer Auflösung sicher erkennbar
-    captions = caption_bands(hi)
+    hi, hi_t, _ = decode_samples(path, 3, 720, crop=crop)           # Schrift erst bei höherer Auflösung sicher erkennbar
+    captions = caption_bands(hi, hi_t)
     del hi
+    breaks = layout_breaks(frames)
     stats = [frame_stats(f) for f in frames]
     cam = [(0.0, 0.0, 1.0, 0.0, 0.0)] + [camera_motion(frames[i - 1], frames[i]) for i in range(1, n)]
     det = face_detector() if faces else None
@@ -258,10 +316,13 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None):
     med = float(np.median(dist[1:])) if n > 2 else 0.0
     cut_idx = [i for i in range(1, n) if dist[i] > max(0.45, 4 * med) and cam[i][4] > 0.01 or dist[i] > 0.8]
     cuts = [round(float(times[i] - 0.5 / sample_fps), 3) for i in cut_idx]
-    bounds = [0] + cut_idx + [n]
+    # Bild-Brüche (Video wird kleiner, Bedienleiste) sind eigene Abschnitte und werden nicht verwendet
+    brk_idx = [i for i in range(1, n) if breaks[i] != breaks[i - 1]]
+    bounds = sorted(set([0] + cut_idx + brk_idx + [n]))
+    screen_rec = (info['width'], info['height']) in ((2556, 1180), (2532, 1170), (2796, 1290), (2778, 1284), (1180, 2556), (1170, 2532))
     segments = []
     for a, b in zip(bounds[:-1], bounds[1:]):
-        if b - a < 2:
+        if b - a < 2 or breaks[a:b].mean() > 0.3:
             continue
         idx = range(a, b)
         st = {k: float(np.median([stats[i][k] for i in idx])) for k in stats[0]}
@@ -276,7 +337,12 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None):
                    face_ratio=round(float(has.mean()), 2), face_h=round(float(np.median(fd[has, 2])), 3) if has.any() else 0.0,
                    face_cx=round(float(np.median(fd[has, 0])), 3) if has.any() else 0.5,
                    face_cy=round(float(np.median(fd[has, 1])), 3) if has.any() else 0.4)
+        if screen_rec:                                       # Anfang/Ende einer Bildschirmaufnahme: Bedienleiste, Wischen
+            seg['start'] = round(max(seg['start'], 0.3), 3)
+            seg['end'] = round(min(seg['end'], info['duration'] - 0.4), 3)
         seg['duration'] = round(seg['end'] - seg['start'], 3)
+        if seg['duration'] < 0.3:
+            continue
         segments.append(seg)
     sharp_ref = max([s['sharp'] for s in segments] + [1e-6])
     for s in segments:
@@ -289,8 +355,10 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None):
            'face_h': [round(f[2], 3) for f in fdat], 'cut_dist': [round(float(d), 3) for d in dist]}
     return {'path': path, 'kind': 'video', 'duration': info['duration'], 'fps': info['fps'], 'eff_fps': eff_fps, 'dup_ratio': round(dup, 2),
             'size': [info['width'], info['height']], 'crop': crop, 'captions': captions, 'cuts': cuts, 'segments': segments,
+            'layout_breaks': [round(float(times[i]), 3) for i in np.flatnonzero(breaks)],
             'highlights': _highlights(per, segments, sample_fps), 'samples': per, 'person': person or [],
-            'measured': ['L', 'contrast', 'color', 'sharp', 'noise', 'motion', 'cam_*', 'face_*', 'cuts', 'dup_ratio', 'crop'],
+            'measured': ['L', 'contrast', 'color', 'sharp', 'noise', 'motion', 'cam_*', 'face_*', 'cuts', 'dup_ratio', 'crop', 'captions',
+                         'layout_breaks'],
             'estimated': ['quality', 'tags', 'highlights']}
 
 

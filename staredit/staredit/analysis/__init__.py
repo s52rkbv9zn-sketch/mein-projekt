@@ -4,7 +4,7 @@ import os
 
 from ..media import fingerprint
 
-CACHE_VERSION = 9
+CACHE_VERSION = 10
 
 
 def cached(kind, path, fn, cache_dir=None, **kw):

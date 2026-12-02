@@ -133,3 +133,41 @@ def test_llm_answer_mapping_without_network():
     assert not r['unknown'] and r['scope'] == {'type': 'shots', 'shots': [2]} and r['locks'] == ['cuts']
     kinds = {c['aspect']: c for c in r['changes']}
     assert kinds['shake']['delta'] == -0.6 and kinds['warmth']['mode'] == 'add' and 'color_other' in kinds
+
+
+def _moving_frames(n=24, H=360, W=640, seed=3):
+    """bewegter, unruhiger Hintergrund (Kamerafahrt über Rauschen) mit einer Person-ähnlichen hellen Fläche"""
+    rng = np.random.default_rng(seed)
+    big = (rng.random((H + 40, W * 2)) * 255).astype(np.uint8)
+    big = np.stack([big] * 3, -1)
+    import cv2
+    big = cv2.GaussianBlur(big, (0, 0), 2.0)
+    out = []
+    for i in range(n):
+        f = big[20:20 + H, i * 12:i * 12 + W].copy()
+        cv2.ellipse(f, (W // 2 + 4 * i, H // 2), (60, 90), 0, 0, 360, (200, 170, 150), -1)
+        out.append(f)
+    return np.stack(out)
+
+
+def test_caption_bands_find_subtitles_with_time_and_ignore_texture():
+    import cv2
+    from staredit.analysis.video import caption_bands, layout_breaks
+    fr = _moving_frames()
+    H, W = fr.shape[1:3]
+    for i in range(8, 16):                                   # Untertitel nur von 2,67 s bis 5,0 s, unten mittig (weiß, schwarz umrandet)
+        for col, th in (((0, 0, 0), 6), ((255, 255, 255), 2)):
+            cv2.putText(fr[i], 'HYUNJIN is so cool today', (150, int(0.915 * H)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, col, th)
+    times = np.arange(len(fr)) / 3.0
+    bands = caption_bands(fr, times)
+    assert len(bands) == 1, bands
+    y0, y1, t0, t1, x0, x1 = bands[0]
+    assert 0.8 < y0 < 0.87 and 0.92 < y1 < 0.98
+    assert 2.2 < t0 < 2.8 and 4.9 < t1 < 5.5
+    assert x0 < 0.3 and x1 > 0.6
+    # Bild-Brüche: Video wird in zwei Bildern kleiner (schwarze Ränder links und rechts)
+    fr2 = fr.copy()
+    fr2[20:22, :, :25] = 0
+    fr2[20:22, :, W - 25:] = 0
+    br = layout_breaks(fr2)
+    assert list(np.flatnonzero(br)) == [20, 21]

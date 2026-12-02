@@ -7,7 +7,7 @@ import subprocess
 import numpy as np
 import cv2
 
-from .. import model
+from .. import model, timemap
 
 
 def _decode(path, width=180, fps=30):
@@ -103,15 +103,22 @@ def check(project, video_path, plan=None, style=None, export_report=None, fps=30
         seen = 0.0
         for j in range(9):
             t = c['dur'] * j / 8
+            ts = timemap.src_time(c, t)
+            vis_b = [b for b in bands if len(b) < 4 or b[2] - 0.2 <= ts <= b[3] + 0.2]
+            if not vis_b:
+                continue
             M, _ = rr.matrix(c, t, sw, shh, med)
             Mi = np.linalg.inv(M)
-            ys = []
+            xs, ys = [], []
             for cx_, cy_ in ((0, 0), (rr.W, 0), (0, rr.H), (rr.W, rr.H)):
                 q = Mi @ np.array([cx_, cy_, 1.0])
+                xs.append(q[0] / q[2] / sw)
                 ys.append(q[1] / q[2] / shh)
             y_top, y_bot = min(ys), max(ys)
-            for b0, b1 in bands:
-                seen = max(seen, min(y_bot, b1) - max(y_top, b0))
+            for b in vis_b:
+                if len(b) >= 6 and (b[4] >= max(xs) or b[5] <= min(xs)):
+                    continue                                   # waagerecht außerhalb des Ausschnitts
+                seen = max(seen, min(y_bot, b[1]) - max(y_top, b[0]))
         if seen > 0.004:
             cap.append((k + 1, round(seen, 3)))
     if cap:

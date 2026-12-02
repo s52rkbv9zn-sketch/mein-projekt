@@ -42,9 +42,12 @@ class EditAgent:
             if m['kind'] not in ('video', 'image') or m.get('role') in ('song', 'reference'):
                 continue
             t0 = time.time()
-            a = cached('clip', m['path'], analyze_clip, self.cache)
-            if a.get('crop') and m.get('crop') is None and m['kind'] == 'video':
-                m['crop'] = a['crop']                                 # Bildbereich ohne Leisten übernehmen
+            if m['kind'] == 'video' and m.get('crop_user') and m.get('crop'):
+                a = cached('clip', m['path'], analyze_clip, self.cache, crop=tuple(m['crop']))   # eigener Bildbereich
+            else:
+                a = cached('clip', m['path'], analyze_clip, self.cache)
+                if m['kind'] == 'video' and m.get('crop') != a.get('crop'):
+                    m['crop'] = a.get('crop')                         # Bildbereich ohne Leisten (Lagen beziehen sich darauf)
             out[mid] = a
             self.say('Clip analysiert: %s (%.1f s)' % (m['name'], time.time() - t0))
         self._analyses = out

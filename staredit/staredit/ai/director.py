@@ -168,9 +168,12 @@ class Director:
             out.append(mid)
         return out
 
-    def _safe_rows(self, mid):
-        """senkrechter Bereich der Quelle ohne eingeblendete Schrift (Untertitel, Namensleisten): (oben, unten) als Anteile"""
-        bands = (self.an.get(mid) or {}).get('captions') or []
+    def _safe_rows(self, mid, t0=None, t1=None, x0=0.0, x1=1.0):
+        """senkrechter Bereich der Quelle ohne eingeblendete Schrift (Untertitel, Namensleisten, Senderzeichen) im
+        Zeitraum t0..t1 der Quelle, soweit sie waagerecht in x0..x1 liegt: (oben, unten) als Anteile"""
+        bands = [b for b in (self.an.get(mid) or {}).get('captions') or []
+                 if (t0 is None or len(b) < 4 or (b[2] <= t1 + 0.2 and b[3] >= t0 - 0.2))
+                 and (len(b) < 6 or (b[4] < x1 and b[5] > x0))]
         top = max([b[1] for b in bands if b[1] <= 0.35] + [0.0])
         bot = min([b[0] for b in bands if b[0] >= 0.65] + [1.0])
         return top, bot
@@ -280,7 +283,7 @@ class Director:
                             sc += 0.25
                         if 'shaky' in seg['tags']:
                             sc -= 0.2
-                        st_, sb_ = self._safe_rows(mid)
+                        st_, sb_ = self._safe_rows(mid, s0, s0 + need)
                         if sb_ - st_ < 0.72:
                             sc -= 0.9                                  # viel Schrift im Bild: nur wenn nötig nehmen
                         if mid == prev[1] or mid == nxt_media:
@@ -373,7 +376,14 @@ class Director:
             z0 = 1.0
             if fh and fh > 0.02:
                 z0 = float(np.clip(face_target / (fh / vis_h1), 1.0, 1.3))
-            s_top, s_bot = self._safe_rows(sh['media'])
+            if ft and ft.get('cx'):
+                fx0, fx1 = float(np.min(ft['cx'])), float(np.max(ft['cx']))
+            elif sh.get('face'):
+                fx0 = fx1 = sh['face'][0]
+            else:
+                fx0 = fx1 = 0.5
+            s_top, s_bot = self._safe_rows(sh['media'], sh['src_in'], sh['src_in'] + sh.get('src_len', dur),
+                                           fx0 - vis_w1 / 2 - 0.02, fx1 + vis_w1 / 2 + 0.02)
             need_z = max(1.0, vis_h1 / max(s_bot - s_top, 1e-3) * 1.01)       # Einblendungen bleiben außerhalb
             total = 1.0 + (0.04 + 0.2 * st['zoom']) * min(1.6, max(0.5, dur / 1.2))
             zoom_out = rng.random() < 0.25 * (1 - st['energy'])
@@ -403,7 +413,7 @@ class Director:
             ty = self.opts.get('face_y', 0.4 if H > W else 0.42)
             dy = ty - 0.5
             ax_keys, ay_keys = [], []
-            zmin = min(min(k['v'] for k in keys), 1.0e9)
+            has_face = bool((ft and ft.get('cx')) or sh.get('face'))
             n = max(2, int(dur * 6) + 1)
             for j in range(n):
                 t = dur * j / (n - 1)
@@ -420,14 +430,14 @@ class Director:
                     cx, cyh = sh['face'][0], sh['face'][1] + 0.1 * sh['face'][2]
                 else:
                     cx, cyh = 0.5, 0.5
-                    dy_l = 0.0
+                dyc = dy if has_face else 0.0
                 ax = float(np.clip(cx, vw / 2, 1 - vw / 2))
-                lo, hi = max((0.5 + dy) * vh, s_top + (0.5 + dy) * vh), min(1 - (0.5 - dy) * vh, s_bot - (0.5 - dy) * vh)
+                lo, hi = max((0.5 + dyc) * vh, s_top + (0.5 + dyc) * vh), min(1 - (0.5 - dyc) * vh, s_bot - (0.5 - dyc) * vh)
                 ay = float(np.clip(cyh, min(lo, hi), max(lo, hi)))
                 ax_keys.append({'t': round(t, 4), 'v': round(ax, 4), 'i': 'linear'})
                 ay_keys.append({'t': round(t, 4), 'v': round(ay, 4), 'i': 'linear'})
             sh['anchor'] = [{'keys': ax_keys}, {'keys': ay_keys}]
-            sh['y'] = round(dy, 4) if (ft and ft.get('cx')) or sh.get('face') else 0.0
+            sh['y'] = round(dy, 4) if has_face else 0.0
             # Shakes auf Akzenten
             sh['shake'] = None
             if st['shake'] > 0.04:

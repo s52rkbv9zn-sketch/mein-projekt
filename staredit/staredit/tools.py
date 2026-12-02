@@ -268,6 +268,7 @@ class Session:
             m['name'] = name
         if crop is not None:
             m['crop'] = [int(v) for v in crop] if crop else None
+            m['crop_user'] = bool(crop)                                # selbst gesetzt: die KI überschreibt ihn nicht
         if dedupe is not None:
             m['dedupe'] = bool(dedupe)
         return {k: m.get(k) for k in ('name', 'tags', 'crop')}
