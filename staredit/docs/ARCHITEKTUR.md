@@ -111,7 +111,7 @@ Caches: Decoder-Puffer je Quelle (LRU), Analyse-Ergebnisse als JSON je Datei-Fin
 
 | Baustein | Datei | Was er wirklich tut |
 |---|---|---|
-| Clip-Analyse | `analysis/video.py` | Schärfe, Helligkeit, Farbe, Rauschen, Bewegung (optischer Fluss), Kamerabewegung, Szenenwechsel, Gesichter (YuNet: Lage und Größe), doppelte Bilder, Bildbereich; daraus Abschnitte mit Eignung (Zeitlupe, Zoom, Drop, ruhig, Nah/Weit) und Qualitätswert |
+| Clip-Analyse | `analysis/video.py` | Schärfe, Helligkeit, Farbe, Rauschen, Bewegung (optischer Fluss), Kamerabewegung, Szenenwechsel, Gesichter (YuNet: Lage und Größe), doppelte Bilder, Bildbereich, Bild-Brüche (Bedienleisten am Ende von Bildschirmaufnahmen), eingeblendete Schrift (Textzeilen, die in mehreren Bildern auf derselben Höhe stehen: Lage, Breite, Zeitraum); daraus Abschnitte mit Eignung (Zeitlupe, Zoom, Drop, ruhig, Nah/Weit) und Qualitätswert. Alle Lagen beziehen sich auf den Bildbereich des Mediums (automatisch erkannt oder vom Nutzer gesetzt, `crop_user`) |
 | Musik-Analyse | `analysis/audio.py` | Onsets, Tempo (BPM), Schläge (dynamische Programmierung), Takt-Anfänge, Kick/Snare/Hi-Hat (Frequenzbänder), Lautstärkeverlauf, Abschnitte (Neuheitskurve), Drops, Stille |
 | Vorlagen-Analyse | `analysis/reference.py` | Schnitte, Szenenlängen, Kamerabewegung je Bild, Shakes, Tempo, Übergangsarten, Farbe, Effekte; jede Angabe als „gemessen“ oder „geschätzt“ markiert; daraus ein Stil-Profil |
 | Stile | `ai/styles.py` | smooth, cinematic, dark, soft, dynamic, aggressive, velocity, minimal, glow, high-energy, dreamy als Zahlen (Schnitttempo, Zoom, Shake, Velocity, Unschärfe, Übergänge, Farblook, Effekt-Budget) |

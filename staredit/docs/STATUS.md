@@ -1,6 +1,6 @@
 # StarEdit – Entwicklungsstand
 
-Stand: 2026-12-02 · Tests: `cd staredit && python3 -m pytest -q tests` (32 Tests: Engine, Export, Audio, Werkzeuge, KI Ende-zu-Ende)
+Stand: 2026-12-02 · Tests: `cd staredit && python3 -m pytest -q tests` (33 Tests: Engine, Export, Audio, Werkzeuge, KI Ende-zu-Ende, Schrift-Erkennung)
 
 Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe Spalte) · ❌ fehlt noch
 
@@ -31,24 +31,24 @@ Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe S
 | 21 Audio | ✅ | mehrere Spuren, Trimmen, Teilen, Lautstärke (auch Keyframes), Ein-/Ausblenden, Tonhöhe, Tempo, rückwärts, Wellenform, Schlag-/BPM-Erkennung, Schlag-Marken, Schnitte auf Schläge ziehen | |
 | 22 Presets | ✅ | Effekte, Stapel, Farblooks, Kurven, Animationen, Übergänge, Shake, Text, Layouts, Masken: speichern, laden, duplizieren, löschen, anwenden; eingebaute Presets | |
 | 23 Render-Engine | 🟡 | Dekodieren mit Puffer und Duplikat-Erkennung, nur sichtbarer Bildbereich, Compositing, Effekte, Masken, Keyframes, Bewegung, Grading, Audio-Mix; Vorschau = gleiche Logik in kleiner | **CPU** (keine Grafikkarte hier): 1080×1920 ca. 0,3-1 s je Bild und Prozess; Export parallel mit 4 Prozessen |
-| 24 Export | ✅ | MP4/MOV, H.264/HEVC, 720p-4K, 24/25/30/50/60 fps, Bitrate oder Qualitätsstufe, Ton synchron, Fortschritt, Abbruch (Teildatei wird gelöscht), Fehlermeldungen | |
+| 24 Export | ✅ | MP4/MOV, H.264/HEVC, 720p-4K, 24/25/30/50/60 fps, Bitrate oder Qualitätsstufe, Ton synchron, Fortschritt, Abbruch (Teildatei wird gelöscht), Fehlermeldungen; Teilprozesse frisch gestartet (kein Hängenbleiben), Lesepuffer nach Speicher begrenzt, bei Absturz eines Prozesses automatische Wiederholung mit weniger Prozessen | |
 | 25 Speichern | ✅ | Autosave, Undo/Redo (200 Schritte), Wiederherstellung, Duplikat, Papierkorb, Versionen mit Notiz und Vergleich | |
 | 26 Bedienung | 🟡 | Web-Oberfläche, auch am Handy nutzbar (Spalten untereinander, KI zuerst) | keine native iPhone-App (siehe Grenzen) |
-| 27 Tests | ✅ | 32 automatische Tests mit künstlichen und echten Medien | |
+| 27 Tests | ✅ | 33 automatische Tests mit künstlichen und echten Medien | |
 
 ## KI-Editor („AI Edit Studio“)
 
 | Baustein | Stand | Umgesetzt | Grenzen |
 |---|---|---|---|
 | Agent | ✅ | Wunsch -> Analyse -> Plan -> Timeline -> Vorschau rendern -> messen -> selbst korrigieren (bis 2 Runden) -> Version mit Notizen | |
-| Clip-Analyse | ✅ | Bildbereich (Leisten/iPhone-Aufnahmen), echte Bildrate, Helligkeit, Kontrast, Farbe, Schärfe, Rauschen, Bewegung (Person/Kamera), Wackeln, Gesichter (Lage/Größe), Szenen, Qualität, Eignung, beste Momente | **Wer** zu sehen ist, wird nicht am Gesicht erkannt (Projektregel, Datenschutz) – der Nutzer markiert es einmal |
+| Clip-Analyse | ✅ | Bildbereich (Leisten/iPhone-Aufnahmen, auch wenn am Ende Bedienleisten hineinragen), Bild-Brüche (Video wird kleiner, Bedienleiste: werden nicht verwendet), **eingeblendete Schrift** (Untertitel, Namensleisten, Senderzeichen mit Lage und Zeit; LED-Wände, Haare und Muster zählen nicht), echte Bildrate, Helligkeit, Kontrast, Farbe, Schärfe, Rauschen, Bewegung (Person/Kamera), Wackeln, Gesichter (Lage/Größe), Szenen, Qualität, Eignung, beste Momente | **Wer** zu sehen ist, wird nicht am Gesicht erkannt (Projektregel, Datenschutz) – der Nutzer markiert es einmal |
 | Musik-Analyse | ✅ | BPM, Schläge (auf Kick gelegt, Latenz ausgeglichen), Takt-Anfänge, Kick/Snare/Hi-Hat, Lautstärke, Abschnitte, Drops, Stille | Abschnittsnamen und Gesang sind Schätzungen |
 | Vorlagen-Analyse | 🟡 | Schnitte, Szenenlängen, Übergangsarten, Zoom, Schwenk, Shake, Drehung, Tempo-Wechsel, Blitze, Schwarzbilder, S/W, Farbe, Vignette, Unschärfe, Gesichter, Schnitte auf Takt; alles mit „gemessen/geschätzt“ | an Vorlage 14 geprüft: 13 von 16 Schnitten gefunden, 6 Fehlalarme; Übergangsarten nur geschätzt |
-| Regisseur | ✅ | Song-Ausschnitt um den Drop, Abschnitte mit Intensität (Wunsch des Nutzers hat Vorrang), Schnitte auf Schlägen (gewichtet), Clip-Auswahl (Qualität, Bewegung, Gesicht, Abwechslung, nie gleich hintereinander), Velocity (3 Rampenformen, Zeitlupe im ruhigen Teil), Kamera (Gesicht mittig, Dauer-Zoom, Zoom-Stöße, Shakes auf Akzenten), Ränder-Schutz, Übergänge je Schnitt, Akzent-Effekte im Budget, Coloring | |
+| Regisseur | ✅ | Song-Ausschnitt um den Drop, Abschnitte mit Intensität (Wunsch des Nutzers hat Vorrang), Schnitte auf Schlägen (gewichtet), Clip-Auswahl (Qualität, Bewegung, Gesicht, Abwechslung, nie gleich hintereinander), Velocity (3 Rampenformen, Zeitlupe im ruhigen Teil), Kamera (Gesicht mittig, Dauer-Zoom, Zoom-Stöße, Shakes auf Akzenten), Ränder-Schutz, Schrift-Schutz (Ausschnitt und Zoom so, dass Untertitel außerhalb bleiben; Clips mit viel Schrift seltener), Übergänge je Schnitt, Akzent-Effekte im Budget, Coloring | |
 | Sprachverständnis | ✅ | Deutsch/Englisch offline: Stile, Aspekte, mehr/weniger, Stärke, Bereiche (Anfang, Drop, Clip 3, Sekunde 5), Sperren, „nur …“; Unbekanntes wird gemeldet | Wortlisten – freie, ungewöhnliche Sätze besser mit Claude |
 | Claude-Anbindung | 🟡 | freie Sätze -> dieselben Absichten (strukturierte Ausgabe, Ablehnungs-Fallback serverseitig aktiv) | braucht `pip install anthropic` und einen Zugang (ANTHROPIC_API_KEY); hier ohne Schlüssel nur mit nachgebauter Antwort getestet |
 | Coloring | ✅ | Szenen angleichen (Lab), Haut geschützt, Look aus Stil, andere Looks auf Wunsch, Angleichung wird bei Farbsprüngen stufenweise stärker | |
-| Qualitätsprüfung | ✅ | Schwarzbilder, Standbilder, Flackern, Ränder (exakt über die Geometrie), schwarze Kanten, Wackeln, Ruckeln, Farbsprünge, Schnitte neben dem Takt, Überladung, Überschärfe, Ton-Länge/-Spitzen | misst technische Fehler, nicht Geschmack |
+| Qualitätsprüfung | ✅ | Schwarzbilder, Standbilder, Flackern, Ränder (exakt über die Geometrie), sichtbare Untertitel/Senderzeichen (Geometrie + Zeit), abgesoffene Schatten, schwarze Kanten, Wackeln, Ruckeln, Farbsprünge, Schnitte neben dem Takt, Überladung, Überschärfe, Ton-Länge/-Spitzen | misst technische Fehler, nicht Geschmack |
 | Versionen | ✅ | jede KI-Änderung = neue Version mit Notizen und Prüfbericht; Bereichs-Änderungen lassen alle anderen Szenen unverändert (getestet) | |
 
 ## Grenzen dieser Umgebung (ehrlich)
@@ -67,4 +67,7 @@ Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe S
 2. GPU-Pfad: Effekte als Shader (WebGL in der Oberfläche oder Metal in einer späteren iOS-App).
 3. Oberfläche: Freihand-Masken zeichnen, Mehrfachauswahl, Keyframe-Spuren direkt in der Timeline.
 4. Vorlagen-Analyse genauer (Schnitt-Erkennung mit Fluss-Prüfung, Übergangsarten an Beispielen eichen).
+4b. Kleine Senderzeichen in den Ecken (z. B. „MBC K-POP“) werden nur erkannt, wenn sie breit genug sind; sonst hält sie
+    meist schon der gesichtszentrierte Hochformat-Ausschnitt fern. Eine Ecken-Maske aus vielen Bildern (wie bei
+    `projects/hyunjin-videostar/logo_mask.npz`) wäre der nächste Schritt.
 5. KI-Hochrechnen (Real-ESRGAN) als Option im Export der KI-Edits.
