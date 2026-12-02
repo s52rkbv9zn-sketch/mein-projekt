@@ -211,6 +211,9 @@ def test_reference_transfer_black_bw_and_zoom(tmp_path):
             f = cv2.warpAffine(base, M, (S, S), borderMode=cv2.BORDER_REFLECT)
         if i == 10:
             f = np.zeros_like(base)
+        if 5 <= i < 8:                                       # geteiltes Bild: obere Hälfte schwarz
+            f = f.copy()
+            f[:S // 2] = 0
         if 15 <= i < 20:
             g = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
             f = np.stack([g] * 3, -1)
@@ -228,6 +231,8 @@ def test_reference_transfer_black_bw_and_zoom(tmp_path):
     img[..., 1] = 0.4
     img[..., 2] = np.linspace(0.8, 0.1, 320)[:, None]
     assert rt.apply(img, 10 / 30.0).mean() < 0.05
+    half = rt.apply(img, 6 / 30.0)
+    assert half[:140].mean() < 0.08 and half[180:].mean() > 0.2
     lab = cv2.cvtColor(rt.apply(img, 17 / 30.0), cv2.COLOR_RGB2LAB)
     assert np.abs(lab[..., 1]).mean() < 4 and np.abs(lab[..., 2]).mean() < 4
     sc = np.sqrt(abs(np.linalg.det(rt.M[29][:2, :2])))
