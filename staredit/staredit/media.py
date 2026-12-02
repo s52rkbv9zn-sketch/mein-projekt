@@ -293,30 +293,37 @@ class VideoReader:
         i1 = min(i1, self.n - 1)
         return k0, i1
 
-    def get(self, t, mode='nearest'):
-        """Bild zur Quellzeit t (Sekunden). mode: nearest | blend | flow | ai"""
+    def get(self, t, mode='nearest', roi=None):
+        """Bild zur Quellzeit t (Sekunden). mode: nearest | blend | flow | ai. roi = (x0, y0, x1, y1): nur diesen Ausschnitt liefern"""
         x = min(max(t * self.fps, 0.0), self.n - 1.0)
+
+        def crop(img):
+            if roi is None:
+                return img
+            x0, y0, x1, y1 = roi
+            return img[y0:y1, x0:x1]
+
         if mode == 'nearest':
-            return self.frame(int(round(x)))
+            return crop(self.frame(int(round(x))))
         k0, k1 = self._unique_around(x)
         if k1 <= k0:
-            return self.frame(k0)
+            return crop(self.frame(k0))
         u = (x - k0) / float(k1 - k0)
         if u <= 0.02:
-            return self.frame(k0)
+            return crop(self.frame(k0))
         if u >= 0.98:
-            return self.frame(k1)
+            return crop(self.frame(k1))
         a, b = self.frame(k0), self.frame(k1)
         if mode == 'blend':
-            return cv2.addWeighted(a, 1 - u, b, u, 0)
+            return cv2.addWeighted(crop(a), 1 - u, crop(b), u, 0)
         if mode == 'ai':
             try:
-                return ai_interpolate(a, b, u)
+                return crop(ai_interpolate(a, b, u))
             except Exception:
                 mode = 'flow'
-        return self._flow_mid(k0, k1, a, b, u)
+        return self._flow_mid(k0, k1, a, b, u, roi)
 
-    def _flow_mid(self, k0, k1, a, b, u):
+    def _flow_mid(self, k0, k1, a, b, u, roi=None):
         key = (k0, k1)
         fl = self._flow_cache.get(key)
         if fl is None:
@@ -324,7 +331,7 @@ class VideoReader:
             self._flow_cache[key] = fl
             while len(self._flow_cache) > 16:
                 self._flow_cache.popitem(last=False)
-        return flow_interpolate(a, b, u, fl)
+        return flow_interpolate(a, b, u, fl, roi)
 
 
 class ImageReader:
@@ -337,8 +344,11 @@ class ImageReader:
         self.w, self.h = img.shape[1], img.shape[0]
         self.fps = 30.0
 
-    def get(self, t, mode='nearest'):
-        return self.img
+    def get(self, t, mode='nearest', roi=None):
+        if roi is None:
+            return self.img
+        x0, y0, x1, y1 = roi
+        return self.img[y0:y1, x0:x1]
 
     def close(self):
         pass
@@ -360,21 +370,29 @@ def flows(a, b, max_side=640):
     gb = cv2.cvtColor(cv2.resize(b, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
     f01 = _DIS.calc(ga, gb, None)
     f10 = _DIS.calc(gb, ga, None)
-    return f01, f10, s
+    # Vertrauen (auf dem kleinen Gitter): Vorwärts- und Rückwärtsfluss sollen sich aufheben
+    hh, ww = f01.shape[:2]
+    gx, gy = np.meshgrid(np.arange(ww, dtype=np.float32), np.arange(hh, dtype=np.float32))
+    d = f01 + cv2.remap(f10, gx + f01[..., 0], gy + f01[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    ea = np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2) / s
+    d = f10 + cv2.remap(f01, gx + f10[..., 0], gy + f10[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    eb = np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2) / s
+    return f01, f10, s, ea, eb
 
 
-def flow_interpolate(a, b, u, fl):
-    """Zwischenbild zur Zeit u (0..1) aus beiden Richtungen gewarpt und nach Verdeckung gemischt"""
-    f01, f10, s = fl
+def flow_interpolate(a, b, u, fl, roi=None):
+    """Zwischenbild zur Zeit u (0..1) aus beiden Richtungen gewarpt und nach Verdeckung gemischt (nur im Ausschnitt roi)"""
+    f01, f10, s, ea_l, eb_l = fl
     h, w = a.shape[:2]
-    f01 = cv2.resize(f01, (w, h)) / s
-    f10 = cv2.resize(f10, (w, h)) / s
-    gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
-    wa = cv2.remap(a, gx - u * f01[..., 0], gy - u * f01[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    wb = cv2.remap(b, gx - (1 - u) * f10[..., 0], gy - (1 - u) * f10[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    # Vertrauen: Vorwärts- und Rückwärtsfluss sollen sich aufheben
-    ea = np.linalg.norm(f01 + cv2.remap(f10, gx + f01[..., 0], gy + f01[..., 1], cv2.INTER_LINEAR), axis=2)
-    eb = np.linalg.norm(f10 + cv2.remap(f01, gx + f10[..., 0], gy + f10[..., 1], cv2.INTER_LINEAR), axis=2)
+    x0, y0, x1, y1 = roi if roi is not None else (0, 0, w, h)
+    gx, gy = np.meshgrid(np.arange(x0, x1, dtype=np.float32), np.arange(y0, y1, dtype=np.float32))
+    lx, ly = gx * s, gy * s                                            # Stellen im kleinen Flussgitter
+    F01 = cv2.remap(f01, lx, ly, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) / s
+    F10 = cv2.remap(f10, lx, ly, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) / s
+    ea = cv2.remap(ea_l, lx, ly, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    eb = cv2.remap(eb_l, lx, ly, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    wa = cv2.remap(a, gx - u * F01[..., 0], gy - u * F01[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    wb = cv2.remap(b, gx - (1 - u) * F10[..., 0], gy - (1 - u) * F10[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     ca = (1 - u) / (1 + ea)
     cb = u / (1 + eb)
     m = (cb / np.maximum(ca + cb, 1e-6))[..., None]

@@ -142,12 +142,22 @@ def subject_alpha(img_rgb, key=None, internal=512):
 
 
 def render_mask(spec, t, W, H, src_img=None, src_key=None):
-    """eine Maske als float32 (H, W) 0..1"""
+    """eine Maske als float32 (H, W) 0..1. Weiche Masken werden verkleinert gerechnet und hochskaliert."""
     m = dict(DEFAULTS)
     for k, v in spec.items():
         m[k] = anim.value(v, t) if k not in ('id', 'type', 'mode') else v
     if not m.get('on', True):
         return None
+    sig_full = (m['feather'] * 0.5 + m['blur']) * min(W, H)
+    if m['type'] != 'subject' and sig_full > 6.0 and max(W, H) > 64:
+        f = max(0.12, 3.0 / sig_full)
+        w2, h2 = max(8, int(round(W * f))), max(8, int(round(H * f)))
+        small = _render_mask_full(m, t, w2, h2, None, None)
+        return cv2.resize(small, (W, H), interpolation=cv2.INTER_LINEAR)
+    return _render_mask_full(m, t, W, H, src_img, src_key)
+
+
+def _render_mask_full(m, t, W, H, src_img, src_key):
     t_ = m['type']
     ref = min(W, H)
     if t_ == 'linear':

@@ -12,9 +12,19 @@ def _px(ctx, v):
 
 
 def gauss(img, sx, sy=None):
+    """Gauß-Unschärfe; große Radien werden verkleinert gerechnet (gleiches Ergebnis, viel schneller)"""
     sy = sx if sy is None else sy
     if sx < 0.05 and sy < 0.05:
         return img
+    big = min(sx, sy)
+    if big > 6.0:
+        h, w = img.shape[:2]
+        f = 3.0 / big
+        sw, sh = max(4, int(round(w * f))), max(4, int(round(h * f)))
+        fx, fy = sw / w, sh / h
+        small = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA)
+        small = cv2.GaussianBlur(small, (0, 0), sigmaX=max(sx * fx, 0.01), sigmaY=max(sy * fy, 0.01), borderType=cv2.BORDER_REFLECT)
+        return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
     return cv2.GaussianBlur(img, (0, 0), sigmaX=max(sx, 0.01), sigmaY=max(sy, 0.01), borderType=cv2.BORDER_REFLECT)
 
 

@@ -123,60 +123,69 @@ class Renderer:
             return 0, 0, 2, 2
         return x0, y0, x1, y1
 
-    def source_rgba(self, clip, t, roi=None):
-        """Quellbild des Clips als vormult. float32 RGBA (nur der Bereich roi = x0, y0, x1, y1) + Quellzeit"""
+    def source_rgba(self, clip, t, roi=None, fast=False):
+        """Quellbild des Clips als vormult. float32 RGBA (nur der Bereich roi = x0, y0, x1, y1) + Quellzeit.
+        fast: einfache Zwischenbilder (für die Unterproben der Bewegungsunschärfe)"""
         media = self.p['media'][clip['media']]
         rd = self._reader(clip, media)
+        w, h = rd.w, rd.h
+        x0, y0, x1, y1 = roi if roi is not None else (0, 0, w, h)
         t_eff = self._time_effects(clip, t)
         mode = clip.get('time', {}).get('interp', 'blend')
         if mode == 'ai' and (self.preview or not self.ai_interp):
             mode = 'flow' if not self.preview else 'blend'
-        if self.preview and mode == 'flow':
+        if (self.preview or fast) and mode in ('flow', 'ai'):
             mode = 'blend'
         s = timemap.src_time(clip, t_eff, media.get('duration') or None)
-        img = rd.get(s, mode)
-        fb = next((e for e in clip.get('effects', []) if e['type'] == 'frame_blend' and e.get('on', True)), None)
+        effs = [e for e in clip.get('effects', []) if e.get('on', True)]
+        fb = next((e for e in effs if e['type'] == 'frame_blend'), None)
+        vb = next((e for e in effs if e['type'] == 'vector_blur'), None) if not self.preview else None
+        subject = any(mk.get('type') == 'subject' for mk in clip.get('masks', []))
+        full_needed = subject or (vb is not None and media['kind'] == 'video')
+        img = rd.get(s, mode, None if full_needed else roi)
         if fb is not None and media['kind'] == 'video':
             p = fxb.eval_params(fb, t)
             n = int(p['frames'])
             acc = np.zeros(img.shape, np.float32)
             for k in range(n):
                 off = (k - (n - 1) / 2.0) * p['spread'] / max(rd.fps, 1)
-                acc += rd.get(min(max(s + off, 0.0), max(media['duration'] - 1e-3, 0.0)), 'nearest').astype(np.float32)
+                acc += rd.get(min(max(s + off, 0.0), max(media['duration'] - 1e-3, 0.0)), 'nearest', None if full_needed else roi).astype(np.float32)
             img = (acc / n + 0.5).astype(np.uint8)
-        vb = next((e for e in clip.get('effects', []) if e['type'] == 'vector_blur' and e.get('on', True)), None)
-        if vb is not None and media['kind'] == 'video' and not self.preview:
+        if vb is not None and media['kind'] == 'video':
             img = self._vector_blur(rd, s, img, fxb.eval_params(vb, t))
-        h, w = img.shape[:2]
+        alpha = None
         if img.shape[2] == 4:
             alpha = img[..., 3].astype(np.float32) / 255.0
-            rgb = img[..., :3].astype(np.float32) / 255.0
-        else:
-            alpha = np.ones((h, w), np.float32)
-            rgb = img.astype(np.float32) / 255.0
+            if not full_needed and alpha.shape != (h, w):
+                full = np.ones((h, w), np.float32)
+                full[y0:y1, x0:x1] = alpha
+                alpha = full
         tf = clip.get('transform', {})
         cl, ct, cr, cb = (float(anim.value(tf.get(k, 0.0), t)) for k in ('crop_l', 'crop_t', 'crop_r', 'crop_b'))
         if cl or ct or cr or cb:
-            x0, y0 = int(round(cl * w)), int(round(ct * h))
-            x1, y1 = w - int(round(cr * w)), h - int(round(cb * h))
             m = np.zeros((h, w), np.float32)
-            m[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = 1.0
-            alpha = alpha * m
+            m[max(0, int(round(ct * h))):max(0, h - int(round(cb * h))), max(0, int(round(cl * w))):max(0, w - int(round(cr * w)))] = 1.0
+            alpha = m if alpha is None else alpha * m
         if clip.get('masks'):
-            mk = masks_mod.combine(clip['masks'], t, w, h, src_img=img[..., :3] if clip.get('masks') else None,
-                                   src_key=(clip['media'], round(s * 100)))
+            mk = masks_mod.combine(clip['masks'], t, w, h, src_img=img[..., :3] if full_needed else None, src_key=(clip['media'], round(s * 100)))
             if mk is not None:
-                alpha = alpha * mk
-        out = np.empty((h, w, 4), np.float32)
-        out[..., :3] = rgb * alpha[..., None]
-        out[..., 3] = alpha
+                alpha = mk if alpha is None else alpha * mk
+        sub = img[y0:y1, x0:x1, :3] if full_needed else img[..., :3]
+        out = np.empty((y1 - y0, x1 - x0, 4), np.float32)
+        if alpha is None:
+            np.multiply(sub, 1.0 / 255.0, out=out[..., :3], casting='unsafe')
+            out[..., 3] = 1.0
+        else:
+            a = alpha[y0:y1, x0:x1]
+            out[..., :3] = sub.astype(np.float32) * (a / 255.0)[..., None]
+            out[..., 3] = a
         return out, s
 
     def _vector_blur(self, rd, s, img, p):
         from .media import flows
         dt = 1.0 / max(rd.fps, 1)
         a, b = rd.get(max(0.0, s - dt), 'nearest'), rd.get(s + dt, 'nearest')
-        f01, _, sc = flows(a, b, 480)
+        f01, _, sc, _, _ = flows(a, b, 480)
         h, w = img.shape[:2]
         f = cv2.resize(f01, (w, h)) / sc * 0.5 * p['strength']          # Bewegung je Bild * Verschlussanteil
         gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
@@ -246,12 +255,12 @@ class Renderer:
         return (q[:2] / q[2:3]).T
 
     # ------------------------------------------------------------------ Clip rendern
-    def _layer_source(self, clip, t):
+    def _layer_source(self, clip, t, roi=None):
         k = clip['kind']
         if k == 'media':
-            return self.source_rgba(clip, t)
+            return self.source_rgba(clip, t, roi)
         if k == 'text':
-            return text_mod.render_text(clip['text'], t, clip['dur'], self.W, self.H, self.px), None
+            return self._text_layer(clip, t), None
         if k == 'shape':
             return text_mod.render_shape(clip['shape'], t, self.W, self.H, self.px), None
         if k == 'solid':
@@ -259,6 +268,31 @@ class Renderer:
             out[..., :3] = np.array(anim.value(clip.get('color', [0, 0, 0]), t), np.float32)
             return out, None
         raise ValueError('Clip-Art %r kann nicht gerendert werden' % k)
+
+    def _text_layer(self, clip, t):
+        """Textebene; ruhende Texte (keine Animation gerade aktiv) werden zwischengespeichert"""
+        import json
+        spec = clip['text']
+        n = len(str(spec.get('text', '')))
+        static = not any(anim.is_animated(spec.get(k)) for k in ('text', 'size', 'stroke', 'tracking', 'color'))
+        ai, ao = spec.get('anim_in') or {}, spec.get('anim_out') or {}
+        if ai.get('type', 'none') != 'none' and t < ai.get('dur', 0.5) + ai.get('stagger', 0.03) * n:
+            static = False
+        if ao.get('type', 'none') != 'none' and t > clip['dur'] - ao.get('dur', 0.5) - ao.get('stagger', 0.03) * n:
+            static = False
+        key = None
+        if static:
+            key = (clip['id'], json.dumps(spec, sort_keys=True), self.W, self.H)
+            hit = self._ctx_shared.get('text', {}).get(key)
+            if hit is not None:
+                return hit
+        out = text_mod.render_text(spec, t, clip['dur'], self.W, self.H, self.px)
+        if key is not None:
+            cache = self._ctx_shared.setdefault('text', {})
+            if len(cache) > 32:
+                cache.clear()
+            cache[key] = out
+        return out
 
     def render_clip(self, clip, T, with_trails=True):
         t = T - clip['start']
@@ -286,8 +320,7 @@ class Renderer:
 
     def _render_clip_core(self, clip, t):
         mb = clip.get('motion_blur', {})
-        src, s0 = self._layer_source(clip, t)
-        sh, sw = src.shape[:2]
+        sw, sh = self._source_size(clip)
         media = self.p['media'].get(clip.get('media')) if clip['kind'] == 'media' else None
         M0, v0 = self.matrix(clip, t, sw, sh, media)
         samples = 1
@@ -305,15 +338,21 @@ class Renderer:
             samples = int(np.clip(n, 1, min(int(mb.get('samples', 12)), self.max_samples)))
             if samples > 1:
                 offsets = [(k / (samples - 1) - 0.5) * shutter for k in range(samples)]
+        mats = [M0] if samples == 1 else [self.matrix(clip, t + off, sw, sh, media)[0] for off in offsets]
+        roi = None
+        if clip['kind'] == 'media':
+            roi = self._roi(mats, sw, sh)
+            shift = np.array([[1, 0, roi[0]], [0, 1, roi[1]], [0, 0, 1]], np.float64)
+        src, _ = self._layer_source(clip, t, roi)
         if samples == 1:
-            layer = self._warp(src, M0)
+            layer = self._warp(src, M0 @ shift if roi else M0)
         else:
             layer = np.zeros((self.H, self.W, 4), np.float32)
             content = mb.get('content', True) and clip['kind'] == 'media'
-            for off in offsets:
-                M, _ = self.matrix(clip, t + off, sw, sh, media)
-                s_img = self._layer_source(clip, t + off)[0] if (content and media and media['kind'] == 'video') else src
-                layer += self._warp(s_img, M)
+            for off, M in zip(offsets, mats):
+                s_img = (self.source_rgba(clip, t + off, roi, fast=abs(off) > 1e-9)[0]
+                         if (content and media and media['kind'] == 'video') else src)
+                layer += self._warp(s_img, M @ shift if roi else M)
             layer /= samples
         self.stats['samples'] += samples
         ctx = self._ctx(clip, t)

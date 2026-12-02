@@ -24,13 +24,17 @@ def transition(name, label, params=None, desc=''):
     return deco
 
 
-def _border(ctx):
-    return cv2.BORDER_REFLECT if ctx.get('opaque', True) else cv2.BORDER_CONSTANT
+def _opaque(img):
+    """deckt die Ebene das ganze Bild? (Ränder prüfen genügt)"""
+    a = img[..., 3]
+    return min(a[0].min(), a[-1].min(), a[:, 0].min(), a[:, -1].min()) > 0.999
 
 
 def _affine(img, M, ctx):
+    """verschieben/drehen; deckende Ebenen am Rand gespiegelt fortsetzen (Wischer zeigen sonst schwarze Kanten)"""
     h, w = img.shape[:2]
-    return cv2.warpAffine(img, np.asarray(M, np.float32), (w, h), flags=cv2.INTER_LINEAR, borderMode=_border(ctx))
+    border = cv2.BORDER_REFLECT if _opaque(img) else cv2.BORDER_CONSTANT
+    return cv2.warpAffine(img, np.asarray(M, np.float32), (w, h), flags=cv2.INTER_LINEAR, borderMode=border)
 
 
 def _scale_about(img, s, ctx, cx=None, cy=None, rot=0.0, dx=0.0, dy=0.0):
