@@ -58,6 +58,12 @@ def main(argv=None):
     a.add_argument('--seed', type=int, default=1)
     a.add_argument('--no-check', action='store_true')
     a.add_argument('--ki', action='store_true', help='KI-Zwischenbilder (RIFE) im Export')
+    a.add_argument('--no-compare', action='store_true', help='keinen Vergleich mit der Vorlage am Ende')
+    a = sub.add_parser('compare', help='Vorlage und Edit vergleichen (Bewegung, Flackern, Wackler, Timing, Ton)')
+    a.add_argument('ref')
+    a.add_argument('edit')
+    a.add_argument('--project', help='Projekt mit Übertragungsprofil (für die Schnitte der Vorlage)')
+    a.add_argument('--image', help='Vergleichsbild speichern')
     a = sub.add_parser('join', help='Teile eines Videos verbinden (z. B. lange Vorlage in mehreren Uploads)')
     a.add_argument('out')
     a.add_argument('parts', nargs='+')
@@ -113,6 +119,18 @@ def main(argv=None):
             out([{'name': t['name'], 'desc': t['desc']} for t in tools_catalog()])
         elif args.cmd == 'make':
             out(make(lib, args))
+        elif args.cmd == 'compare':
+            from .ai.compare import compare, summary_de
+            bounds, dur = None, None
+            if args.project:
+                tf = os.path.join(lib.path(args.project), 'transfer.json')
+                if os.path.exists(tf):
+                    with open(tf, encoding='utf-8') as fh:
+                        prof = json.load(fh)
+                    bounds, dur = prof['bounds'][1:-1], prof['n'] / float(prof['fps'])
+            rep = compare(args.ref, args.edit, bounds, duration=dur, image=args.image)
+            print(summary_de(rep), file=sys.stderr)
+            out(rep)
         elif args.cmd == 'join':
             from .media import join_videos, probe
             p = join_videos(args.parts, args.out)
@@ -243,8 +261,19 @@ def make(lib, args):
             last[0] = pc
             log('Export %d %%' % pc)
     rep = export(s.p, args.out, es, progress=prog, project_dir=s.dir)
-    return {'project': s.p['id'], 'out': rep['path'], 'size': '%dx%d' % (rep['width'], rep['height']), 'duration': rep['duration'],
-            'version': res.get('version'), 'qa': (res.get('qa') or {}).get('score'), 'seconds': round(time.time() - t0, 1)}
+    result = {'project': s.p['id'], 'out': rep['path'], 'size': '%dx%d' % (rep['width'], rep['height']), 'duration': rep['duration'],
+              'version': res.get('version'), 'qa': (res.get('qa') or {}).get('score')}
+    tf = os.path.join(s.dir, 'transfer.json')
+    if ref_path and os.path.exists(tf) and not getattr(args, 'no_compare', False):
+        from .ai.compare import compare, summary_de
+        with open(tf, encoding='utf-8') as fh:
+            prof = json.load(fh)
+        cmp = compare(ref_path, rep['path'], prof['bounds'][1:-1], duration=prof['n'] / float(prof['fps']),
+                      image=os.path.splitext(rep['path'])[0] + '_vergleich.jpg')
+        log('Vergleich mit der Vorlage: ' + summary_de(cmp))
+        result['compare'] = {k: v for k, v in cmp.items() if k != 'cuts'}
+    result['seconds'] = round(time.time() - t0, 1)
+    return result
 
 
 if __name__ == '__main__':

@@ -302,3 +302,19 @@ def test_reference_speed_dissolve_glitch_and_60fps(tmp_path):
     rt.step = 0.5                                                              # 60 fps
     i, u = rt.position(40.5 / 30.0)
     assert u > 0.4 and i == 40
+
+
+def test_compare_reference_with_itself(tmp_path, media_dir):
+    """Vergleich einer Vorlage mit sich selbst: Schnitte genau, Bewegung 100 %, kein Ton-Versatz"""
+    import subprocess as sp
+    from staredit.ai.compare import compare, summary_de
+    ref = tmp_path / 'v.mp4'
+    sp.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x320:rate=30:duration=2', '-f', 'lavfi', '-i',
+            'mandelbrot=size=320x320:rate=30', '-i', str(media_dir / 'beat_120bpm.wav'), '-filter_complex',
+            '[0:v][1:v]concat=n=2:v=1:a=0,trim=duration=4[v]', '-map', '[v]', '-map', '2:a', '-t', '4', '-c:v', 'libx264',
+            '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(ref)], check=True)
+    rep = compare(str(ref), str(ref), bounds=[60])
+    assert rep['cut_timing_frames']['within_1'] == 1
+    assert rep['audio_lag_ms'] == 0
+    assert rep['wobble_edit'] == rep['wobble_ref']
+    assert 'Schnitte genau getroffen: 1 von 1' in summary_de(rep)
