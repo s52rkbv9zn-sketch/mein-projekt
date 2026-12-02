@@ -21,6 +21,16 @@ Für das iPhone im selben WLAN: `python3 -m staredit serve --host 0.0.0.0`, dann
 
 ## Die KI per Befehl
 
+Schnellster Weg (ein Befehl): Vorlage + Clips + Wunsch -> fertiges Video. Größe, Länge, Ton und Schnitte kommen aus der
+Vorlage, Stil aus Vorlage und Wunsch; danach Selbstprüfung und Export.
+
+```bash
+python3 -m staredit make "smooth, dunkel, kleine Shakes" --ref vorlage.mp4 --clips c1.mov c2.mov --person Hyunjin --out fertig.mp4
+# danach Änderungen an der neuesten Version: python3 -m staredit ask PID "weniger Shakes" && python3 -m staredit render PID neu.mp4 --res 1080p
+```
+
+Einzelschritte:
+
 ```bash
 python3 -m staredit new "Mein Edit" --size 1080x1920 --fps 30            # gibt die Projekt-ID aus
 python3 -m staredit import PID clip1.mov clip2.mov --person Felix          # wer ist zu sehen? (wird nicht am Gesicht erkannt)

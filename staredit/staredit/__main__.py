@@ -43,6 +43,21 @@ def main(argv=None):
     a.add_argument('--seed', type=int, default=1)
     a.add_argument('--no-check', action='store_true')
     a.add_argument('--ki', action='store_true', help='KI-Zwischenbilder (RIFE) im finalen Export')
+    a = sub.add_parser('make', help='Vorlage + Clips + Wunsch -> fertiges Video (ein Befehl)')
+    a.add_argument('prompt')
+    a.add_argument('--clips', nargs='+', required=True)
+    a.add_argument('--person')
+    a.add_argument('--ref')
+    a.add_argument('--song', help='eigener Song; sonst die Tonspur der Vorlage')
+    a.add_argument('--out', required=True)
+    a.add_argument('--size', help='z. B. 1080x1920; sonst Seitenverhältnis der Vorlage')
+    a.add_argument('--res', default='1080p')
+    a.add_argument('--fps', type=float, default=30)
+    a.add_argument('--duration', type=float)
+    a.add_argument('--name')
+    a.add_argument('--seed', type=int, default=1)
+    a.add_argument('--no-check', action='store_true')
+    a.add_argument('--ki', action='store_true', help='KI-Zwischenbilder (RIFE) im Export')
     a = sub.add_parser('ask')
     a.add_argument('pid')
     a.add_argument('text')
@@ -93,6 +108,8 @@ def main(argv=None):
             out({k: [e['type'] for e in v] for k, v in catalog().items()})
         elif args.cmd == 'tools':
             out([{'name': t['name'], 'desc': t['desc']} for t in tools_catalog()])
+        elif args.cmd == 'make':
+            out(make(lib, args))
         elif args.cmd == 'serve':
             from .server import serve
             serve(lib, args.host, args.port)
@@ -146,6 +163,68 @@ def main(argv=None):
         print('Fehler:', e, file=sys.stderr)
         return 2
     return 0
+
+
+def _ref_size(info):
+    """Projektgröße nach dem Seitenverhältnis der Vorlage (kurze Seite 1080)"""
+    w, h = info.get('width') or 1080, info.get('height') or 1920          # probe hat die Drehung schon berücksichtigt
+    r = w / float(h)
+    for name, (W, H) in (('9:16', (1080, 1920)), ('3:4', (1080, 1440)), ('1:1', (1080, 1080)), ('4:3', (1440, 1080)), ('16:9', (1920, 1080))):
+        if abs(r - W / float(H)) < 0.04:
+            return W, H
+    return (1080, int(round(1080 / r / 2)) * 2) if r < 1 else (int(round(1080 * r / 2)) * 2, 1080)
+
+
+def make(lib, args):
+    """Ein Befehl: Projekt anlegen, Clips (mit Person) und Vorlage einlesen, Tonspur der Vorlage als Song, Schnitte und
+    Stil aus der Vorlage, KI-Edit mit Prüfung, Export."""
+    import subprocess
+    import time
+    from .ai.agent import EditAgent
+    from .media import probe
+    from .render import export, export_settings
+    t0 = time.time()
+    log = lambda m: print('…', m, file=sys.stderr)
+    ref_info = probe(args.ref) if args.ref else None
+    if args.size:
+        W, H = (int(v) for v in args.size.lower().split('x'))
+    elif ref_info:
+        W, H = _ref_size(ref_info)
+    else:
+        W, H = 1080, 1920
+    s = Session.new(lib, args.name or os.path.splitext(os.path.basename(args.out))[0], W, H, args.fps)
+    for f in args.clips:
+        s.call('import_media', path=os.path.abspath(f), person=args.person)
+    ref = s.call('import_media', path=os.path.abspath(args.ref))['media'] if args.ref else None
+    duration = args.duration
+    if args.song:
+        song = s.call('import_media', path=os.path.abspath(args.song))['media']
+    elif ref_info and ref_info.get('has_audio'):
+        wav = os.path.join(s.dir, 'vorlage_ton.wav')
+        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', os.path.abspath(args.ref), '-vn', '-ac', '2', '-ar', '44100', wav],
+                           capture_output=True)
+        if r.returncode != 0:
+            raise ValueError('Tonspur der Vorlage nicht lesbar: ' + r.stderr.decode('utf-8', 'replace')[-200:])
+        song = s.call('import_media', path=wav)['media']
+        duration = duration or ref_info.get('duration')
+    else:
+        raise ValueError('Kein Song: --song angeben oder eine Vorlage mit Ton')
+    s.save()
+    ag = EditAgent(s, log=log)
+    res = ag.create(args.prompt, song=song, reference=ref, duration=duration, seed=args.seed, check=not args.no_check,
+                    quality='ki' if args.ki else None, ref_cuts=bool(ref and not args.song))
+    s.save()
+    es = export_settings(s.p, resolution=args.res, fps=args.fps, container='mov' if args.out.lower().endswith('.mov') else 'mp4')
+    last = [0]
+
+    def prog(d, t, eta):
+        pc = int(100 * d / max(t, 1))
+        if pc >= last[0] + 20:
+            last[0] = pc
+            log('Export %d %%' % pc)
+    rep = export(s.p, args.out, es, progress=prog, project_dir=s.dir)
+    return {'project': s.p['id'], 'out': rep['path'], 'size': '%dx%d' % (rep['width'], rep['height']), 'duration': rep['duration'],
+            'version': res.get('version'), 'qa': (res.get('qa') or {}).get('score'), 'seconds': round(time.time() - t0, 1)}
 
 
 if __name__ == '__main__':

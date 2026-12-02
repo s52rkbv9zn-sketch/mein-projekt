@@ -63,8 +63,8 @@ class Director:
                 self.note('kein klarer Drop: lautester Ausschnitt gewählt')
         t1 = min(m['duration'], t0 + D)
         beats_after = [b for b in m['beats'] if abs(b - t1) < 0.35]
-        if beats_after and abs(beats_after[0] - t1) > 0.02 and beats_after[0] <= m['duration']:
-            t1 = beats_after[0]
+        if self.opts.get('cuts') is None and beats_after and abs(beats_after[0] - t1) > 0.02 and beats_after[0] <= m['duration']:
+            t1 = beats_after[0]                                        # Ende auf einen Schlag (nicht bei Vorlagen-Länge)
         plan['song_in'] = round(t0, 3)
         plan['duration'] = round(t1 - t0, 3)
         plan['bpm'] = m['bpm']
@@ -124,6 +124,17 @@ class Director:
         bd = 60.0 / plan['bpm']
         grid = [(t - t0, w) for t, w in beat_grid(self.music, t0, t0 + D)]
         drops = plan.get('drops', [])
+        fixed = self.opts.get('cuts')
+        if fixed:                                                      # Schnitte der Vorlage übernehmen (gleiche Tonspur)
+            cuts = [0.0]
+            for c in sorted(float(c) - t0 for c in fixed):
+                c = math.floor(c * self.fps) / self.fps
+                if 0.25 <= c <= D - 0.25 and c - cuts[-1] >= 0.25:
+                    cuts.append(round(c, 4))
+            cuts.append(round(D, 4))
+            plan['shots'] = [{'i': i, 'start': cuts[i], 'end': cuts[i + 1]} for i in range(len(cuts) - 1)]
+            self.note('%d Szenen, Schnitte aus der Vorlage übernommen' % len(plan['shots']))
+            return
         cuts = [0.0]
         t = 0.0
         while t < D - 0.35:

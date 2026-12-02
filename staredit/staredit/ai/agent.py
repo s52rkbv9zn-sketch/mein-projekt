@@ -146,7 +146,8 @@ class EditAgent:
 
     # ------------------------------------------------------------------ Neues Edit
     def create(self, prompt, song=None, reference=None, persons=None, duration=None, size=None, fps=None, seed=1, check=True,
-               max_rounds=2, quality=None):
+               max_rounds=2, quality=None, ref_cuts=False):
+        """ref_cuts: Schnitte der Vorlage übernehmen (sinnvoll, wenn der Song die Tonspur der Vorlage ist)"""
         t_all = time.time()
         parsed = language.parse_prompt(prompt, self.known_persons())
         song = self._pick_song(song)
@@ -188,6 +189,8 @@ class EditAgent:
             settings['fps'] = fps
         opts = {'song': song, 'duration': duration or parsed['duration'], 'persons': persons, 'sections': parsed['sections'], 'style': style,
                 'quality': quality, 'short': True}
+        if ref_cuts and ref_prof:
+            opts['cuts'] = list(ref_prof['cuts']['value'] or [])
         notes.append('Stil: ' + styles_mod.describe(style))
 
         def apply(p):

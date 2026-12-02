@@ -171,3 +171,21 @@ def test_caption_bands_find_subtitles_with_time_and_ignore_texture():
     fr2[20:22, :, W - 25:] = 0
     br = layout_breaks(fr2)
     assert list(np.flatnonzero(br)) == [20, 21]
+
+
+def test_make_one_command_reference_to_video(tmp_path, media_dir, long_media):
+    """Vorlage (Hochformat, mit Ton) + Clips + Wunsch -> fertiges Video in einem Befehl; Größe und Länge wie die Vorlage"""
+    import subprocess as sp
+    from staredit.__main__ import main
+    from staredit.render import probe_output
+    ref = tmp_path / 'vorlage.mp4'
+    sp.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=30:duration=6', '-i',
+            str(media_dir / 'beat_120bpm.wav'), '-t', '6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', str(ref)],
+           check=True)
+    out = tmp_path / 'fertig.mp4'
+    rc = main(['--lib', str(tmp_path / 'lib'), 'make', 'smoothes Edit mit Hyunjin', '--clips', str(long_media / 'p1.mp4'),
+               str(long_media / 'p2.mp4'), '--person', 'Hyunjin', '--ref', str(ref), '--out', str(out), '--res', '360p', '--no-check'])
+    assert rc == 0 and out.exists()
+    st = {s['codec_type']: s for s in probe_output(str(out))}
+    assert int(st['video']['width']) == 360 and int(st['video']['height']) == 640
+    assert abs(float(st['video']['duration']) - 6.0) < 0.2 and 'audio' in st
