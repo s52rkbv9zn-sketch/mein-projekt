@@ -63,7 +63,8 @@ def bars(L):
     blk = (m < 6) & (s < 2.5)
     wht = (m > 95) & (s < 2.5)
     grid = np.zeros((GRID, GRID), np.uint8)
-    for kind, f in ((1, blk), (2, wht)):
+    # nur schwarze Balken: weiße Flächen sind meist helle Wände/Hintergründe der Vorlage, keine Balken
+    for kind, f in ((1, blk),):
         rows = f.mean(axis=1) >= 0.9
         cols = f.mean(axis=0) >= 0.9
         grid[rows, :] = kind
@@ -84,7 +85,8 @@ def refine_cuts(frames, dark, grids, cuts):
     """Schnitte ergänzen, die hinter Schwarzbildern, Blitzen oder geteilten Bildern versteckt sind (Szene A – schwarz –
     Szene B – schwarz – Szene C), und harte Schnitte zwischen zwei normalen Bildern. Rückgabe: Bildnummern."""
     n = len(frames)
-    special = [bool(dark[i] or grids[i] is not None) for i in range(n)]
+    bright = [float(np.percentile(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY), 5)) > 200 for f in frames]   # weißer Blitz
+    special = [bool(dark[i] or grids[i] is not None or bright[i]) for i in range(n)]
     th = [_thumb(f) for f in frames]
     out = set(cuts)
     i = 1

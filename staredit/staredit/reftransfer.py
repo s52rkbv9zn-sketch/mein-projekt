@@ -64,6 +64,7 @@ def smooth_path(d, sigma=1.4):
 class RefTransfer:
     def __init__(self, prof, W, H, strength=1.0, parts=('motion', 'bars', 'blur', 'color'), shutter=0.75):
         self.p, self.W, self.H, self.s, self.parts, self.shutter = prof, W, H, float(strength), set(parts), shutter
+        self.darken, self.white, self.flash_max = 3.0, 92.0, 88.0          # Stimmung: etwas dunkler, Lichter nicht ausbrennen
         n = prof['n']
         h = H / float(W)
         cam = np.array(prof['cam'])
@@ -146,7 +147,7 @@ class RefTransfer:
     def _bars(self, img, grid):
         m = cv2.resize(grid.astype(np.float32), (self.W, self.H), interpolation=cv2.INTER_NEAREST)
         out = img.copy()
-        for kind, val in ((1, 0.0), (2, 1.0)):
+        for kind, val in ((1, 0.0),):
             a = cv2.GaussianBlur((m == kind).astype(np.float32), (0, 0), max(1.0, self.W / 400.0))[..., None]
             if a.max() > 0:
                 out = out * (1 - a) + val * a
@@ -189,8 +190,16 @@ class RefTransfer:
         qo, qr = np.array(own[:5]), np.array(ref[:5])
         qo = np.maximum.accumulate(qo + np.arange(5) * 1e-3)
         if not dark and fx < 0.5:
-            qr = qo + np.clip(qr - qo, -22.0, 22.0)                 # normale Bilder: Filter, aber kein Auswaschen
-            qr = np.maximum.accumulate(qr + np.arange(5) * 1e-3)
+            # normale Bilder: Stimmung der Vorlage (Schwarzpunkt, Kontrast), aber nicht heller als das eigene Bild,
+            # eher etwas dunkler und ohne ausgebrannte Lichter
+            sh = np.clip(qr - qo, -14.0, 2.0) - self.darken
+            sh[0] = float(np.clip(qr[0] - qo[0], -6.0, 8.0))           # leichter Fade im Schwarz
+            qr = qo + sh
+            qr[4] = min(qr[4], self.white)
+            qr = np.maximum.accumulate(np.clip(qr, 0, 100) + np.arange(5) * 1e-3)
+        elif not dark:
+            qr = qr.copy()
+            qr[1:] = np.minimum(qr[1:], self.flash_max)              # Blitze weniger grell
         s0 = (qr[1] - qr[0]) / max(qo[1] - qo[0], 1e-3)
         s4 = (qr[4] - qr[3]) / max(qo[4] - qo[3], 1e-3)
         xk = np.concatenate([[qo[0] - 100], qo, [qo[4] + 100]])
@@ -204,6 +213,11 @@ class RefTransfer:
             Lm = Lm + k * (L - cv2.GaussianBlur(L, (0, 0), self.W / 60.0)) - k * np.clip(Lm - L, 0, None) * 0.5
         lab[..., 0] = np.clip(Lm, 0, 100)
         for ch, (mo, so, mr, sr) in ((1, (own[5], own[6], ref[5], ref[6])), (2, (own[7], own[8], ref[7], ref[8]))):
-            g = float(np.clip(sr / max(so, 0.5), 0.0, 2.0))
-            lab[..., ch] = (lab[..., ch] - mo) * g + mr
+            if not dark and fx < 0.5:
+                g = float(np.clip(sr / max(so, 0.5), 0.55, 1.15))   # Sättigung der Vorlage, aber natürliche Haut
+                target = mo + 0.5 * (mr - mo)                        # Farbstich nur zur Hälfte
+            else:
+                g = float(np.clip(sr / max(so, 0.5), 0.0, 2.0))
+                target = mr
+            lab[..., ch] = (lab[..., ch] - mo) * g + target
         return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
