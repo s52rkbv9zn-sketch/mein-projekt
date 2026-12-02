@@ -124,6 +124,7 @@ class RefTransfer:
         self.rel = np.array(prof['rel'])
         self.bars = {int(k): np.array(v, np.uint8) for k, v in (prof.get('bars') or {}).items()}
         self.rgb = np.array(prof.get('rgb') or [[0.0, 0.0]] * n, np.float64)
+        self.flat = prof.get('flat') or [False] * n
         self.ref_w = float((prof.get('size') or [256, 256])[0])
 
     @classmethod
@@ -200,6 +201,10 @@ class RefTransfer:
             if abs(dx) + abs(dy) > 0:                                   # Glitch: Rot und Blau gegeneinander versetzt
                 out = self._rgb(out, dx * self.W / self.ref_w, dy * self.W / self.ref_w)
         if 'color' in self.parts:
+            if self.flat[i] and not self.p['dark'][i]:              # Vorlage ohne Inhalt (Ausblende/Verlauf): Bild löst sich auf
+                d = max(4, int(self.W / 64))
+                sm = cv2.resize(out, (max(8, self.W // d), max(8, self.H // d)), interpolation=cv2.INTER_AREA)
+                out = cv2.resize(cv2.GaussianBlur(sm, (0, 0), 3.0), (self.W, self.H), interpolation=cv2.INTER_LINEAR)
             out = self._color(out, self.tone[i], self.fx[i], self.p['dark'][i], self._scene_own(i))
         if self.s < 1.0:
             out = img * (1 - self.s) + out * self.s
@@ -298,7 +303,11 @@ class RefTransfer:
         if not dark and fx < 0.5:
             # normale Bilder: Stimmung der Vorlage (Schwarzpunkt, Kontrast), aber nicht heller als das eigene Bild,
             # eher etwas dunkler und ohne ausgebrannte Lichter
-            sh = np.clip(qr - qo, -8.0, 2.0) - self.darken
+            if ref[2] >= 15:
+                low = np.full(5, -8.0)
+            else:                                                       # sehr dunkle Vorlage-Szene (z. B. Ausblende): folgen
+                low = -np.maximum(8.0, qo - qr - 8.0)
+            sh = np.clip(qr - qo, low, 2.0) - self.darken
             sh[0] = float(np.clip(qr[0] - qo[0], -6.0, 8.0))           # leichter Fade im Schwarz
             qr = qo + sh
             qr[4] = min(qr[4], self.white)
@@ -325,7 +334,7 @@ class RefTransfer:
         lab[..., 0] = np.clip(Lm, 0, 100)
         for ch, (mo, so, mr, sr) in ((1, (own[5], own[6], ref[5], ref[6])), (2, (own[7], own[8], ref[7], ref[8]))):
             if not dark and fx < 0.5:
-                g = float(np.clip(sr / max(so, 0.5), 0.55, 1.15))   # Sättigung der Vorlage, aber natürliche Haut
+                g = float(np.clip(sr / max(so, 0.5), 0.35, 1.15))   # Sättigung der Vorlage (auch fast farblos), Haut bleibt natürlich
                 target = mo + 0.5 * (mr - mo)                        # Farbstich nur zur Hälfte
             else:
                 g = float(np.clip(sr / max(so, 0.5), 0.0, 2.0))

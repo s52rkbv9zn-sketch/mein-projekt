@@ -337,6 +337,8 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     glob = np.median(tone[normal], axis=0) if normal else np.median(tone, axis=0)
     target = tone.copy()
     fxw = np.zeros(n)
+    flat = [False] * n
+    med_sharp = float(np.median([np.mean(sxy[i]) for i in range(n) if not dark[i]] or [0.4]))
     for a0, a1 in zip(bounds[:-1], bounds[1:]):
         idx = [i for i in range(a0, a1) if i in normal] or list(range(a0, a1))
         med = np.median(tone[idx], axis=0)
@@ -348,6 +350,9 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
                 w = 1.0
             elif tone[i][0] > 70:                                   # ganzes Bild hell: weißer Blitz
                 w = 1.0
+            elif tone[i][4] - tone[i][0] < 25 and float(np.mean(sxy[i])) < 0.6 * med_sharp:
+                w = 1.0                                             # ohne Inhalt (Ausblende, Verlauf, Farbfläche)
+                flat[i] = True
             elif tone[i][6] + tone[i][8] < 2.5 and med[6] + med[8] > 6:
                 w = 1.0                                             # Schwarz-Weiß-Moment
             else:
@@ -368,5 +373,5 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     return {'fps': fps, 'n': n, 'size': size, 'bounds': bounds,
             'tone': np.round(target, 3).tolist(), 'fx': np.round(fxw, 3).tolist(), 'rel': np.round(rel, 3).tolist(),
             'cam': np.round(cam, 5).tolist(), 'dark': [bool(d) for d in dark], 'bars': out_grids,
-            'rgb': [[round(float(a), 2), round(float(b), 2)] for a, b in rgb], 'speed': speed, 'dissolves': diss,
+            'rgb': [[round(float(a), 2), round(float(b), 2)] for a, b in rgb], 'speed': speed, 'dissolves': diss, 'flat': flat,
             'measured': ['tone', 'fx', 'rel', 'cam', 'dark', 'bars', 'rgb', 'speed (geschätzt aus der Bewegung)', 'dissolves']}
