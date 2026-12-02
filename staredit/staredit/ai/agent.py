@@ -227,6 +227,7 @@ class EditAgent:
                 opts['cuts'] = [round(b / float(prof['fps']), 4) for b in prof['bounds'][1:-1]]
                 opts['ref_speed'] = prof.get('speed')                  # Tempo je Szene
                 opts['ref_dissolves'] = prof.get('dissolves')          # Überblendungen an Schnitten
+                opts['ref_flow'] = prof.get('flow_scene')              # Bewegungstempo je Szene (Zeitlupe)
             self.say('Vorlage Bild für Bild vermessen (%d Bilder, %.1f s)' % (prof['n'], time.time() - t_x))
             try:                                                       # Effektbibliothek wächst mit jeder Vorlage
                 from .. import transfer_presets as tp

@@ -232,6 +232,27 @@ def refine_cuts(thumbs, bright, dark, grids, cuts):
     return res
 
 
+_DIS_SMALL = None
+
+
+def flow_speed(prev, cur, side=128):
+    """wie schnell sich das Bild bewegt: mittlere Flusslänge in strukturierten Bereichen, in Bildbreiten je Bild"""
+    global _DIS_SMALL
+    if _DIS_SMALL is None:
+        _DIS_SMALL = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+    h, w = prev.shape[:2]
+    s = side / float(max(h, w))
+    sz = (max(16, int(w * s)), max(16, int(h * s)))
+    a = cv2.cvtColor(cv2.resize(prev, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+    b = cv2.cvtColor(cv2.resize(cur, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+    f = _DIS_SMALL.calc(a, b, None)
+    gm = np.hypot(cv2.Sobel(a, cv2.CV_32F, 1, 0), cv2.Sobel(a, cv2.CV_32F, 0, 1))
+    m = gm > np.percentile(gm, 70)
+    if m.sum() < 20:
+        return None
+    return float(np.median(np.hypot(f[..., 0], f[..., 1])[m])) / sz[0]
+
+
 def rgb_shift(f):
     """Versatz zwischen Rot- und Blaukanal (Glitch/RGB-Split) in Pixeln bei 256er Bildbreite: (dx, dy); 0 wenn keiner"""
     r = f[..., 0].astype(np.float32)
@@ -313,7 +334,7 @@ def cut_dissolves(small, bounds):
 
 def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progress=None):
     """Ein Durchlauf über die Vorlage (Bild für Bild gelesen, auch für mehrminütige Videos mit wenig Speicher)."""
-    tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small, blacks, raws, eqs = [], [], [], [], [], [], [], [], [], [], [], [], []
+    tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small, blacks, raws, eqs, flw = [], [], [], [], [], [], [], [], [], [], [], [], [], []
     prev, prev_special = None, True
     size = None
     for i, t, f in iter_frames(path, fps, max_side):
@@ -341,14 +362,17 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         special = dk or gr is not None
         row = [0.0, 0.0, 1.0, 0.0, 0.0]
         a_i = None
+        flows_i = None
         if prev is not None and not special and not prev_special:
             dx, dy, z, rot, res = camera_motion(prev, f)
             a_i = float(res)
+            flows_i = flow_speed(prev, f)
             if not (abs(dx) < 0.0015 and abs(dy) < 0.0015 and abs(z - 1) < 0.002 and abs(rot) < 0.1):
                 row = [float(np.clip(dx, -0.3, 0.3)), float(np.clip(dy, -0.3, 0.3)), float(np.clip(z, 0.7, 1.4)),
                        float(np.clip(rot, -20, 20)), float(res)]     # res: Restfehler (hoch = Messung unsicher)
         cam.append(row)
         act.append(a_i)
+        flw.append(flows_i if a_i is not None else None)
         prev, prev_special = f.copy(), special
         if progress and i % 150 == 0:
             progress(i)
@@ -441,6 +465,11 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
             fxw[i] = w
             target[i] = w * tone[i] + (1 - w) * base
     # Tempo nur aus scharfen Bildern schätzen (in verwischten Übergangsbildern misst man die Unschärfe, nicht die Person)
+    # Tempo der Bildbewegung je Szene (Bildbreiten je Bild, scharfe Bilder ohne Effekte): für die Zeitlupe
+    flow_scene = []
+    for a0, a1 in zip(bounds[:-1], bounds[1:]):
+        v = [flw[i] for i in range(a0 + 1, a1) if flw[i] is not None and min(rel[i]) >= 0.75 and not dark[i] and not flat[i]]
+        flow_scene.append(round(float(np.median(v)), 5) if len(v) >= 4 else None)
     speed = scene_speeds([a if (a is not None and min(rel[i]) >= 0.75 and fxw[i] < 0.5) else None for i, a in enumerate(act)],
                          bounds, fps)
     diss = cut_dissolves(small, bounds)
@@ -449,5 +478,5 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
             'tone': np.round(target, 3).tolist(), 'fx': np.round(fxw, 3).tolist(), 'rel': np.round(rel, 3).tolist(),
             'cam': np.round(cam, 5).tolist(), 'dark': [bool(d) for d in dark], 'bars': out_grids,
             'rgb': [[round(float(a), 2), round(float(b), 2)] for a, b in rgb], 'speed': speed, 'dissolves': diss, 'flat': flat,
-            'effect_cuts': effect_cuts,
+            'effect_cuts': effect_cuts, 'flow_scene': flow_scene,
             'measured': ['tone', 'fx', 'rel', 'cam', 'dark', 'bars', 'rgb', 'speed (geschätzt aus der Bewegung)', 'dissolves']}

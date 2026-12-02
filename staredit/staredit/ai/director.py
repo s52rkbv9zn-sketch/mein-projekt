@@ -199,6 +199,13 @@ class Director:
         if self.opts.get('transfer'):                                  # Tempo der Vorlage-Szene (aus ihrer Bewegung)
             sp = (self.opts.get('ref_speed') or [])
             v = sp[shot['i']] if shot['i'] < len(sp) else 1.0
+            d = float(st.get('slowmo', 0.0)) - float(plan['style'].get('slowmo', 0.0))
+            if d > 0.1:                                                # Wunsch des Nutzers für diese Szene: Zeitlupe
+                f = max(0.4, 1.0 - 4.5 * d)                            # „Zeitlupe“ (+35 %) -> etwa halbes Tempo
+                if isinstance(v, list) and v:
+                    v = [(t, round(x * f, 3)) for t, x in v]
+                else:
+                    v = round(float(v or 1.0) * f, 3)
             if isinstance(v, list) and v:
                 return {'keys': [{'t': t, 'v': x, 'i': 'easeInOut'} for t, x in v]}, 'velocity'
             v = float(v or 1.0)
@@ -240,6 +247,24 @@ class Director:
                 keys = [{'t': 0.0, 'v': lo * 1.3, 'i': [0.6, 0.0, 0.9, 0.4]}, {'t': round(dur, 4), 'v': hi}]
             return {'keys': keys}, 'velocity'
         return float(base), 'slow' if base < 0.95 else 'normal'
+
+    def _clip_flow(self, mid, t0, dur):
+        """wie schnell sich das eigene Clip-Bild bei normalem Tempo bewegt (Bildbreiten je 1/30 s)"""
+        key = (mid, round(t0, 1))
+        cache = self.__dict__.setdefault('_flow_cache', {})
+        if key not in cache:
+            from ..analysis.video import iter_frames
+            from ..analysis.transfer import flow_speed
+            med = self.p['media'][mid]
+            prev, vals = None, []
+            for i, t, f in iter_frames(med['path'], 30, 192, crop=med.get('crop'), start=max(0.0, t0), dur=min(max(dur, 0.6), 1.5)):
+                if prev is not None:
+                    v = flow_speed(prev, f)
+                    if v is not None and v > 1e-5:                       # doppelte Bilder (Bildschirmaufnahme) überspringen
+                        vals.append(v)
+                prev = f
+            cache[key] = float(np.median(vals)) if len(vals) >= 4 else None
+        return cache[key]
 
     def _need_src(self, speed, dur):
         c = model.new_clip('x', 0, dur, 0)
