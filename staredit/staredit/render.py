@@ -104,10 +104,19 @@ def _render_range(project, es, f0, f1, out_path, project_dir, progress_q=None, c
     return dict(r.stats)
 
 
+_WQ = None
+_WCANCEL = None
+
+
+def _init_worker(q, cancel):
+    global _WQ, _WCANCEL
+    _WQ, _WCANCEL = q, cancel
+
+
 def _worker(args):
-    project, es, f0, f1, out_path, project_dir, q, cancel, wid = args
+    project, es, f0, f1, out_path, project_dir, wid = args
     try:
-        st = _render_range(project, es, f0, f1, out_path, project_dir, q, cancel, wid)
+        st = _render_range(project, es, f0, f1, out_path, project_dir, _WQ, _WCANCEL, wid)
         return {'ok': True, 'stats': st}
     except Cancelled:
         return {'ok': False, 'cancelled': True}
@@ -150,30 +159,34 @@ def export(project, out_path, settings=None, progress=None, cancel=None, project
 
             stats = _render_range(project, es, bounds[0], bounds[1], parts[0], project_dir, _Q(), cancel)
         else:
-            ctx = mp.get_context('fork') if hasattr(os, 'fork') else mp.get_context('spawn')
-            mgr = ctx.Manager()
-            q = mgr.Queue()
-            mcancel = mgr.Event()
-            pool = ctx.Pool(n_w)
-            jobs = pool.map_async(_worker, [(project, es, bounds[i], bounds[i + 1], parts[i], project_dir, q, mcancel, i) for i in range(n_w)])
-            done = 0
-            while not jobs.ready():
-                if cancel.is_set():
-                    mcancel.set()
-                try:
-                    while True:
-                        q.get_nowait()
-                        done += 1
-                except Exception:
-                    pass
-                if progress:
-                    el = time.time() - t0
-                    progress(done, total, el / max(done, 1) * (total - done) if done else None)
-                time.sleep(0.2)
-            res = jobs.get()
-            pool.close()
-            pool.join()
-            mgr.shutdown()
+            # frisch gestartete Prozesse (spawn): sicher auch aus Programmen mit Threads (fork kann dort hängen bleiben)
+            ctx = mp.get_context('spawn')
+            q = ctx.Queue()
+            mcancel = ctx.Event()
+            pool = ctx.Pool(n_w, initializer=_init_worker, initargs=(q, mcancel))
+            try:
+                jobs = pool.map_async(_worker, [(project, es, bounds[i], bounds[i + 1], parts[i], project_dir, i) for i in range(n_w)])
+                done = 0
+                while not jobs.ready():
+                    if cancel.is_set():
+                        mcancel.set()
+                    try:
+                        while True:
+                            q.get_nowait()
+                            done += 1
+                    except Exception:
+                        pass
+                    if progress:
+                        el = time.time() - t0
+                        progress(done, total, el / max(done, 1) * (total - done) if done else None)
+                    time.sleep(0.2)
+                res = jobs.get()
+                pool.close()
+            except BaseException:
+                pool.terminate()
+                raise
+            finally:
+                pool.join()
             if any(r.get('cancelled') for r in res) or cancel.is_set():
                 raise Cancelled()
             errs = [r['error'] for r in res if not r.get('ok')]
