@@ -376,7 +376,10 @@ def apply(tr, A, B, p_lin, ctx):
     prm.update(tr.get('params') or {})
     curve = tr.get('curve', 'linear' if kind in ('whip', 'zoom_in', 'zoom_out', 'spin', 'stretch') else 'easeInOut')
     prm['_curve'] = curve
-    p = anim.ease(curve, p_lin)
+    try:
+        p = anim.ease(curve, p_lin)
+    except ValueError:                                   # kaputte Kurve (alte Projekte): gleichmäßig
+        p = p_lin
     return entry['fn'](A, B, float(np.clip(p, 0, 1)), prm, ctx).astype(np.float32)
 
 

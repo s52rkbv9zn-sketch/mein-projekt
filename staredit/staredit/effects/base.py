@@ -121,14 +121,31 @@ def check_params(effect_dict):
             prob.append('%s: unbekannter Parameter %s' % (eff.name, k))
             continue
         pd = known[k]
+        if anim.is_animated(v) and not (isinstance(v.get('keys'), list) and all(isinstance(kk, dict) and 'v' in kk for kk in v['keys'])):
+            prob.append('%s.%s: Keyframes kaputt' % (eff.name, k))
+            continue
         vals = [kk['v'] for kk in v['keys']] if anim.is_animated(v) else [v]
         for x in vals:
-            if pd.kind in ('float', 'int') and isinstance(x, (int, float)):
-                if (pd.lo is not None and x < pd.lo - 1e-9) or (pd.hi is not None and x > pd.hi + 1e-9):
+            if pd.kind in ('float', 'int'):
+                if not _is_num(x):
+                    prob.append('%s.%s=%r ist keine Zahl' % (eff.name, k, x))
+                elif (pd.lo is not None and x < pd.lo - 1e-9) or (pd.hi is not None and x > pd.hi + 1e-9):
                     prob.append('%s.%s=%s außerhalb %s..%s' % (eff.name, k, x, pd.lo, pd.hi))
-            if pd.kind == 'choice' and x not in pd.choices:
+            elif pd.kind == 'bool' and not isinstance(x, (bool, int)):
+                prob.append('%s.%s=%r ist kein Ja/Nein-Wert' % (eff.name, k, x))
+            elif pd.kind in ('color', 'point') and not (isinstance(x, (list, tuple)) and len(x) == len(pd.default) and all(_is_num(y) for y in x)):
+                prob.append('%s.%s=%r: erwartet %d Zahlen' % (eff.name, k, x, len(pd.default)))
+            elif pd.kind == 'choice' and x not in pd.choices:
                 prob.append('%s.%s=%r nicht in %s' % (eff.name, k, x, pd.choices))
+    mix = effect_dict.get('mix', 1.0)
+    mixes = [kk.get('v') for kk in mix['keys']] if anim.is_animated(mix) and isinstance(mix.get('keys'), list) else [mix]
+    if not all(_is_num(m) for m in mixes):
+        prob.append('%s: mix=%r ist keine Zahl' % (eff.name, mix))
     return prob
+
+
+def _is_num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and np.isfinite(x)
 
 
 def eval_params(effect_dict, t):

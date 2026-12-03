@@ -255,7 +255,9 @@ def build_tracks(p, prof, reference=None, parts=PARTS, shutter=0.75, learned=Non
         src['audio']['mute'] = True
         p['tracks'].append(_track('source', [src], visible=False, locked=True, muted=True))
     p['reference'] = {'media': reference, 'fps': fps, 'frames': n, 'bounds': b,
-                      'cuts': [round(x / fps, 6) for x in b[1:-1]], 'profile': 'transfer.json', 'parts': list(parts)}
+                      'cuts': [round(x / fps, 6) for x in b[1:-1]], 'profile': 'transfer.json', 'parts': list(parts),
+                      # angewandte Startwerte (der Abgleich lernt daraus den Gesamtwert, nicht nur seine Nachbesserung)
+                      'learned': {'darken_offset': round(darken0 - 2.0, 3), 'blur_gain': round(blur_gain, 4)}}
     p['transfer'] = {'file': 'transfer.json', 'mode': 'tracks'}
     return {'scenes': len(scenes), 'blocks': made,
             'keyframes': sum(count_keys(c) for t in new_tracks for c in t['clips'])}

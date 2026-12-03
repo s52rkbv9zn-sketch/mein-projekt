@@ -183,6 +183,11 @@ def test_calibration_units_and_learning(rebuilt, tmp_path):
     assert rep['blur'] and rep['blur'][0]['gain'] < 0.85
     tone = reconstruct.ref_tracks(p)['tone']['clips']
     d0 = [e for e in tone[0]['effects'] if e['type'] == 'ref_tone'][0]['params'].get('darken', 2.0)
+    est = cal.estimate(p, rep)                       # Gesamtwerte (vor der Korrektur, bezogen auf den gemessenen Stand)
+    lo, hi = cal.DARKEN_RANGE
+    want = np.mean([np.clip(d0 - dl[0], lo, hi), np.clip(d0 - dl[20], lo, hi), np.clip(d0 - dl[40], lo, hi)]) - 2.0
+    assert est['darken_offset'] == pytest.approx(want, abs=1e-3) and est['scenes'] == 3
+    assert est['blur_gain'] < 0.85 and est['blocks'] == len(rep['blur'])
     done = cal.correct(p, rep)
     get = lambda c: [e for e in c['effects'] if e['type'] == 'ref_tone'][0]['params']['darken']
     assert get(tone[0]) == pytest.approx(d0 - 4.0) and get(tone[1]) == pytest.approx(d0 + 1.6)
@@ -192,12 +197,19 @@ def test_calibration_units_and_learning(rebuilt, tmp_path):
     st2 = reconstruct.frame_state(p, 18 / FPS)
     assert min(st2['rel']) < 0.25                                                   # Unschärfe verstärkt
     assert model.validate(p) == []
-    # Lernen: gleitendes Mittel in der Bibliothek, vorsichtig übernommen
+    # nach der Korrektur kennt das Projekt den Gesamtfaktor der Unschärfe je Block (fürs nächste Lernen)
+    assert set(p['reference']['calib_blur']) == {b['clip'] for b in rep['blur'] if abs(np.log(b['gain'])) >= 0.12}
+    # Lernen: Mittel über Projekte, je Projekt nur die neueste Schätzung, vorsichtig übernommen
     root = str(tmp_path / 'lib')
-    d = cal.learn(root, 'p1', done, rep)
+    d = cal.learn(root, 'p1', est, rep)
     assert d['n'] == 1 and os.path.exists(os.path.join(root, cal.LEARN_FILE))
+    assert d['darken_offset'] == pytest.approx(est['darken_offset'], abs=1e-3)
+    d = cal.learn(root, 'p1', dict(est, darken_offset=0.0), rep)                 # dasselbe Projekt: ersetzt, nicht doppelt
+    assert d['n'] == 1 and d['darken_offset'] == 0.0
+    d = cal.learn(root, 'p2', dict(est, darken_offset=-2.0), rep)
+    assert d['n'] == 2 and d['darken_offset'] == pytest.approx(-1.0)
     ld = cal.learned_defaults(root)
-    assert ld['n'] == 1 and ld['darken_offset'] == pytest.approx(0.5 * d['darken_offset'], abs=1e-3)
+    assert ld['n'] == 2 and ld['darken_offset'] == pytest.approx(2 / 3.0 * -1.0, abs=1e-3)
     q = copy.deepcopy(p)
     reconstruct.build_tracks(q, rebuilt.prof, learned={'darken_offset': -1.0, 'blur_gain': 0.8})
     t0 = reconstruct.ref_tracks(q)['tone']['clips'][0]
@@ -205,12 +217,39 @@ def test_calibration_units_and_learning(rebuilt, tmp_path):
     assert min(reconstruct.frame_state(q, 18 / FPS)['rel']) == pytest.approx(0.2, abs=0.01)
 
 
+def test_learning_is_unbiased(rebuilt, tmp_path):
+    """Startet ein Nachbau schon mit Gelerntem, muss die Schätzung trotzdem den wahren Gesamtwert liefern
+    (früher wurde nur die Nachbesserung gelernt: die Bibliothek blieb dauerhaft zu schwach)"""
+    p = copy.deepcopy(rebuilt.p)
+    tone = reconstruct.ref_tracks(p)['tone']['clips']
+    true_off = -1.0
+    for start_off in (0.0, 1.0, -0.5):
+        for c in tone:
+            e = [e for e in c['effects'] if e['type'] == 'ref_tone'][0]
+            e['params']['darken'] = 2.0 + start_off
+        rep = {'scenes': [{'clip': c['id'], 'dL': (2.0 + start_off) - (2.0 + true_off)} for c in tone], 'blur': []}
+        assert cal.estimate(p, rep)['darken_offset'] == pytest.approx(true_off)
+    # Unschärfe: Startwert des Nachbaus × bisherige Korrektur × gemessene Abweichung
+    p['reference']['learned'] = {'darken_offset': 0.0, 'blur_gain': 0.8}
+    blk = reconstruct.ref_tracks(p)['blur']['clips'][0]['id']
+    p['reference']['calib_blur'] = {blk: 0.9}
+    est = cal.estimate(p, {'scenes': [], 'blur': [{'clip': blk, 'gain': 1.25}]})
+    assert est['blur_gain'] == pytest.approx(0.8 * 0.9 * 1.25, abs=1e-3) and est['darken_offset'] is None
+    # altes Format der Lerndatei wird als ein Eintrag übernommen
+    root = str(tmp_path / 'lib')
+    os.makedirs(os.path.join(root, 'learn'))
+    with open(os.path.join(root, cal.LEARN_FILE), 'w') as fh:
+        json.dump({'n': 3, 'darken_offset': 0.6, 'blur_gain': 0.9}, fh)
+    d = cal.learn(root, 'p9', {'darken_offset': -0.2, 'blur_gain': None})
+    assert d['n'] == 2 and d['darken_offset'] == pytest.approx(0.2) and d['blur_gain'] == pytest.approx(0.9)
+
+
 def test_calibrate_end_to_end(rebuilt):
     res = rebuilt.call('calibrate', rounds=2, scale=0.25)
     assert res['before']['brightness_err'] is not None
+    assert res['estimate']['scenes'] >= 1 and res.get('learned', {}).get('n') == 1     # lernt auch ohne Korrektur
     if res['changes']['darken']:
         assert res['after']['brightness_err'] <= res['before']['brightness_err'] + 0.5
-        assert res.get('learned', {}).get('n') == 1
         assert rebuilt.hist.labels()['undo'][-1].startswith('Abgleich mit der Vorlage')
         rebuilt.call('undo')                                                       # Abgleich ist rückgängig machbar
         assert rebuilt.hist.labels()['redo'][-1].startswith('Abgleich mit der Vorlage')

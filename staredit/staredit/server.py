@@ -64,18 +64,19 @@ class App:
         from .compositor import Renderer
         s = self.session(pid)
         key = (pid, width)
-        rev = json.dumps(s.p, sort_keys=True)
+        rev = s.snapshot_json()                         # Stand unter der Sperre (KI-Jobs ändern parallel)
+        pj = json.loads(rev)
         with self.lock:
             ent = self.renderers.get(key)
             if ent is None or ent[0] != rev:
                 if ent:
                     ent[1].close()
-                scale = width / float(s.p['settings']['width'])
-                ent = (rev, Renderer(json.loads(rev), scale=scale, preview=True, project_dir=s.dir))
+                scale = width / float(pj['settings']['width'])
+                ent = (rev, Renderer(pj, scale=scale, preview=True, project_dir=s.dir))
                 self.renderers[key] = ent
             only = None
             if ref:
-                only = next((tr['id'] for tr in s.p['tracks'] if tr.get('ref_part') == 'source'), None)
+                only = next((tr['id'] for tr in pj['tracks'] if tr.get('ref_part') == 'source'), None)
                 if only is None:
                     raise ValueError('Dieses Projekt hat keine Vorlage zum Vergleichen')
             img = ent[1].frame_u8(float(t), only=only)
@@ -91,8 +92,12 @@ def make_handler(app):
             pass
 
         # ------------------------------------------------------------ Antworten
-        def send_json(self, obj, code=200):
-            data = json.dumps(obj, ensure_ascii=False, default=str).encode('utf-8')
+        def send_json(self, obj, code=200, lock=None):
+            if lock is not None:                    # Projekt nicht halb geändert ausliefern (KI-Jobs laufen parallel)
+                with lock:
+                    data = json.dumps(obj, ensure_ascii=False, default=str).encode('utf-8')
+            else:
+                data = json.dumps(obj, ensure_ascii=False, default=str).encode('utf-8')
             self.send_response(code)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(data)))
@@ -146,7 +151,13 @@ def make_handler(app):
         def body(self):
             n = int(self.headers.get('Content-Length') or 0)
             raw = self.rfile.read(n) if n else b''
-            return json.loads(raw.decode('utf-8')) if raw else {}
+            try:
+                b = json.loads(raw.decode('utf-8')) if raw else {}
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise ValueError('Anfrage ist kein gültiges JSON')
+            if not isinstance(b, dict):
+                raise ValueError('Anfrage muss ein JSON-Objekt sein')
+            return b
 
         def fail(self, e, code=400):
             self.send_json({'error': str(e)}, code)
@@ -180,10 +191,16 @@ def make_handler(app):
                     s = app.session(pid)
                     if rest == '':
                         return self.send_json({'project': s.p, 'versions': app.lib.versions(pid), 'history': s.hist.labels(),
-                                               'recovered': s.recovered})
+                                               'recovered': s.recovered}, lock=s.lock)
                     if rest == '/frame':
-                        return self.send_bytes(app.preview_frame(pid, float(q.get('t', 0)), int(q.get('w', 360)), ref=q.get('ref') == '1'),
-                                               'image/jpeg')
+                        try:
+                            t, w = float(q.get('t', 0)), int(float(q.get('w', 360)))
+                        except ValueError:
+                            raise ValueError('t (Sekunden) und w (Breite) müssen Zahlen sein')
+                        if not np.isfinite(t):
+                            raise ValueError('t ungültig')
+                        w = max(32, min(w, 2160))                 # Vorschau: nie riesig (Speicher)
+                        return self.send_bytes(app.preview_frame(pid, max(0.0, t), w, ref=q.get('ref') == '1'), 'image/jpeg')
                     mm = re.match(r'^/thumb/(\w+)$', rest)
                     if mm:
                         med = s.p['media'][mm.group(1)]
@@ -200,6 +217,8 @@ def make_handler(app):
                     if rest == '/presets':
                         return self.send_json({k: s.presets.list(k) for k in PRESET_KINDS})
                     if rest == '/version':
+                        if not str(q.get('v', '')).isdigit():
+                            raise ValueError('Versionsnummer fehlt (?v=1)')
                         return self.send_json({'project': app.lib.load_version(pid, int(q['v']))})
                 m = re.match(r'^/api/jobs/(\w+)$', path)
                 if m:
@@ -253,9 +272,12 @@ def make_handler(app):
                 s = app.session(pid)
                 if act == 'tool':
                     b = self.body()
+                    args = b.get('args') or {}
+                    if not isinstance(b.get('name'), str) or not isinstance(args, dict):
+                        raise ValueError('erwartet {"name": Werkzeug, "args": {...}}')
                     with app.lock:
-                        res = s.call(b['name'], **(b.get('args') or {}))
-                    return self.send_json({'result': res, 'project': s.p, 'history': s.hist.labels()})
+                        res = s.call(b['name'], **args)
+                    return self.send_json({'result': res, 'project': s.p, 'history': s.hist.labels()}, lock=s.lock)
                 if act == 'save':
                     s.save()
                     return self.send_json({'ok': True})
@@ -269,7 +291,7 @@ def make_handler(app):
                     dst, info = uploads.finish(s.dir, m2.group(1))
                     with app.lock:
                         res = s.call('import_media', path=dst, person=info.get('person'), name=info['name'])
-                    return self.send_json({'imported': [res], 'project': s.p})
+                    return self.send_json({'imported': [res], 'project': s.p}, lock=s.lock)
                 if act in ('ai/create', 'ai/instruct'):
                     b = self.body()
                     from .ai.agent import EditAgent
@@ -290,8 +312,11 @@ def make_handler(app):
                                     job['log'].append('Ton der Vorlage wird als Song genommen')
                                     wav = extract_audio(info['path'], os.path.join(s.dir, 'vorlage_ton_%s.wav' % ref), dur)
                                     with app.lock:
-                                        song = next((k for k, m in s.p['media'].items() if m.get('path') == wav), None) or \
-                                            s.call('import_media', path=wav, name='Ton der Vorlage')['media']
+                                        song = next((k for k, m in s.p['media'].items() if m.get('path') == wav), None)
+                                        if song:                           # neu herausgezogen (evtl. andere Länge)
+                                            s.call('refresh_media', media=song)
+                                        else:
+                                            song = s.call('import_media', path=wav, name='Ton der Vorlage')['media']
                                     dur = dur or info.get('duration')
                             r = ag.create(b.get('prompt', ''), song=song, reference=ref, duration=dur, check=b.get('check', True), **kw)
                         else:
@@ -301,27 +326,40 @@ def make_handler(app):
                     return self.send_json({'job': app.job(act, run)})
                 if act == 'calibrate':                                # Abgleich mit der Vorlage (läuft im Hintergrund)
                     b = self.body()
+                    try:
+                        rounds = max(1, min(3, int(b.get('rounds', 1))))
+                    except (TypeError, ValueError):
+                        raise ValueError('rounds muss 1, 2 oder 3 sein')
 
                     def run(job):
-                        r = s.call('calibrate', rounds=int(b.get('rounds', 1)))
+                        r = s.call('calibrate', rounds=rounds)
                         s.save()
                         return r
                     return self.send_json({'job': app.job('calibrate', run)})
                 if act == 'export':
                     b = self.body()
                     from .render import export, export_settings
+                    if b.get('fps'):
+                        try:
+                            b['fps'] = float(b['fps'])
+                        except (TypeError, ValueError):
+                            raise ValueError('Bildrate muss eine Zahl sein')
+                        if not 1 <= b['fps'] <= 240:
+                            raise ValueError('Bildrate muss zwischen 1 und 240 liegen')
+
+                    pj = json.loads(s.snapshot_json())            # Stand beim Klick: Weiterarbeiten ändert den Export nicht
+                    es = export_settings(pj, resolution=b.get('resolution') or None, fps=b.get('fps') or None,
+                                         codec=b.get('codec', 'h264'), container=b.get('container', 'mp4'), bitrate=b.get('bitrate') or None,
+                                         workers=4)                     # falsche Einstellungen: sofort Meldung statt Auftragsfehler
 
                     def run(job):
-                        es = export_settings(s.p, resolution=b.get('resolution') or None, fps=float(b['fps']) if b.get('fps') else None,
-                                             codec=b.get('codec', 'h264'), container=b.get('container', 'mp4'), bitrate=b.get('bitrate') or None,
-                                             workers=4)
-                        name = '%s_%s.%s' % (re.sub(r'\W+', '_', s.p['name'])[:40], time.strftime('%H%M%S'), es['container'])
+                        name = '%s_%s.%s' % (re.sub(r'\W+', '_', pj['name'])[:40], time.strftime('%H%M%S'), es['container'])
                         out = os.path.join(s.dir, 'renders', name)
 
                         def prog(d, t, eta):
                             job['progress'] = d / max(t, 1)
                             job['eta'] = eta
-                        rep = export(s.p, out, es, progress=prog, cancel=job['cancel'], project_dir=s.dir)
+                        rep = export(pj, out, es, progress=prog, cancel=job['cancel'], project_dir=s.dir)
                         rep['file'] = 'renders/' + name
                         return rep
                     return self.send_json({'job': app.job('export', run)})
@@ -340,7 +378,10 @@ def make_handler(app):
                 if not m:
                     return self.fail('nicht gefunden', 404)
                 n = int(self.headers.get('Content-Length') or 0)
-                st = uploads.write_chunk(app.lib.path(m.group(1)), m.group(2), int(q.get('offset', 0)), self.rfile, n)
+                off = str(q.get('offset', 0))
+                if not off.isdigit():
+                    return self.fail('offset muss eine Zahl sein')
+                st = uploads.write_chunk(app.lib.path(m.group(1)), m.group(2), int(off), self.rfile, n)
                 if st.get('conflict'):
                     left = n                                        # Rest des Körpers verwerfen, damit die Verbindung sauber bleibt
                     while left > 0:
@@ -380,7 +421,7 @@ def make_handler(app):
                     f.write(data)
                 with app.lock:
                     res.append(s.call('import_media', path=dst, person=person, name=name))
-            return self.send_json({'imported': res, 'project': s.p})
+            return self.send_json({'imported': res, 'project': s.p}, lock=s.lock)
     return H
 
 

@@ -48,6 +48,8 @@ class Renderer:
     # ------------------------------------------------------------------ Quellen
     def _reader(self, clip, media):
         crop = media.get('crop')
+        if crop and not (isinstance(crop, (list, tuple)) and len(crop) == 4 and crop[2] >= 16 and crop[3] >= 16):
+            crop = None                                        # kaputter Bildbereich (alte Projekte): ganze Quelle
         maxz = self._max_zoom(clip)
         dw, dh = decode_size(media, crop, self.W * maxz, self.H * maxz) if media['kind'] == 'video' else (None, None)
         if media['kind'] == 'image':
@@ -202,6 +204,9 @@ class Renderer:
     def transform_params(self, clip, t):
         tf = clip.get('transform', {})
         v = {k: anim.value(tf.get(k, d), t) for k, d in TRANSFORM_DEFAULTS.items()}
+        for k, d in TRANSFORM_DEFAULTS.items():        # kaputte Werte (alte/von Hand geänderte Projekte): Standard
+            if not isinstance(v[k], (int, float)):
+                v[k] = d
         ctx = {'t': t, 'W_out': self.p['settings']['width'], 'H_out': self.p['settings']['height'], 'fps': self.fps}
         dx, dy, sc, rot = fxb.transform_deltas(clip.get('effects', []), t, ctx)
         v['x'] += dx
@@ -288,6 +293,8 @@ class Renderer:
             out = np.ones((self.H, self.W, 4), np.float32)
             out[..., :3] = np.array(anim.value(clip.get('color', [0, 0, 0]), t), np.float32)
             return out, None
+        if k == 'adjust':                               # in Übergängen: durchsichtig
+            return np.zeros((self.H, self.W, 4), np.float32), None
         raise ValueError('Clip-Art %r kann nicht gerendert werden' % k)
 
     def _text_layer(self, clip, t):
@@ -317,6 +324,8 @@ class Renderer:
 
     def render_clip(self, clip, T, with_trails=True):
         t = T - clip['start']
+        if clip['kind'] == 'media' and (self.p['media'].get(clip.get('media')) or {}).get('kind', 'audio') == 'audio':
+            return np.zeros((self.H, self.W, 4), np.float32)   # reiner Ton auf einer Bildspur (alte Projekte): unsichtbar
         trails = next((e for e in clip.get('effects', []) if e['type'] == 'motion_trails' and e.get('on', True)), None) if with_trails else None
         layer = self._render_clip_core(clip, t)
         if trails is not None:
@@ -356,7 +365,7 @@ class Renderer:
                 sa = timemap.src_time(clip, t - shutter / 2, media['duration'])
                 sb = timemap.src_time(clip, t + shutter / 2, media['duration'])
                 n = max(n, int(math.ceil(abs(sb - sa) * media.get('fps', 30) * 1.5)))
-            samples = int(np.clip(n, 1, min(int(mb.get('samples', 12)), self.max_samples)))
+            samples = int(np.clip(n, 1, max(1, min(int(mb.get('samples', 12) or 1), self.max_samples))))
             if samples > 1:
                 offsets = [(k / (samples - 1) - 0.5) * shutter for k in range(samples)]
         mats = [M0] if samples == 1 else [self.matrix(clip, t + off, sw, sh, media)[0] for off in offsets]
@@ -399,21 +408,22 @@ class Renderer:
                 'render_base': self.render_base}
 
     def render_base(self, T):
-        """Bild nur aus den eigenen Ebenen (ohne die Ebenen des Vorlagen-Nachbaus) – zum Messen der Clip-Farbe"""
-        return self.frame(T, transfer=False, skip_ref=True)
+        """Bild nur aus den eigenen Ebenen (ohne die Ebenen des Vorlagen-Nachbaus und ohne die Projekt-Farbkorrektur,
+        die erst danach kommt) – genau das, was ref_tone als Eingang bekommt; zum Messen der Clip-Farbe"""
+        return self.frame(T, transfer=False, skip_ref=True, grade=False)
 
     # ------------------------------------------------------------------ Bild zusammensetzen
-    def frame(self, T, transfer=True, skip_ref=False, only=None):
+    def frame(self, T, transfer=True, skip_ref=False, only=None, grade=True):
         """Ausgabebild zur Zeit T. skip_ref: ohne die Ebenen des Vorlagen-Nachbaus; only: nur diese Spur (auch wenn
-        sie ausgeblendet ist, z. B. die Vorlage selbst für den Vergleich)"""
+        sie ausgeblendet ist, z. B. die Vorlage selbst für den Vergleich); grade=False: ohne Projekt-Farbkorrektur"""
         prev = self._frame
         self._frame = {}
         try:
-            return self._frame_impl(T, transfer and only is None, skip_ref, only)
+            return self._frame_impl(T, transfer and only is None, skip_ref, only, grade and only is None)
         finally:
             self._frame = prev
 
-    def _frame_impl(self, T, transfer, skip_ref, only):
+    def _frame_impl(self, T, transfer, skip_ref, only, grade=True):
         canvas = np.empty((self.H, self.W, 3), np.float32)
         canvas[...] = self.bg
         for tr in self.p['tracks']:
@@ -432,6 +442,9 @@ class Renderer:
             for item in self._track_items(tr, T):
                 if item[0] == 'single':
                     c = item[1]
+                    if c['kind'] == 'adjust':          # Einstellungsebene auf einer Bildspur (alte/von Hand geänderte Projekte)
+                        canvas = self._adjust(c, T, canvas)
+                        continue
                     layer = self.render_clip(c, T)
                     blend_mod.composite(canvas, layer, c.get('blend', 'normal'))
                 else:
@@ -444,7 +457,7 @@ class Renderer:
                     ctx['_morph_cache'] = self._ctx_shared.setdefault('morph', {})
                     layer = tr_mod.apply(tdef, la, lb, pl, ctx)
                     blend_mod.composite(canvas, layer, b.get('blend', 'normal'))
-        if self.p.get('grade') and only is None:
+        if self.p.get('grade') and grade:
             rgba = np.concatenate([canvas, np.ones((self.H, self.W, 1), np.float32)], axis=2)
             ctx = {'t': T, 'T': T, 'px': self.px, 'fps': self.fps, 'frame': int(round(T * self.fps)), 'W': self.W, 'H': self.H,
                    'opaque': True, 'project_dir': self.project_dir}

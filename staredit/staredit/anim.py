@@ -112,10 +112,16 @@ def curve_fn(curve):
     if fn is not None:
         return fn
     if isinstance(curve, (list, tuple)) and len(curve) == 4:
-        fn = _bezier_fn(*[float(c) for c in curve])
+        try:
+            fn = _bezier_fn(*[float(c) for c in curve])
+        except (TypeError, ValueError):
+            raise ValueError('unbekannte Kurve: %r (Bezier braucht 4 Zahlen)' % (curve,))
     elif isinstance(curve, dict) and 'points' in curve:
-        fn = _pchip_fn(curve['points'])
-    elif curve in NAMED_BEZIER:
+        try:
+            fn = _pchip_fn(curve['points'])
+        except (TypeError, ValueError, IndexError):
+            raise ValueError('unbekannte Kurve: %r (Punkte als [[x, y], ...])' % (curve,))
+    elif isinstance(curve, str) and curve in NAMED_BEZIER:
         fn = _bezier_fn(*NAMED_BEZIER[curve])
     elif curve == 'linear':
         fn = lambda x: x
@@ -236,8 +242,8 @@ def remove_key(spec, t, tol=1e-3):
     keys = [k for k in spec['keys'] if abs(k['t'] - t) > tol]
     if len(keys) == len(spec['keys']):
         raise KeyError('kein Keyframe bei %.3f s' % t)
-    if not keys:
-        return value(spec, t)
+    if not keys:                                     # letzter Keyframe weg: sein Wert bleibt als fester Wert
+        return spec['keys'][0]['v']
     if len(keys) == 1:
         return keys[0]['v']
     spec['keys'] = keys
@@ -294,10 +300,28 @@ def curve_table(curve, n=64):
 
 
 def keys_from(points, curve='easeInOut'):
-    """[(t, v), ...] oder [(t, v, kurve), ...] -> animierter Wert"""
+    """[(t, v), ...], [(t, v, kurve), ...] oder [{'t', 'v', 'i'}, ...] -> animierter Wert.
+    Kaputte Eingaben -> ValueError mit verständlicher Meldung."""
+    if isinstance(points, dict) and 'keys' in points:
+        points = points['keys']
+    if not isinstance(points, (list, tuple)) or not points:
+        raise ValueError('Keyframes als Liste [[t, wert, kurve], ...] angeben')
     keys = []
     for p in points:
-        keys.append({'t': float(p[0]), 'v': p[1], 'i': p[2] if len(p) > 2 else curve})
+        if isinstance(p, dict):
+            t, v, i = p.get('t'), p.get('v'), p.get('i', p.get('curve', curve))
+        elif isinstance(p, (list, tuple)) and len(p) >= 2:
+            t, v, i = p[0], p[1], (p[2] if len(p) > 2 else curve)
+        else:
+            raise ValueError('Keyframe %r: erwartet [t, wert] oder {"t": .., "v": ..}' % (p,))
+        try:
+            t = float(t)
+        except (TypeError, ValueError):
+            raise ValueError('Keyframe-Zeit %r ist keine Zahl' % (t,))
+        if not math.isfinite(t):
+            raise ValueError('Keyframe-Zeit %r ungültig' % (t,))
+        curve_fn(i or 'linear')
+        keys.append({'t': t, 'v': v, 'i': i or 'linear'})
     keys.sort(key=lambda k: k['t'])
     return {'keys': keys}
 

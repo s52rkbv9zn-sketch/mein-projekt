@@ -186,8 +186,39 @@ def correct(p, rep, damping=0.8, dl_tol=1.5, blur_tol=0.12):
             return v if v >= 0.95 else round(float(np.clip(v * g, 0.02, 0.97)), 3)
         for k in ('rel_x', 'rel_y'):
             e['params'][k] = _map_values(e['params'].get(k, 1.0), scale)
+        cb = p.setdefault('reference', {}).setdefault('calib_blur', {})       # Gesamtfaktor je Block (fürs Lernen)
+        cb[c['id']] = round(float(cb.get(c['id'], 1.0)) * g, 4)
         done['blur'].append({'scene': b['name'], 'gain': b['gain'], 'factor': round(g, 3)})
     return done
+
+
+def _mean_value(spec, default):
+    if anim.is_animated(spec):
+        vs = [float(k['v']) for k in spec['keys']]
+        return float(np.mean(vs)) if vs else default
+    return default if spec is None else float(spec)
+
+
+def estimate(p, rep):
+    """Was hätte bei diesem Projekt gepasst? Gesamtwerte gegenüber einem Nachbau ohne Gelerntes, bezogen auf den
+    Stand, in dem rep gemessen wurde: Versatz von ref_tone.darken (Mittel der Szenen) und Unschärfe-Stärke
+    (geometrisches Mittel der Blöcke). Nicht nur die Nachbesserung, sonst lernt die Bibliothek zu wenig."""
+    lo, hi = DARKEN_RANGE
+    offs = []
+    for s in rep.get('scenes') or []:
+        c = _find(p, s['clip'])
+        e = next((e for e in (c or {}).get('effects', []) if e['type'] == 'ref_tone'), None)
+        if e is None:
+            continue
+        cur = _mean_value(e['params'].get('darken'), 2.0)
+        offs.append(float(np.clip(cur - s['dL'], lo, hi)) - 2.0)        # 1 Stufe darken ≈ 1 L
+    ref = p.get('reference') or {}
+    g0 = float((ref.get('learned') or {}).get('blur_gain', 1.0))
+    cb = ref.get('calib_blur') or {}
+    gains = [g0 * float(cb.get(b['clip'], 1.0)) * float(np.clip(b['gain'], 0.5, 2.0)) for b in rep.get('blur') or []]
+    return {'darken_offset': round(float(np.mean(offs)), 3) if offs else None,
+            'blur_gain': round(float(np.exp(np.mean(np.log(gains)))), 4) if gains else None,
+            'scenes': len(offs), 'blocks': len(gains)}
 
 
 # ------------------------------------------------------------------------------------------ Lernen
@@ -211,24 +242,34 @@ def learned_defaults(lib_root):
             'blur_gain': round(float(d.get('blur_gain', 1.0)) ** w, 4), 'n': n}
 
 
-def learn(lib_root, project_id, done, rep_before, rep_after=None):
-    """Korrekturen eines Abgleichs ins gleitende Mittel der Bibliothek übernehmen"""
+def learn(lib_root, project_id, est, rep_before=None, rep_after=None):
+    """Schätzung eines Projekts (estimate) in die Bibliothek übernehmen. Je Projekt zählt nur die neueste Schätzung
+    (mehrmaliges Abgleichen desselben Projekts verzerrt nichts); gelernt wird das Mittel der neuesten Projekte."""
+    if est.get('darken_offset') is None and est.get('blur_gain') is None:
+        return load_learned(lib_root)
     d = load_learned(lib_root)
-    n = min(int(d.get('n', 0)), MAX_LEARN - 1)
-    dk = [x['delta'] for x in done['darken']]
-    bg = [np.log(x['factor']) for x in done['blur']]
-    # auch Szenen ohne Korrektur zählen (Mittel über alle Szenen, nicht nur die abweichenden)
-    ns = max(1, len(rep_before.get('scenes') or []))
-    nb = max(1, len(rep_before.get('blur') or []))
-    m_dark = float(np.sum(dk)) / ns
-    m_blur = float(np.exp(np.sum(bg) / nb))
-    d['darken_offset'] = round((float(d.get('darken_offset', 0.0)) * n + m_dark) / (n + 1), 3)
-    d['blur_gain'] = round(float(np.exp((np.log(float(d.get('blur_gain', 1.0))) * n + np.log(m_blur)) / (n + 1))), 4)
-    d['n'] = n + 1
+    projs = d.get('projects')
+    if not isinstance(projs, dict):                        # altes Format: bisheriges Mittel als ein Eintrag
+        projs = {}
+        if d.get('n'):
+            projs['_bisher'] = {'darken_offset': float(d.get('darken_offset', 0.0)),
+                                'blur_gain': float(d.get('blur_gain', 1.0)), 'time': ''}
+    old = projs.get(project_id) or {}
+    ent = {'time': time.strftime('%Y-%m-%dT%H:%M:%S')}
+    for k in ('darken_offset', 'blur_gain'):
+        ent[k] = est[k] if est.get(k) is not None else old.get(k)
+    projs[project_id] = ent
+    projs = dict(sorted(projs.items(), key=lambda kv: kv[1].get('time') or '')[-MAX_LEARN:])
+    dv = [float(v['darken_offset']) for v in projs.values() if v.get('darken_offset') is not None]
+    bv = [np.log(float(v['blur_gain'])) for v in projs.values() if v.get('blur_gain')]
+    d['darken_offset'] = round(float(np.mean(dv)), 3) if dv else 0.0
+    d['blur_gain'] = round(float(np.exp(np.mean(bv))), 4) if bv else 1.0
+    d['n'] = len(projs)
+    d['projects'] = projs
     hist = d.setdefault('history', [])
-    hist.append({'project': project_id, 'time': time.strftime('%Y-%m-%dT%H:%M:%S'), 'darken_mean': round(m_dark, 3),
-                 'blur_factor': round(m_blur, 4), 'brightness_err': rep_before.get('brightness_err'),
-                 'blur_err': rep_before.get('blur_err'),
+    hist.append({'project': project_id, 'time': ent['time'], 'darken_offset': ent['darken_offset'],
+                 'blur_gain': ent['blur_gain'], 'brightness_err': (rep_before or {}).get('brightness_err'),
+                 'blur_err': (rep_before or {}).get('blur_err'),
                  'brightness_err_after': (rep_after or {}).get('brightness_err'), 'blur_err_after': (rep_after or {}).get('blur_err')})
     del hist[:-200]
     path = os.path.join(lib_root, LEARN_FILE)
@@ -245,9 +286,20 @@ def calibrate(session, rounds=1, scale=0.25, step=2, verify=True, log=None, canc
     """Abgleich-Schleife auf einem Projekt der Werkzeug-API (rückgängig machbar). rounds: Mess-/Korrektur-Runden;
     verify: danach noch einmal messen (zeigt die Verbesserung)."""
     log = log or (lambda m: None)
-    p = session.p
-    meas, st = measure(p, session.dir, scale, step, log, cancel)
-    first = rep = analyse(p, meas, st)
+
+    def snapshot():                                    # Stand unter der Sperre kopieren (Oberfläche kann parallel ändern)
+        with session.lock:
+            return json.loads(json.dumps(session.p))
+
+    def run_measure():
+        pp = snapshot()
+        meas, st = measure(pp, session.dir, scale, step, log, cancel)
+        rep = analyse(pp, meas, st)
+        return rep, estimate(pp, rep)
+
+    first, est = run_measure()
+    rep = first
+    pid = session.p.get('id')
     log('Abgleich vorher: Helligkeit ±%s L, Unschärfe-Faktor %s' % (rep['brightness_err'], rep['blur_err']))
     total = {'darken': [], 'blur': []}
     for r in range(max(1, int(rounds))):
@@ -263,13 +315,12 @@ def calibrate(session, rounds=1, scale=0.25, step=2, verify=True, log=None, canc
         if not done['darken'] and not done['blur']:
             break
         if r + 1 < rounds or verify:
-            meas, st = measure(session.p, session.dir, scale, step, log, cancel)
-            rep = analyse(session.p, meas, st)
+            rep, est = run_measure()
             log('Abgleich nach Runde %d: Helligkeit ±%s L, Unschärfe-Faktor %s' % (r + 1, rep['brightness_err'], rep['blur_err']))
     out = {'before': {k: first[k] for k in ('brightness_err', 'blur_err')},
            'after': {k: rep[k] for k in ('brightness_err', 'blur_err')} if rep is not first else None,
-           'changes': total, 'scenes': rep['scenes'], 'blur': rep['blur']}
-    if learn_lib and (total['darken'] or total['blur']):
-        lib_root = session.lib.root
-        out['learned'] = {k: v for k, v in learn(lib_root, p.get('id'), total, first, out['after']).items() if k != 'history'}
+           'changes': total, 'scenes': rep['scenes'], 'blur': rep['blur'], 'estimate': est}
+    if learn_lib and (est.get('darken_offset') is not None or est.get('blur_gain') is not None):
+        out['learned'] = {k: v for k, v in learn(session.lib.root, pid, est, first, out['after']).items()
+                          if k not in ('history', 'projects')}
     return out

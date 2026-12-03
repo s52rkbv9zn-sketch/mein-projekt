@@ -102,13 +102,22 @@ def _outline(m, W, H):
 _RVM = None
 
 
+def _rvm_path():
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands = [os.environ.get('STAREDIT_RVM', ''), os.path.join(os.environ.get('AI_MODELS', ''), 'rvm_resnet50_fp32.onnx'),
+             os.path.join(here, '..', 'models', 'rvm_resnet50_fp32.onnx'), os.path.join(here, '..', 'models', 'rvm_mobilenetv3_fp32.onnx')]
+    return next((c for c in cands if c and os.path.exists(c)), None)
+
+
+def subject_available():
+    """ist das Freistell-Modell für Personen-Masken da?"""
+    return _RVM is not None or _rvm_path() is not None
+
+
 def _rvm_session():
     global _RVM
     if _RVM is None:
-        here = os.path.dirname(os.path.abspath(__file__))
-        cands = [os.environ.get('STAREDIT_RVM', ''), os.path.join(os.environ.get('AI_MODELS', ''), 'rvm_resnet50_fp32.onnx'),
-                 os.path.join(here, '..', 'models', 'rvm_resnet50_fp32.onnx'), os.path.join(here, '..', 'models', 'rvm_mobilenetv3_fp32.onnx')]
-        path = next((c for c in cands if c and os.path.exists(c)), None)
+        path = _rvm_path()
         if path is None:
             raise RuntimeError('Personen-Maske braucht das Freistell-Modell (RobustVideoMatting ONNX). Pfad über STAREDIT_RVM angeben.')
         import onnxruntime as ort
@@ -172,7 +181,7 @@ def _render_mask_full(m, t, W, H, src_img, src_key):
         s = max(m['softness'], 1e-3)
         out = np.clip((1 - d) / s + 0.5 * 0, 0, 1)
     elif t_ == 'subject':
-        if src_img is None:
+        if src_img is None or not subject_available():   # ohne Modell (z. B. Projekt von anderem Rechner): Maske aus
             return None
         a = subject_alpha(src_img, src_key)
         out = cv2.resize(a, (W, H), interpolation=cv2.INTER_LINEAR) if a.shape != (H, W) else a

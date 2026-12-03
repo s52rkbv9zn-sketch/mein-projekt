@@ -1,6 +1,6 @@
 # StarEdit – Entwicklungsstand
 
-Stand: 2026-12-03 · Tests: `cd staredit && python3 -m pytest -q tests` (52 Tests: Engine, Export, Audio, Werkzeuge, Upload, KI Ende-zu-Ende, Vorlagen-Nachbau als Ebenen, Übergänge, Abgleich, Glitch, Vergleich)
+Stand: 2026-12-03 · Tests: `cd staredit && python3 -m pytest -q tests` (57 Tests: Engine, Export, Audio, Werkzeuge, Upload, KI Ende-zu-Ende, Vorlagen-Nachbau als Ebenen, Übergänge, Abgleich, Glitch, Vergleich, kaputte Eingaben, Server-Anfragen, gleichzeitige Zugriffe)
 
 Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe Spalte) · ❌ fehlt noch
 
@@ -34,7 +34,7 @@ Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe S
 | 24 Export | ✅ | MP4/MOV, H.264/HEVC, 720p-4K, 24/25/30/50/60 fps, Bitrate oder Qualitätsstufe, Ton synchron, Fortschritt, Abbruch (Teildatei wird gelöscht), Fehlermeldungen; Teilprozesse frisch gestartet (kein Hängenbleiben), Lesepuffer nach Speicher begrenzt, bei Absturz eines Prozesses automatische Wiederholung mit weniger Prozessen | |
 | 25 Speichern | ✅ | Autosave, Undo/Redo (200 Schritte), Wiederherstellung, Duplikat, Papierkorb, Versionen mit Notiz und Vergleich | |
 | 26 Bedienung | 🟡 | Web-Oberfläche, auch am Handy nutzbar (Spalten untereinander, KI zuerst) | keine native iPhone-App (siehe Grenzen) |
-| 27 Tests | ✅ | 43 automatische Tests mit künstlichen und echten Medien | |
+| 27 Tests | ✅ | 57 automatische Tests mit künstlichen und echten Medien; dazu ein Zufallstest der Werkzeug-API (je Lauf ~1500 zufällige Aufrufe mit kaputten Eingaben, Rendern dazwischen): 0 Abstürze, 0 Bildfehler | Zufallstest: `python3 tests/fuzz_tools.py SEED AUFRUFE` |
 
 ## KI-Editor („AI Edit Studio“)
 
@@ -68,7 +68,7 @@ Ein Befehl: `python3 -m staredit make "Wunsch" --ref VORLAGE [TEIL2 …] --clips
 | Bearbeitbares Projekt | ✅ | Nachbau als Ebenen mit Keyframes statt festem Filter: Kamera, Balken, Unschärfe, Glitch, Licht & Farbe je Szene/Bild; alles in der Timeline änderbar, eigene Effekte darüber/darunter; Clips tauschen ohne Verlust (`replace_media`, Oberfläche „Clip tauschen gegen …“); Bild gleich wie vorher (PSNR ≥ 55 dB am echten Projekt) | ca. 2000 Keyframes je 17 s (Kamera Bild für Bild gemessen); im Graph gut sichtbar, aber viele |
 | Übergänge als Objekte | ✅ | Schnitt-Marken in der Timeline: Übergang Bild für Bild ansehen (Bewegung, Zoom, Drehung, Unschärfe, Glitch, Blitz), als Preset speichern, anderes Preset mit Stärke einsetzen (schreibt Keyframes, auf die vorhandene Bewegung gerechnet) | |
 | Vergleich in der Oberfläche | ✅ | „Vergleich“: Vorlage und Edit nebeneinander, Bild für Bild, auch beim Abspielen | |
-| Abgleich-Schleife (Lernen) | ✅ | `calibrate` / Knopf „Mit Vorlage abgleichen“ / automatisch in `make`: Helligkeit je Szene und Unschärfe gegen die Vorlage messen und nachstellen; Gelerntes startet den nächsten Nachbau | Helligkeit am Testprojekt: ±4,5 → ±2,0 L in 2 Runden (1 min); abdunkeln nur bis +3 L (sonst dunkle, rotstichige Gesichter: dafür ist der Lichtkegel da); Kamera und Farbe werden noch nicht nachgeregelt |
+| Abgleich-Schleife (Lernen) | ✅ | `calibrate` / Knopf „Mit Vorlage abgleichen“ / automatisch in `make`: Helligkeit je Szene und Unschärfe gegen die Vorlage messen und nachstellen; Gelerntes startet den nächsten Nachbau (gelernt wird je Projekt der Gesamtwert, nicht nur die Nachbesserung) | Helligkeit am Testprojekt: ±4,5 → ±2,0 L in 2 Runden (1 min); abdunkeln nur bis +3 L (sonst dunkle, rotstichige Gesichter: dafür ist der Lichtkegel da); Kamera und Farbe werden noch nicht nachgeregelt |
 | Effektbibliothek | ✅ | jeder Übergang einer Vorlage wird ein Preset (Wischer, Zoom-Stoß, Blitz, Schwarzbild, geteilt, Unschärfe, Glitch) und ist an jedem Schnitt anwendbar (Schnitt-Marke, `apply_transition`, `set_transition type=vorlage`); in KI-Edits ohne Vorlage auf Wunsch („mit meinen gelernten Übergängen“) | |
 | Vergleichsprüfung | ✅ | `compare` und automatisch nach `make`: Schnitt-Timing, Bewegung je Schnitt, Flackern, Wackler, Unschärfe, Helligkeit je Szene, Ton-Versatz, Vergleichsbild | |
 | Lange Vorlagen | ✅ | Analyse Bild für Bild (3 min: ca. 1,5 min Rechenzeit, unter 200 MB Speicher) | |

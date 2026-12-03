@@ -276,3 +276,155 @@ def test_transition_presets_from_reference_library(session):
     rr.close()
     assert at_cut.mean() < 0.06                                             # Schwarzbild der Vorlage am Schnitt
     assert np.abs(before - plain).mean() > 0.01                             # Zoom-Stoß vor dem Schnitt verändert das Bild
+
+
+def test_bad_inputs_give_clear_errors_and_keep_project_valid(session):
+    """Zufallstest-Funde: kaputte Eingaben -> verständliche Meldung (ToolError), Projekt bleibt gültig und renderbar"""
+    from staredit.compositor import Renderer
+    s, ids = session, session.ids
+    c = s.call('add_clip', track=ids['video'], media=ids['a'], start=0.0, dur=1.0)['clip']
+    adj = s.call('add_track', kind='adjust')['track']
+    bad = [
+        ('set_value', dict(clip=c, path='transform.x', value=None)),             # früher: Absturz beim Rendern
+        ('set_value', dict(clip=c, path='transform.scale', value='groß')),
+        ('set_value', dict(clip=c, path='effects', value=1)),
+        ('set_keyframe', dict(clip=c, path='transform.scale', value=1.2)),       # ohne Zeit
+        ('set_keyframe', dict(clip=c, path='transform.scale', value=[1, 2], t=0.5)),
+        ('set_speed', dict(clip=c, keys=[[0, 'schnell']])),
+        ('set_time_map', dict(clip=c, keys='abc')),
+        ('add_clip', dict(track=ids['video'], kind='adjust', dur=1.0)),          # Einstellungsebene auf Bildspur
+        ('add_clip', dict(track=adj, media=ids['a'], dur=1.0)),                  # Video auf Einstellungsspur
+        ('add_clip', dict(track=ids['video'], kind='bogus')),
+        ('add_clip', dict(track=ids['video'], media=ids['a'], props={'kind': 'adjust'})),
+        ('duplicate_clip', dict(clip=c, track=adj)),
+        ('save_preset', dict(kind='text', name='x', clip=c)),                   # kein Textclip
+        ('save_preset', dict(kind='curve', name='x', clip=c, path='transform.x')),
+        ('set_settings', dict(background='rot')),
+        ('set_clip', dict(clip='cBOGUS', name='x')),
+        ('set_keyframe', dict(clip=c, path='transform.scale')),                 # Pflichtwert fehlt
+        ('delete_keyframe', dict(clip=c, path='transform.x', t=0.0)),            # früher: Wert wurde None
+        ('set_motion_blur', dict(clip=c, samples=0)),                           # früher: NaN im Bild
+        ('set_motion_blur', dict(clip=c, shutter=-10)),
+        ('set_transition', dict(clip=c, type='whip', curve='bogus')),           # früher: Absturz beim Rendern
+        ('set_transition', dict(clip=c, type='whip', dur=0)),
+        ('tag_media', dict(media=ids['a'], crop=[0, 0, 1, 1])),                  # früher: Division durch 0
+        ('tag_media', dict(media=ids['song'], crop=[0, 0, 100, 100])),
+        ('add_effect', dict(target=c, type='brightness', params={'amount': 'viel'})),
+        ('add_effect', dict(target=c, type='brightness', mix='x')),
+        ('save_preset', dict(kind='effect', name='kaputt', data=[1, 2])),
+        ('save_preset', dict(kind='transition', name='kaputt', data={'type': 'gibtsnicht'})),
+    ]
+    for name, args in bad:
+        before = s.snapshot_json()
+        with pytest.raises(ToolError):
+            s.call(name, **args)
+        assert s.snapshot_json() == before, name
+    # Ton auf eine Bildspur kopieren: abgelehnt
+    sc = s.call('add_clip', track=ids['music'], media=ids['song'], start=0.0, dur=1.0)['clip']
+    with pytest.raises(ToolError):
+        s.call('duplicate_clip', clip=sc, track=ids['video'])
+    # kaputtes Preset (von Hand in die Bibliothek gelegt): Anwenden gibt Meldung, Projekt bleibt
+    s.presets.save('effect', 'handgemacht', {'type': 'gibtsnicht', 'params': {}})
+    before = s.snapshot_json()
+    with pytest.raises(ToolError):
+        s.call('apply_preset', kind='effect', name='handgemacht', target=c)
+    assert s.snapshot_json() == before
+    # Keyframes als Objekte {t, v} gehen jetzt auch
+    s.call('set_speed', clip=c, keys=[{'t': 0, 'v': 1.0}, {'t': 1.0, 'v': 0.5, 'i': 'easeOut'}])
+    assert anim.is_animated(model.find_clip(s.p, c)[1]['time']['speed'])
+    assert model.validate(s.p) == []
+    r = Renderer(s.p, scale=0.2, preview=True, project_dir=s.dir)
+    assert np.isfinite(r.frame(0.5)).all()
+    r.close()
+
+
+def test_old_broken_project_stays_editable_and_renders(session):
+    """Projekt mit altem Fehler (Einstellungsebene auf Bildspur, kaputter Wert): weiter bearbeitbar, rendert"""
+    from staredit.compositor import Renderer
+    from staredit.effects import base as fxb
+    s, ids = session, session.ids
+    c = s.call('add_clip', track=ids['video'], media=ids['a'], start=0.0, dur=1.0)['clip']
+    vt = next(t for t in s.p['tracks'] if t['id'] == ids['video'])
+    bad = model.new_clip(None, 0.0, 1.0, kind='adjust')
+    bad['effects'] = [fxb.new_effect('brightness')]
+    vt['clips'].append(bad)
+    model.find_clip(s.p, c)[1]['transform']['x'] = None
+    assert model.validate(s.p)                                                  # alter Fehler wird erkannt …
+    s.call('set_clip', clip=c, name='geht noch')                                # … blockiert aber keine Änderung
+    with pytest.raises(ToolError):
+        s.call('set_value', clip=c, path='transform.y', value=None)             # neue Fehler weiter abgelehnt
+    r = Renderer(s.p, scale=0.2, preview=True, project_dir=s.dir)
+    assert np.isfinite(r.frame(0.5)).all()
+    r.close()
+
+
+def test_session_lock_parallel_jobs(session):
+    """KI-Job ändert das Projekt, gleichzeitig liest die Oberfläche: nie halb geänderte Stände"""
+    import json
+    import threading
+    s, ids = session, session.ids
+    c = s.call('add_clip', track=ids['video'], media=ids['a'], start=0.0, dur=1.0)['clip']
+    errs = []
+
+    def writer():
+        try:
+            for k in range(150):
+                s.bulk('Job %d' % k, lambda p, k=k: p['media'].update({'tmp%d' % (k % 7): {'kind': 'image', 'path': '-', 'duration': 1.0}})
+                       or p['media'].pop('tmp%d' % ((k + 3) % 7), None))
+                s.call('set_value', clip=c, path='transform.x', value=(k % 10) / 100.0)
+        except Exception as e:                       # pragma: no cover
+            errs.append(e)
+
+    def reader():
+        try:
+            for _ in range(300):
+                json.loads(s.snapshot_json())
+        except Exception as e:                       # pragma: no cover
+            errs.append(e)
+    th = [threading.Thread(target=writer), threading.Thread(target=reader), threading.Thread(target=reader)]
+    for t in th:
+        t.start()
+    for t in th:
+        t.join()
+    assert not errs
+
+
+def test_server_rejects_bad_requests_cleanly(tmp_path):
+    """kaputte Anfragen an den Server: verständliche 400-Meldung statt Absturz (500) oder riesiger Vorschau"""
+    import json
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from staredit.server import App, make_handler
+    lib = Library(str(tmp_path / 'lib'))
+    s = Session.new(lib, 'Server', 360, 640, 30)
+    s.save()
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(App(lib)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = 'http://127.0.0.1:%d/api/p/%s' % (srv.server_address[1], s.p['id'])
+
+    def call(url, method='GET', body=None):
+        req = urllib.request.Request(url, data=body, method=method)
+        try:
+            r = urllib.request.urlopen(req)
+            return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+    try:
+        for url, method, body in [
+                (base + '/frame?t=abc', 'GET', None),
+                (base + '/version', 'GET', None),
+                (base + '/tool', 'POST', b'kaputt'),
+                (base + '/tool', 'POST', b'[1, 2]'),
+                (base + '/tool', 'POST', json.dumps({'name': 'add_clip', 'args': [1]}).encode()),
+                (base + '/calibrate', 'POST', json.dumps({'rounds': 'x'}).encode()),
+                (base + '/export', 'POST', json.dumps({'fps': 'abc'}).encode()),
+                (base + '/export', 'POST', json.dumps({'codec': 'xyz'}).encode()),
+                (base + '/upload/0123456789abcdef?offset=x', 'PUT', b'abc')]:
+            code, data = call(url, method, body)
+            assert code == 400, (url, code, data[:200])
+            assert 'error' in json.loads(data)
+        code, data = call(base + '/frame?t=0&w=99999')                       # Vorschau wird begrenzt, kein Speicherfehler
+        assert code == 200 and data[:2] == b'\xff\xd8'
+    finally:
+        srv.shutdown()

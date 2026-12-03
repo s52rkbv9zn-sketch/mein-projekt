@@ -128,7 +128,7 @@ def export(project, out_path, settings=None, progress=None, cancel=None, project
     """Video exportieren. progress(done, total, eta_s) wird regelmäßig aufgerufen; cancel = threading.Event.
     Gibt einen Bericht zurück; wirft RenderError oder Cancelled."""
     es = settings or export_settings(project)
-    prob = validate(project)
+    prob = validate(project, strict=False)
     if prob:
         raise RenderError('Projekt fehlerhaft: ' + '; '.join(prob[:5]))
     dur_total = project_duration(project)

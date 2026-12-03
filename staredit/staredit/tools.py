@@ -10,7 +10,9 @@ Jedes Werkzeug prüft seine Eingaben, legt vor der Änderung einen Undo-Schritt 
 import copy
 import inspect
 import json
+import math
 import os
+import threading
 
 from . import anim, model, timemap, masks as masks_mod, presets as presets_mod, transitions as tr_mod
 from .effects import base as fxb
@@ -42,7 +44,16 @@ def tools_catalog():
 def _resolve(clip, path):
     """Pfad wie 'transform.scale', 'time.speed', 'effects.<id>.params.radius', 'effects.<id>.mix', 'masks.<id>.cx'
     -> (Behälter-dict, Schlüssel)"""
+    if not isinstance(path, str) or not path:
+        raise ToolError('Pfad fehlt (z. B. transform.scale)')
     parts = path.split('.')
+    try:
+        return _resolve_parts(clip, path, parts)
+    except IndexError:
+        raise ToolError('Pfad %r unvollständig' % path)
+
+
+def _resolve_parts(clip, path, parts):
     if parts[0] == 'effects':
         eff = next((e for e in clip['effects'] if e['id'] == parts[1]), None)
         if eff is None:
@@ -51,11 +62,15 @@ def _resolve(clip, path):
             if parts[3] not in fxb.defaults(eff['type']):
                 raise ToolError('Effekt %s hat keinen Parameter %s' % (eff['type'], parts[3]))
             return eff['params'], parts[3]
+        if parts[2] not in ('mix', 'on') or len(parts) != 3:
+            raise ToolError('Pfad %r: bei Effekten nur params.<name>, mix oder on' % path)
         return eff, parts[2]
     if parts[0] == 'masks':
         mk = next((m for m in clip['masks'] if m['id'] == parts[1]), None)
         if mk is None:
             raise ToolError('Maske %s nicht im Clip' % parts[1])
+        if parts[2] in ('id', 'type') or len(parts) != 3:
+            raise ToolError('Pfad %r: Maskenart und Kennung sind fest' % path)
         return mk, parts[2]
     if parts[0] == 'transform':
         if parts[1] not in model.TRANSFORM_DEFAULTS:
@@ -68,6 +83,133 @@ def _resolve(clip, path):
     if parts[0] == 'text' and len(parts) == 3:
         return clip['text'].setdefault(parts[1], {}), parts[2]
     raise ToolError('Pfad %r unbekannt' % path)
+
+
+def _num(v, what):
+    """Zahl (auch als Text '1.5'); sonst ToolError"""
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        raise ToolError('%s: %r ist keine Zahl' % (what, v))
+    try:
+        x = float(v)
+    except ValueError:
+        raise ToolError('%s: %r ist keine Zahl' % (what, v))
+    if not math.isfinite(x):
+        raise ToolError('%s: %r ungültig' % (what, v))
+    return v if isinstance(v, (int, float)) else x
+
+
+def _coerce(default, value, what):
+    """Wert (fest oder Keyframes) an die Art des Standardwerts anpassen: Zahl bleibt Zahl, Farbe bleibt Liste gleicher
+    Länge, Text bleibt Text. Kaputte Werte -> ToolError (statt späterem Absturz beim Rendern)."""
+    if anim.is_animated(value):
+        try:
+            spec = anim.keys_from(value['keys'], 'linear')
+        except ValueError as e:
+            raise ToolError('%s: %s' % (what, e))
+        for k in spec['keys']:
+            k['v'] = _coerce(default, k['v'], what)
+        return spec
+    if default is None or isinstance(default, dict):
+        return value
+    if isinstance(default, bool):
+        if isinstance(value, (bool, int, float)):
+            return bool(value)
+        raise ToolError('%s: %r ist kein Ja/Nein-Wert' % (what, value))
+    if isinstance(default, (int, float)):
+        return _num(value, what)
+    if isinstance(default, (list, tuple)):
+        if not isinstance(value, (list, tuple)) or (default and len(value) != len(default)):
+            raise ToolError('%s: erwartet Liste mit %d Werten' % (what, len(default)))
+        if default and all(isinstance(d, (int, float)) and not isinstance(d, bool) for d in default):
+            return [_num(v, what) for v in value]
+        return list(value)
+    if isinstance(default, str) and not isinstance(value, str):
+        raise ToolError('%s: %r ist kein Text' % (what, value))
+    return value
+
+
+def _check_crop(m, crop):
+    """Bildbereich [x, y, Breite, Höhe] eines Mediums: in der Quelle, gerade Maße (ffmpeg, YUV 4:2:0), mind. 16×16"""
+    if m.get('kind') not in ('video', 'image'):
+        raise ToolError('nur Bilder und Videos haben einen Bildbereich')
+    if not isinstance(crop, (list, tuple)) or len(crop) != 4:
+        raise ToolError('crop = [x, y, Breite, Höhe] in Pixeln der Quelle')
+    x, y, w, h = [int(round(float(_num(v, 'crop')))) for v in crop]
+    W, H = int(m.get('width') or 0), int(m.get('height') or 0)
+    x, y = max(0, min(x, W)) // 2 * 2, max(0, min(y, H)) // 2 * 2
+    w, h = min(w, W - x) // 2 * 2, min(h, H - y) // 2 * 2
+    if w < 16 or h < 16:
+        raise ToolError('Bildbereich zu klein oder außerhalb der Quelle (%dx%d, mindestens 16x16)' % (max(w, 0), max(h, 0)))
+    return [x, y, w, h]
+
+
+def _check_effects(effs):
+    """Effekte aus Presets/Kopien: bekannte Art, bekannte Parameter in ihren Bereichen"""
+    if not isinstance(effs, list):
+        raise ToolError('Effektliste erwartet')
+    for e in effs:
+        if not isinstance(e, dict) or e.get('type') not in fxb.REGISTRY:
+            raise ToolError('unbekannter Effekt: %r' % ((e or {}).get('type') if isinstance(e, dict) else e,))
+        if not isinstance(e.get('params', {}), dict):
+            raise ToolError('Effekt %s: params muss ein Objekt sein' % e['type'])
+        prob = fxb.check_params(e)
+        if prob:
+            raise ToolError('; '.join(prob))
+
+
+def _check_transition(t):
+    """Übergang (aus set_transition, Preset oder Kopie): bekannte Art, Dauer > 0, gültige Kurve"""
+    if not isinstance(t, dict) or t.get('type') not in tr_mod.REGISTRY:
+        raise ToolError('Übergang %r unbekannt' % (t.get('type') if isinstance(t, dict) else t,))
+    if float(_num(t.get('dur', 0.4), 'dur')) <= 0:
+        raise ToolError('Übergangsdauer muss größer als 0 sein')
+    _num(t.get('align', 0.5), 'align')
+    if not isinstance(t.get('params', {}), dict):
+        raise ToolError('params muss ein Objekt sein')
+    if t.get('curve') is not None:
+        try:
+            anim.curve_fn(t['curve'])
+        except ValueError as e:
+            raise ToolError(str(e))
+
+
+def _check_preset(kind, data):
+    """Inhalt eines Presets vor dem Speichern prüfen (kaputte Presets würden später beim Anwenden scheitern)"""
+    if kind in ('effect', 'layout'):
+        _check_effects([data])
+    elif kind in ('stack', 'grade'):
+        _check_effects(data)
+    elif kind == 'transition':
+        _check_transition(data)
+    elif kind == 'curve':
+        try:
+            anim.curve_fn(data)
+        except ValueError as e:
+            raise ToolError(str(e))
+    elif kind == 'anim':
+        if not isinstance(data, dict) or not isinstance(data.get('tracks'), dict):
+            raise ToolError('Animations-Preset braucht {"tracks": {pfad: [[t, wert, kurve], ...]}}')
+    elif kind in ('shake', 'text', 'mask') and not isinstance(data, dict):
+        raise ToolError('Preset-Inhalt muss ein Objekt sein')
+
+
+def _type_ref(clip, cont, key, path):
+    """Bezugswert für die Typprüfung: vorhandener Wert (bei Keyframes der erste), sonst Standardwert"""
+    if key in cont:
+        cur = cont[key]
+        if anim.is_animated(cur):
+            return cur['keys'][0]['v'] if cur.get('keys') else _default_for(clip, path)
+        return cur
+    return _default_for(clip, path)
+
+
+def _check_effect(clip, path):
+    """nach Änderung eines Effekt-Parameters: Bereiche/Auswahl prüfen"""
+    if path.startswith('effects.'):
+        eff = next((e for e in clip['effects'] if e['id'] == path.split('.')[1]), None)
+        prob = fxb.check_params(eff) if eff else []
+        if prob:
+            raise ToolError('; '.join(prob))
 
 
 def _default_for(clip, path):
@@ -110,6 +252,10 @@ def _bake_time(c, t0, t1, media_dur, rate=30.0):
     return base, {'keys': keys}
 
 
+# Werkzeuge, die lange laufen und ihre Änderungen selbst (über bulk) unter der Sperre machen
+UNLOCKED_TOOLS = {'calibrate'}
+
+
 class Session:
     def __init__(self, library, project, recovered=False):
         self.lib = library
@@ -119,6 +265,35 @@ class Session:
         self.recovered = recovered
         self.presets = presets_mod.Presets(library.root)
         self.dirty = False
+        # eine Sperre je Projekt: Oberfläche, KI-Jobs (eigene Threads) und Vorschau ändern/lesen nie gleichzeitig
+        self.lock = threading.RLock()
+
+    def snapshot_json(self):
+        """aktueller Stand als JSON-Text (unter der Sperre, also nie halb geändert)"""
+        with self.lock:
+            return json.dumps(self.p, ensure_ascii=False)
+
+    def _guarded(self, label, fn):
+        """Änderung als ein Undo-Schritt: bei Fehler oder neuem ungültigem Zustand alles zurück. Probleme, die das
+        Projekt schon vorher hatte (z. B. aus älteren Versionen), blockieren keine weiteren Änderungen."""
+        with self.lock:
+            before = json.dumps(self.p, ensure_ascii=False)
+            old = set(model.validate(self.p))
+            self.hist.push(self.p, label)
+            try:
+                res = fn()
+            except Exception:
+                self.p = json.loads(before)
+                self.hist.undo_stack.pop()
+                raise
+            prob = [x for x in model.validate(self.p) if x not in old]
+            if prob:
+                self.p = json.loads(before)
+                self.hist.undo_stack.pop()
+                raise ToolError('Änderung abgelehnt: ' + '; '.join(prob[:3]))
+            self.dirty = True
+            self.lib.autosave(self.p)
+            return res
 
     @classmethod
     def new(cls, library, name='Neues Projekt', width=1080, height=1920, fps=30):
@@ -136,22 +311,7 @@ class Session:
 
     def bulk(self, label, fn):
         """mehrere Änderungen (z. B. vom KI-Regisseur) als EIN Undo-Schritt, mit Prüfung und Autosave"""
-        before = json.dumps(self.p, ensure_ascii=False)
-        self.hist.push(self.p, label)
-        try:
-            res = fn(self.p)
-        except Exception:
-            self.p = json.loads(before)
-            self.hist.undo_stack.pop()
-            raise
-        prob = model.validate(self.p)
-        if prob:
-            self.p = json.loads(before)
-            self.hist.undo_stack.pop()
-            raise ToolError('Änderung abgelehnt: ' + '; '.join(prob[:3]))
-        self.dirty = True
-        self.lib.autosave(self.p)
-        return res
+        return self._guarded(label, lambda: fn(self.p))
 
     def call(self, name, /, **args):
         if name not in TOOLS:
@@ -161,31 +321,22 @@ class Session:
         extra = set(args) - known
         if extra and not any(p['name'] == 'props' for p in t['params']):
             raise ToolError('%s: unbekannte Parameter %s' % (name, ', '.join(sorted(extra))))
+        missing = [p['name'] for p in t['params'] if p['required'] and p['name'] not in args]
+        if missing:
+            raise ToolError('%s: es fehlt %s' % (name, ', '.join(missing)))
         if t['mutates'] and name not in ('undo', 'redo'):
-            before = json.dumps(self.p, ensure_ascii=False)
-            self.hist.push(self.p, name)
-            try:
-                res = t['fn'](self, **args)
-            except Exception:
-                self.p = json.loads(before)
-                self.hist.undo_stack.pop()
-                raise
-            prob = model.validate(self.p)
-            if prob:
-                self.p = json.loads(before)
-                self.hist.undo_stack.pop()
-                raise ToolError('Änderung abgelehnt: ' + '; '.join(prob[:3]))
-            self.dirty = True
-            self.lib.autosave(self.p)
-            return res
-        return t['fn'](self, **args)
+            return self._guarded(name, lambda: t['fn'](self, **args))
+        if name in UNLOCKED_TOOLS:
+            return t['fn'](self, **args)
+        with self.lock:
+            return t['fn'](self, **args)
 
     # ------------------------------------------------------------------ Hilfen
     def _clip(self, cid, write=True):
         try:
             tr, c = model.find_clip(self.p, cid)
         except KeyError as e:
-            raise ToolError(str(e))
+            raise ToolError(str(e).strip("'"))
         if write and (tr.get('locked') or c.get('locked')):
             raise ToolError('Clip %s oder seine Spur ist gesperrt' % cid)
         return tr, c
@@ -219,8 +370,9 @@ class Session:
         return round(t * fps) / fps
 
     def save(self):
-        self.lib.save(self.p)
-        self.dirty = False
+        with self.lock:
+            self.lib.save(self.p)
+            self.dirty = False
 
     # ------------------------------------------------------------------ Projekt & Medien
     @tool('Projekteinstellungen ändern (Breite, Höhe, Bildrate, feste Dauer, Hintergrundfarbe)')
@@ -228,7 +380,11 @@ class Session:
         s = self.p['settings']
         for k, v in (('width', width), ('height', height), ('fps', fps), ('duration', duration), ('background', background)):
             if v is not None:
-                s[k] = v if k == 'background' else (int(v) if k in ('width', 'height') else float(v))
+                if k == 'background':
+                    s[k] = _coerce([0.0, 0.0, 0.0], v, 'background')
+                else:
+                    x = float(_num(v, k))
+                    s[k] = int(round(x)) if k in ('width', 'height') else x
         if name:
             self.p['name'] = name
         return s
@@ -246,6 +402,21 @@ class Session:
         self.p['media'][mid] = info
         return {'media': mid, 'kind': info['kind'], 'duration': info['duration'], 'width': info.get('width'), 'height': info.get('height'),
                 'fps': info.get('fps'), 'has_audio': info.get('has_audio')}
+
+    @tool('Medium neu einlesen (Datei wurde ersetzt, z. B. Ton der Vorlage neu herausgezogen): Länge usw. aktualisieren')
+    def refresh_media(self, media):
+        m = self.p['media'].get(media)
+        if m is None:
+            raise ToolError('Medium %s nicht gefunden' % media)
+        try:
+            info = probe(m['path'])
+        except MediaError as e:
+            raise ToolError(str(e))
+        for k in ('name', 'tags', 'imported', 'role'):
+            if k in m:
+                info[k] = m[k]
+        self.p['media'][media] = info
+        return {'media': media, 'duration': info['duration']}
 
     @tool('Medium aus dem Projekt entfernen (nur wenn kein Clip es benutzt, außer force)')
     def remove_media(self, media, force=False):
@@ -267,7 +438,7 @@ class Session:
         if name:
             m['name'] = name
         if crop is not None:
-            m['crop'] = [int(v) for v in crop] if crop else None
+            m['crop'] = _check_crop(m, crop) if crop else None
             m['crop_user'] = bool(crop)                                # selbst gesetzt: die KI überschreibt ihn nicht
         if dedupe is not None:
             m['dedupe'] = bool(dedupe)
@@ -314,6 +485,13 @@ class Session:
     @tool('Clip auf eine Spur legen. kind: media (mit media), text (mit text), shape, solid, adjust. dur ohne Angabe: Medienlänge bzw. 3 s')
     def add_clip(self, track, start=0.0, dur=None, media=None, src_in=0.0, kind='media', text=None, snap=False, props=None):
         tr = self._track(track)
+        if kind not in model.CLIP_KINDS:
+            raise ToolError('Clip-Art %r unbekannt (%s)' % (kind, ', '.join(model.CLIP_KINDS)))
+        if not model.clip_fits(tr['kind'], kind):
+            raise ToolError('Ein %s-Clip passt nicht auf eine %s-Spur' % (kind, tr['kind']))
+        start, src_in = float(_num(start, 'start')), float(_num(src_in, 'src_in'))
+        if dur is not None and float(_num(dur, 'dur')) <= 0:
+            raise ToolError('dur muss größer als 0 sein')
         if kind == 'media':
             m = self.p['media'].get(media)
             if m is None:
@@ -334,6 +512,11 @@ class Session:
             else:
                 c['text'].update(text)
         if props:
+            if not isinstance(props, dict):
+                raise ToolError('props muss ein Objekt sein')
+            bad = set(props) & {'id', 'kind', 'start', 'dur', 'media', 'src_in'}
+            if bad:
+                raise ToolError('props darf %s nicht setzen' % ', '.join(sorted(bad)))
             for k, v in props.items():
                 c[k] = v
         tr['clips'].append(c)
@@ -353,7 +536,8 @@ class Session:
                 x['start'] = round(x['start'] + d, 6)
         if track is not None:
             dst = self._track(track)
-            if dst['kind'] != tr['kind'] and not (dst['kind'] in ('video', 'text') and tr['kind'] in ('video', 'text')):
+            if (dst['kind'] != tr['kind'] and not (dst['kind'] in ('video', 'text') and tr['kind'] in ('video', 'text'))) \
+                    or not model.clip_fits(dst['kind'], c['kind'], self.p['media'].get(c.get('media'))):
                 raise ToolError('Spurart passt nicht (%s -> %s)' % (tr['kind'], dst['kind']))
             tr['clips'].remove(c)
             dst['clips'].append(c)
@@ -453,9 +637,11 @@ class Session:
             e['id'] = model.new_id('e')
         for m in d['masks']:
             m['id'] = model.new_id('m')
-        d['start'] = float(start) if start is not None else model.clip_end(c)
+        d['start'] = max(0.0, float(_num(start, 'start'))) if start is not None else model.clip_end(c)
         d['group'] = None
         dst = self._track(track) if track is not None else tr
+        if not model.clip_fits(dst['kind'], d['kind'], self.p['media'].get(d.get('media'))):
+            raise ToolError('Ein %s-Clip passt nicht auf eine %s-Spur' % (d['kind'], dst['kind']))
         dst['clips'].append(d)
         model.sort_track(dst)
         return {'clip': d['id'], 'start': d['start']}
@@ -464,15 +650,17 @@ class Session:
     def delete_clip(self, clip, ripple=False):
         tr, c = self._clip(clip)
         tr['clips'].remove(c)
-        if ripple:
+        if ripple:                                   # Zeitbereich des Clips entfernen; überlappende rücken an seinen Anfang
             for x in tr['clips']:
                 if x['start'] >= c['start']:
-                    x['start'] = round(x['start'] - c['dur'], 6)
+                    x['start'] = round(max(c['start'], x['start'] - c['dur']), 6)
         return {'deleted': clip}
 
     @tool('Clip-Eigenschaften setzen: name, fit (cover/contain/stretch/none), blend, locked, visible, color')
     def set_clip(self, clip, name=None, fit=None, blend=None, locked=None, visible=None, color=None):
-        tr, c = model.find_clip(self.p, clip)
+        tr, c = self._clip(clip, write=False)
+        if color is not None:
+            color = _coerce([0.0, 0.0, 0.0], color, 'color')
         if tr.get('locked'):
             raise ToolError('Spur ist gesperrt')
         if c.get('locked') and locked is None:
@@ -508,15 +696,22 @@ class Session:
     def set_value(self, clip, path, value):
         _, c = self._clip(clip)
         cont, key = _resolve(c, path)
+        value = _coerce(_type_ref(c, cont, key, path), value, path)
         cont[key] = value
+        _check_effect(c, path)
         return {'path': path, 'value': value}
 
     @tool('Keyframe setzen: t in Sekunden ab Clip-Anfang (oder T = Timeline-Zeit), value, curve (linear, easeIn, easeOut, '
           'easeInOut, expoIn, expoOut, back, elastic, bounce, hold, [x1,y1,x2,y2] oder {"points": [[x,y],...]})')
     def set_keyframe(self, clip, path, value, t=None, T=None, curve=None):
         _, c = self._clip(clip)
-        tt = float(t) if t is not None else float(T) - c['start']
+        if t is None and T is None:
+            raise ToolError('Zeit fehlt: t (ab Clip-Anfang) oder T (Timeline-Zeit) angeben')
+        tt = float(_num(t, 't')) if t is not None else float(_num(T, 'T')) - c['start']
         cont, key = _resolve(c, path)
+        value = _coerce(_type_ref(c, cont, key, path), value, path)
+        if anim.is_animated(value):
+            raise ToolError('%s: value ist ein einzelner Wert, keine Keyframe-Liste' % path)
         if curve is not None:
             try:
                 anim.curve_fn(curve)
@@ -524,14 +719,17 @@ class Session:
                 raise ToolError(str(e))
         cur = cont.get(key, _default_for(c, path))
         cont[key] = anim.set_key(cur, round(tt, 6), value, curve)
+        _check_effect(c, path)
         return {'path': path, 'keys': len(cont[key]['keys']) if anim.is_animated(cont[key]) else 0}
 
     @tool('Keyframe löschen')
     def delete_keyframe(self, clip, path, t):
         _, c = self._clip(clip)
         cont, key = _resolve(c, path)
+        if not anim.is_animated(cont.get(key)):
+            raise ToolError('%s hat keine Keyframes' % path)
         try:
-            cont[key] = anim.remove_key(cont.get(key), float(t))
+            cont[key] = anim.remove_key(cont.get(key), float(_num(t, 't')))
         except KeyError as e:
             raise ToolError(str(e))
         return {'path': path, 'animated': anim.is_animated(cont[key])}
@@ -541,9 +739,9 @@ class Session:
         _, c = self._clip(clip)
         cont, key = _resolve(c, path)
         try:
-            cont[key] = anim.move_key(cont.get(key), float(t), float(new_t))
+            cont[key] = anim.move_key(cont.get(key), float(_num(t, 't')), float(_num(new_t, 'new_t')))
         except KeyError as e:
-            raise ToolError(str(e))
+            raise ToolError(str(e).strip("'"))
         return {'path': path}
 
     @tool('Kurve (Graph) eines Keyframes ändern; t = Keyframe-Zeit, all = alle Keyframes des Werts')
@@ -564,10 +762,11 @@ class Session:
 
     @tool('Wert/Keyframes eines Clips lesen (für Graph-Editor): Werte über die Zeit', mutates=False)
     def get_value(self, clip, path, samples=60):
-        _, c = model.find_clip(self.p, clip)
+        _, c = self._clip(clip, write=False)
         cont, key = _resolve(c, path)
         spec = cont.get(key, _default_for(c, path))
-        ts = [c['dur'] * i / max(samples - 1, 1) for i in range(samples)]
+        samples = max(2, min(2000, int(_num(samples, 'samples'))))
+        ts = [c['dur'] * i / (samples - 1) for i in range(samples)]
         return {'path': path, 'spec': spec, 'samples': [[t, anim.value(spec, t)] for t in ts]}
 
     # ------------------------------------------------------------------ Tempo, Bewegungsunschärfe, Audio
@@ -577,10 +776,16 @@ class Session:
         _, c = self._clip(clip)
         tm = c.setdefault('time', {})
         if keys is not None:
-            tm['speed'] = anim.keys_from(keys, 'easeInOut')
+            try:
+                spec = anim.keys_from(keys, 'easeInOut')
+            except ValueError as e:
+                raise ToolError(str(e))
+            for k in spec['keys']:
+                k['v'] = float(_num(k['v'], 'Tempo'))
+            tm['speed'] = spec
             tm.pop('map', None)
         elif speed is not None:
-            tm['speed'] = float(speed)
+            tm['speed'] = float(_num(speed, 'Tempo'))
             tm.pop('map', None)
         if reverse is not None:
             tm['reverse'] = bool(reverse)
@@ -599,7 +804,13 @@ class Session:
     @tool('Zeitabbildung direkt setzen: keys [[t, quellzeit_ab_src_in, kurve], ...] (Time Mapper)')
     def set_time_map(self, clip, keys):
         _, c = self._clip(clip)
-        c['time']['map'] = anim.keys_from(keys, 'easeInOut')
+        try:
+            spec = anim.keys_from(keys, 'easeInOut')
+        except ValueError as e:
+            raise ToolError(str(e))
+        for k in spec['keys']:
+            k['v'] = float(_num(k['v'], 'Quellzeit'))
+        c['time']['map'] = spec
         return {'time': c['time']}
 
     @tool('Standbild einfügen: ab Clip-Sekunde at für length Sekunden')
@@ -615,9 +826,15 @@ class Session:
         mb = c.setdefault('motion_blur', {})
         mb['on'] = bool(on)
         if shutter is not None:
-            mb['shutter'] = float(shutter)
+            sh = float(_num(shutter, 'shutter'))
+            if not 0.0 <= sh <= 720.0:
+                raise ToolError('Verschlusswinkel muss zwischen 0 und 720° liegen')
+            mb['shutter'] = sh
         if samples is not None:
-            mb['samples'] = int(samples)
+            n = int(round(float(_num(samples, 'samples'))))
+            if not 1 <= n <= 64:
+                raise ToolError('Proben müssen zwischen 1 und 64 liegen')
+            mb['samples'] = n
         if content is not None:
             mb['content'] = bool(content)
         return mb
@@ -710,7 +927,15 @@ class Session:
         e = next((x for x in effs if x['id'] == effect), None)
         if e is None:
             raise ToolError('Effekt %s nicht gefunden' % effect)
-        e['mask'] = masks_mod.new_mask(mask.pop('type', 'circle'), **mask) if mask else None
+        if mask is not None and not isinstance(mask, dict):
+            raise ToolError('mask muss ein Objekt sein')
+        mask = dict(mask or {})
+        if mask.get('type') == 'subject' and not masks_mod.subject_available():
+            raise ToolError('Personen-Maske braucht das Freistell-Modell (RobustVideoMatting, Pfad über STAREDIT_RVM)')
+        try:
+            e['mask'] = masks_mod.new_mask(mask.pop('type', 'circle'), **mask) if mask else None
+        except (ValueError, TypeError) as ex:
+            raise ToolError(str(ex))
         return {'effect': effect, 'mask': bool(e['mask'])}
 
     # ------------------------------------------------------------------ Masken, Übergänge, Text
@@ -718,6 +943,10 @@ class Session:
           'expand, invert, mode add|subtract|intersect|difference, points, shape, radius)')
     def add_mask(self, clip, type='circle', props=None):
         _, c = self._clip(clip)
+        if type == 'subject' and not masks_mod.subject_available():
+            raise ToolError('Personen-Maske braucht das Freistell-Modell (RobustVideoMatting, Pfad über STAREDIT_RVM)')
+        if props is not None and not isinstance(props, dict):
+            raise ToolError('props muss ein Objekt sein')
         try:
             if type in ('polygon', 'freehand') and props and props.get('absolute'):
                 pr = dict(props)
@@ -767,9 +996,11 @@ class Session:
             return {'transition': {'type': 'vorlage', 'preset': pre['name'], 'labels': res.get('labels', [])}}
         if type not in tr_mod.REGISTRY:
             raise ToolError('Übergang %r unbekannt (%s)' % (type, ', '.join(tr_mod.REGISTRY)))
-        t = {'type': type, 'dur': float(dur), 'align': float(align), 'params': params or {}}
+        t = {'type': type, 'dur': float(_num(dur, 'dur')), 'align': min(1.0, max(0.0, float(_num(align, 'align')))),
+             'params': params or {}}
         if curve is not None:
             t['curve'] = curve
+        _check_transition(t)
         c['transition_in'] = t
         return {'transition': t}
 
@@ -828,12 +1059,14 @@ class Session:
 
     @tool('Medium eines Clips austauschen; Länge, Keyframes, Effekte, Masken, Tempo und Übergänge bleiben (src_in: Startstelle im neuen Medium)')
     def replace_media(self, clip, media, src_in=None):
-        _, c = self._clip(clip)
+        tr, c = self._clip(clip)
         if c['kind'] != 'media':
             raise ToolError('nur Medien-Clips lassen sich austauschen')
         m = self.p['media'].get(media)
         if m is None:
             raise ToolError('Medium %s nicht gefunden' % media)
+        if not model.clip_fits(tr['kind'], 'media', m):
+            raise ToolError('%s passt nicht auf diese Spur (%s)' % (m.get('name', media), tr['kind']))
         old = self.p['media'].get(c['media']) or {}
         if (m['kind'] == 'audio') != (old.get('kind') == 'audio'):
             raise ToolError('Bild/Video und Ton lassen sich nicht gegeneinander tauschen')
@@ -925,7 +1158,7 @@ class Session:
         if what == 'grade':
             self.clipboard['grade'] = copy.deepcopy(self.p.get('grade', []))
         else:
-            _, c = model.find_clip(self.p, clip)
+            _, c = self._clip(clip, write=False)
             if what == 'effects':
                 self.clipboard['effects'] = [copy.deepcopy(e) for e in c['effects'] if effects is None or e['id'] in effects]
             elif what == 'settings':
@@ -933,6 +1166,8 @@ class Session:
             elif what == 'animation':
                 if path:
                     cont, key = _resolve(c, path)
+                    if cont.get(key) is None:
+                        raise ToolError('%s hat keinen Wert zum Kopieren' % path)
                     self.clipboard['animation'] = {path: copy.deepcopy(cont.get(key))}
                 else:
                     self.clipboard['animation'] = {'transform.' + k: copy.deepcopy(v) for k, v in c.get('transform', {}).items() if anim.is_animated(v)}
@@ -968,10 +1203,13 @@ class Session:
                 c[k] = v
             for e in c['effects']:
                 e['id'] = model.new_id('e')
+            for m in c['masks']:
+                m['id'] = model.new_id('m')
         elif what == 'animation':
             for pth, spec in data.items():
-                cont, key = _resolve(c, pth if not path else path)
-                cont[key] = spec
+                pth = pth if not path else path
+                cont, key = _resolve(c, pth)
+                cont[key] = _coerce(_type_ref(c, cont, key, pth), spec, pth)
         elif what == 'graph':
             cont, key = _resolve(c, path)
             spec = cont.get(key)
@@ -988,7 +1226,7 @@ class Session:
             if kind == 'grade' and clip is None:
                 data = copy.deepcopy(self.p.get('grade', []))
             else:
-                _, c = model.find_clip(self.p, clip)
+                _, c = self._clip(clip, write=False)
                 if kind in ('effect', 'layout', 'shake'):
                     e = next((x for x in c['effects'] if x['id'] == effect), None)
                     if e is None:
@@ -998,7 +1236,11 @@ class Session:
                     data = [{k: e[k] for k in ('type', 'on', 'mix', 'params')} for e in c['effects']]
                 elif kind == 'transition':
                     data = copy.deepcopy(c.get('transition_in'))
+                    if not data:
+                        raise ToolError('Clip hat keinen Übergang')
                 elif kind == 'text':
+                    if 'text' not in c:
+                        raise ToolError('Clip %s ist kein Textclip' % c['id'])
                     data = {k: v for k, v in c['text'].items() if k != 'text'}
                 elif kind == 'mask':
                     m = c['masks'][-1] if c['masks'] else None
@@ -1008,7 +1250,9 @@ class Session:
                 elif kind == 'curve':
                     cont, key = _resolve(c, path)
                     spec = cont.get(key)
-                    k = min(spec['keys'], key=lambda kk: abs(kk['t'] - float(t or 0)))
+                    if not anim.is_animated(spec) or not spec['keys']:
+                        raise ToolError('%s hat keine Keyframes' % path)
+                    k = min(spec['keys'], key=lambda kk: abs(kk['t'] - float(_num(t or 0, 't'))))
                     data = k.get('i', 'linear')
                 elif kind == 'anim':
                     tracks = {}
@@ -1018,31 +1262,55 @@ class Session:
                     if anim.is_animated(c['time'].get('speed')):
                         tracks['time.speed'] = [[kk['t'] / c['dur'], kk['v'], kk.get('i', 'linear')] for kk in c['time']['speed']['keys']]
                     data = {'relative': True, 'tracks': tracks}
-        self.presets.save(kind, name, data)
+        _check_preset(kind, data)
+        try:
+            self.presets.save(kind, name, data)
+        except (ValueError, PermissionError) as e:
+            raise ToolError(str(e))
         return {'saved': '%s/%s' % (kind, name)}
 
     @tool('Presets einer Art auflisten', mutates=False)
     def list_presets(self, kind):
-        return self.presets.list(kind)
+        try:
+            return self.presets.list(kind)
+        except ValueError as e:
+            raise ToolError(str(e))
 
     @tool('Preset löschen (nur eigene)', mutates=False)
     def delete_preset(self, kind, name):
         try:
             self.presets.delete(kind, name)
-        except (KeyError, PermissionError) as e:
-            raise ToolError(str(e))
+        except (KeyError, ValueError, PermissionError) as e:
+            raise ToolError(str(e).strip("'"))
         return {'deleted': name}
 
     @tool('Preset duplizieren', mutates=False)
     def duplicate_preset(self, kind, name, new_name):
-        return {'saved': self.presets.duplicate(kind, name, new_name)}
+        try:
+            return {'saved': self.presets.duplicate(kind, name, new_name)}
+        except FileExistsError:
+            raise ToolError('Preset %s/%s gibt es schon' % (kind, new_name))
+        except (KeyError, ValueError) as e:
+            raise ToolError(str(e).strip("'"))
 
     @tool('Preset anwenden: kind, name, target (Clip-ID oder grade), bei curve: path und optional t')
     def apply_preset(self, kind, name, target=None, path=None, t=None):
         try:
             data = self.presets.get(kind, name)
-        except KeyError as e:
-            raise ToolError(str(e))
+        except (KeyError, ValueError) as e:
+            raise ToolError(str(e).strip("'"))
+        try:
+            return self._apply_preset(kind, name, data, target, path, t)
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
+            raise ToolError('Preset %s/%s passt nicht: %s' % (kind, name, str(e).strip("'")))
+
+    def _apply_preset(self, kind, name, data, target, path, t):
+        if kind in ('effect', 'layout'):
+            _check_effects([data])
+        elif kind in ('stack', 'grade'):
+            _check_effects(data)
+        elif kind == 'transition':
+            _check_transition(data)
         if kind == 'grade' and target in (None, 'grade', 'project'):
             self.p['grade'] = [dict(e, id=model.new_id('e')) for e in data]
             return {'grade': [e['type'] for e in self.p['grade']]}
@@ -1071,6 +1339,7 @@ class Session:
             spec = cont.get(key)
             if not anim.is_animated(spec):
                 raise ToolError('%s hat keine Keyframes' % path)
+            anim.curve_fn(data)
             for k in spec['keys']:
                 if t is None or abs(k['t'] - float(t)) < 1e-3:
                     k['i'] = copy.deepcopy(data)
@@ -1078,7 +1347,8 @@ class Session:
             for pth, keys in data['tracks'].items():
                 cont, key = _resolve(c, pth)
                 scale = c['dur'] if data.get('relative', True) else 1.0
-                cont[key] = anim.keys_from([[k[0] * scale] + list(k[1:]) for k in keys])
+                spec = anim.keys_from([[k[0] * scale] + list(k[1:]) for k in keys])
+                cont[key] = _coerce(_type_ref(c, cont, key, pth), spec, pth)
         return {'applied': '%s/%s' % (kind, name)}
 
     # ------------------------------------------------------------------ Verlauf, Versionen

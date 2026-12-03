@@ -51,6 +51,14 @@ Daraus folgt:
 
 Die Engine trifft keine kreativen Entscheidungen. Sie rendert genau, was im Projekt steht.
 Der Agent entscheidet und schreibt seine Entscheidungen nur über die Werkzeug-API ins Projekt.
+
+Absicherung der Werkzeug-API: Jede Änderung läuft unter einer Sperre je Projekt (`Session.lock`; Oberfläche, KI-Jobs und
+Vorschau greifen nie gleichzeitig zu, `snapshot_json()` liefert einen festen Stand, der Export rendert einen solchen).
+Eingaben werden geprüft (Zahlen bleiben Zahlen, Farben Listen, Kurven gültig, Clip-Art passt zur Spur); danach prüft
+`model.validate` das ganze Projekt und nimmt die Änderung zurück, wenn sie einen *neuen* Fehler erzeugt (alte Fehler aus
+früheren Versionen blockieren nichts). Der Compositor übersteht trotzdem kaputte Altprojekte (Einstellungsebene oder Ton auf
+einer Bildspur, kaputte Transformation, Bildbereich, Kurve, fehlendes Freistell-Modell). Geprüft mit einem Zufallstest
+(Tausende zufällige Werkzeug-Aufrufe mit kaputten Eingaben, dazwischen Rendern).
 Deshalb ist jedes KI-Edit in der Timeline sichtbar und von Hand nachbearbeitbar.
 
 ## 3. Datenmodell (`project.json`, Format `staredit/1`)
@@ -148,8 +156,11 @@ einmal, wer in einem Clip ist (`tags.person`), danach wählt der Regisseur danac
   Werte je Bild über `ctx['frame_shared']` (Schärfe vor der Kamera-Unschärfe, Balken-Raster).
 * `calibrate.py`: Abgleich-Schleife – Edit und Vorlage (Spur „Vorlage (Original)“, `Renderer.frame(T, only=…)`) mit
   derselben Messung je Szene vergleichen und Helligkeit (`ref_tone.darken`) und Unschärfe (`ref_blur.rel_*`) nachstellen.
-  Jede Runde ist ein Undo-Schritt. Lernen: Korrekturen fließen als gleitendes Mittel in `<Bibliothek>/learn/calibration.json`;
-  der nächste Nachbau startet damit (`learned_defaults`, vorsichtig: bei n Abgleichen mit n/(n+1) Gewicht).
+  Jede Runde ist ein Undo-Schritt. Lernen: `estimate` schätzt je Projekt den Gesamtwert, der gepasst hätte (Versatz von
+  `darken` und Unschärfe-Stärke, inklusive der Startwerte des Nachbaus aus `p['reference']['learned']` und der bisherigen
+  Korrekturen `calib_blur`), nicht nur die letzte Nachbesserung. `<Bibliothek>/learn/calibration.json` hält je Projekt die
+  neueste Schätzung (mehrmals abgleichen zählt nicht doppelt) und das Mittel der neuesten 20 Projekte; der nächste Nachbau
+  startet damit (`learned_defaults`, vorsichtig: bei n Projekten mit n/(n+1) Gewicht).
 * `reftransfer.py`: früherer fester Filter nach allen Ebenen (für ältere Projekte; `reference_to_tracks` wandelt sie um).
   Die Kamerabahn wird je Szene geglättet (`smooth_path`, `scene_camera`).
 * `transfer_presets.py`: Effektbibliothek – Übergänge einer Vorlage als Presets (`<Bibliothek>/presets/transitions`),

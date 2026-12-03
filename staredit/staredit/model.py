@@ -3,6 +3,7 @@
 Das Projekt ist ein reines dict (direkt als JSON speicherbar). Diese Datei legt die Standardwerte fest und bietet
 Hilfsfunktionen zum Finden und Prüfen. Geschrieben wird nur über staredit.tools (mit Undo).
 """
+import math
 import copy
 import time
 import uuid
@@ -10,6 +11,19 @@ import uuid
 FORMAT = 'staredit/1'
 
 TRACK_KINDS = ('video', 'audio', 'text', 'adjust')
+CLIP_KINDS = ('media', 'text', 'shape', 'solid', 'adjust')
+
+
+def clip_fits(track_kind, clip_kind, media=None):
+    """darf ein Clip dieser Art auf diese Spur? Einstellungsebenen nur auf Einstellungsspuren, Tonspuren nur Medien
+    mit Ton, Bildspuren keine reinen Tondateien (media: Eigenschaften des Mediums, falls bekannt)"""
+    if track_kind == 'adjust':
+        return clip_kind == 'adjust'
+    if track_kind == 'audio':
+        return clip_kind == 'media' and (not media or media.get('kind') == 'audio' or bool(media.get('has_audio')))
+    if clip_kind == 'media' and media and media.get('kind') == 'audio':
+        return False
+    return clip_kind in CLIP_KINDS and clip_kind != 'adjust'
 
 TRANSFORM_DEFAULTS = {
     'x': 0.0, 'y': 0.0,                 # Verschiebung des Ankers gegen die Bildmitte, in Bildbreiten/-höhen
@@ -209,14 +223,35 @@ def migrate(p):
     return p
 
 
-def validate(p):
-    """Liste der Probleme (leer = in Ordnung)"""
+def _finite(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _num_spec(v):
+    """Zahl oder Keyframes mit Zahlen"""
+    if isinstance(v, dict) and 'keys' in v:
+        ks = v['keys']
+        return isinstance(ks, list) and all(isinstance(k, dict) and _finite(k.get('t')) and _finite(k.get('v')) for k in ks)
+    return _finite(v)
+
+
+def validate(p, strict=True):
+    """Liste der Probleme (leer = in Ordnung). strict=False: nur, was das Rendern wirklich verhindert (Fehler, die der
+    Compositor abfängt – Einstellungsebene/Ton auf falscher Spur, kaputte Transformation, kaputter Bildbereich –
+    blockieren dann keinen Export alter Projekte)"""
     prob = []
     s = p['settings']
     if s['width'] < 16 or s['height'] < 16 or s['width'] % 2 or s['height'] % 2:
         prob.append('Auflösung muss gerade und mindestens 16 sein (%dx%d)' % (s['width'], s['height']))
     if not 1 <= s['fps'] <= 240:
         prob.append('Bildrate %.2f ungültig' % s['fps'])
+    bg = s.get('background', [0, 0, 0])
+    if not (isinstance(bg, (list, tuple)) and len(bg) == 3 and all(_finite(v) for v in bg)):
+        prob.append('Hintergrundfarbe %r ungültig (erwartet [r, g, b] von 0 bis 1)' % (bg,))
+    for mid, m in p['media'].items():
+        cr = m.get('crop')
+        if strict and cr and not (isinstance(cr, (list, tuple)) and len(cr) == 4 and all(_finite(v) for v in cr) and cr[2] >= 16 and cr[3] >= 16):
+            prob.append('Medium %s: Bildbereich %r ungültig' % (mid, cr))
     ids = set()
     for tr in p['tracks']:
         if tr['kind'] not in TRACK_KINDS:
@@ -225,8 +260,25 @@ def validate(p):
             if c['id'] in ids:
                 prob.append('Clip-ID doppelt: %s' % c['id'])
             ids.add(c['id'])
+            if not _finite(c.get('dur')) or not _finite(c.get('start')):
+                prob.append('Clip %s: Start/Dauer keine Zahl' % c['id'])
+                continue
             if c['dur'] <= 0:
                 prob.append('Clip %s: Dauer <= 0' % c['id'])
+            if c['start'] < -1e-6:
+                prob.append('Clip %s: beginnt vor 0 s' % c['id'])
+            if c.get('kind') not in CLIP_KINDS:
+                prob.append('Clip %s: Art %r unbekannt' % (c['id'], c.get('kind')))
+            elif strict and tr['kind'] in TRACK_KINDS and not clip_fits(tr['kind'], c['kind'], p['media'].get(c.get('media'))):
+                prob.append('Clip %s (%s) passt nicht auf Spur %s (%s)' % (c['id'], c['kind'], tr['id'], tr['kind']))
+            for k, v in ((c.get('transform') or {}).items() if strict else ()):
+                if k not in TRANSFORM_DEFAULTS:
+                    prob.append('Clip %s: Transformation %r unbekannt' % (c['id'], k))
+                elif not k.startswith('flip') and not _num_spec(v):
+                    prob.append('Clip %s: transform.%s=%r keine Zahl' % (c['id'], k, v))
+            tm = c.get('time') or {}
+            if not _num_spec(tm.get('speed', 1.0)) or (tm.get('map') is not None and not _num_spec(tm['map'])):
+                prob.append('Clip %s: Tempo/Zeitabbildung ungültig' % c['id'])
             if c['kind'] == 'media':
                 if c['media'] not in p['media']:
                     prob.append('Clip %s: Medium %s fehlt' % (c['id'], c['media']))
