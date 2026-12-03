@@ -173,19 +173,19 @@ def test_calibration_units_and_learning(rebuilt, tmp_path):
     meas = {}
     for i in range(N):
         e_L = 40.0
-        r_L = 45.0 if i < 20 else 36.0 if i < 40 else 40.5                        # Edit zu dunkel / zu hell / passt
+        r_L = 45.0 if i < 20 else 38.0 if i < 40 else 40.5                        # Edit zu dunkel / zu hell / passt
         e_s = 10.0 * (min(st[i]['rel']) ** 0.5 if min(st[i]['rel']) < 0.95 else 1.0)
         r_s = 10.0 * (min(st[i]['rel']) if min(st[i]['rel']) < 0.95 else 1.0)    # Vorlage verwischt stärker
         meas[i] = ((e_L, e_s), (r_L, r_s))
     rep = cal.analyse(p, meas, st)
     dl = {s_['start']: s_['dL'] for s_ in rep['scenes']}
-    assert dl[0] == pytest.approx(5.0) and dl[20] == pytest.approx(-4.0) and dl[40] == pytest.approx(0.5)
+    assert dl[0] == pytest.approx(5.0) and dl[20] == pytest.approx(-2.0) and dl[40] == pytest.approx(0.5)
     assert rep['blur'] and rep['blur'][0]['gain'] < 0.85
     tone = reconstruct.ref_tracks(p)['tone']['clips']
     d0 = [e for e in tone[0]['effects'] if e['type'] == 'ref_tone'][0]['params'].get('darken', 2.0)
     done = cal.correct(p, rep)
     get = lambda c: [e for e in c['effects'] if e['type'] == 'ref_tone'][0]['params']['darken']
-    assert get(tone[0]) == pytest.approx(d0 - 4.0) and get(tone[1]) == pytest.approx(d0 + 3.2)
+    assert get(tone[0]) == pytest.approx(d0 - 4.0) and get(tone[1]) == pytest.approx(d0 + 1.6)
     assert 'darken' not in [e for e in tone[2]['effects'] if e['type'] == 'ref_tone'][0]['params'] or \
         get(tone[2]) == pytest.approx(d0)                                           # kleine Abweichung bleibt
     assert len(done['darken']) == 2 and len(done['blur']) == 2                  # Szene 1 und 2 haben Unschärfe

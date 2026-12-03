@@ -26,7 +26,9 @@ from . import reconstruct
 from .analysis.transfer import sharp_xy
 
 LEARN_FILE = os.path.join('learn', 'calibration.json')
-DARKEN_RANGE = (-4.0, 14.0)          # heller als die Clips höchstens +6 L (Rauschen), dunkler bis −14
+# heller als die Clips höchstens +6 L (sonst Rauschen); dunkler nur wenig (+3 L zum Standard 2): gleichmäßiges Abdunkeln
+# macht Gesichter dunkel und rotstichig – ist die Vorlage viel dunkler, sorgt der Lichtkegel (ref_tone.spot) dafür
+DARKEN_RANGE = (-4.0, 5.0)
 MAX_LEARN = 20                       # gleitendes Mittel: neuere Projekte zählen weiter mit
 
 

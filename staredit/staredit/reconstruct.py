@@ -142,7 +142,8 @@ def build_tracks(p, prof, reference=None, parts=PARTS, shutter=0.75, learned=Non
     (calibrate.learned_defaults: darken_offset, blur_gain). Gibt eine kurze Zusammenfassung zurück."""
     learned = learned or {}
     blur_gain = float(learned.get('blur_gain', 1.0))
-    darken0 = float(np.clip(2.0 + float(learned.get('darken_offset', 0.0)), -4.0, 14.0))
+    from .calibrate import DARKEN_RANGE
+    darken0 = float(np.clip(2.0 + float(learned.get('darken_offset', 0.0)), *DARKEN_RANGE))
     fps = float(prof['fps'])
     n = int(prof['n'])
     b = [int(x) for x in prof['bounds']]
