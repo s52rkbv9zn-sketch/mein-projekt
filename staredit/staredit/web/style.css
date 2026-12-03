@@ -106,3 +106,4 @@ progress { width: 100%; margin: 10px 0 4px; }
 #frame.grab { cursor: grab; touch-action: none; }
 #frame.grabbing { cursor: grabbing; }
 #frame { outline: 1px solid #ffffff38; }
+.mdraw { position: absolute; pointer-events: none; z-index: 2; }

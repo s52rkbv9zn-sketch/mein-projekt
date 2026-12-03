@@ -10,7 +10,7 @@ Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe S
 |---|---|---|---|
 | 1 Projektbibliothek | ✅ | anlegen, umbenennen, duplizieren, löschen (Papierkorb), wiederherstellen, öffnen, speichern, Autosave mit Wiederherstellung nach Absturz | Medien werden verlinkt, nicht kopiert (Upload über die Web-Oberfläche kopiert in den Projektordner) |
 | 2 Medien-Import | ✅ | Video, Bild (auch mit Transparenz), Audio; Eigenschaften, Vorschaubilder, Wellenform, Person-Markierung | HEIC nur, wenn ffmpeg/Pillow es lesen kann |
-| 3 Arbeitsbereich | 🟡 | Web-Oberfläche mit Vorschau, Timeline, Ebenen, Medien, Effekt-Bibliothek, Inspektor, Keyframes, Graph-Editor, Masken, Ton, Export, KI-Chat, Versionen | Vorschau zeigt gerenderte Einzelbilder (Abspielen ruckelig, ca. 5-12 Bilder/s); flüssig: Vorschau-Video der KI oder Export |
+| 3 Arbeitsbereich | 🟡 | Web-Oberfläche mit Vorschau, Timeline, Ebenen, Medien, Effekt-Bibliothek, Inspektor, Keyframes, Graph-Editor, Masken, Ton, Export, KI-Chat, Versionen | Einzelbild-Vorschau ruckelt beim Abspielen (5-12 Bilder/s); **⚡ flüssig** rechnet ein kleines Vorschau-Video (360 px, mit Ton, wenige Sekunden) und spielt es mit mitlaufender Timeline ab; nach jeder Änderung zurück auf Einzelbilder |
 | 4 Timeline | ✅ | mehrere Video-/Bild-/Audio-/Text-/Effekt-Spuren, Reihenfolge, Auswahl, Trimmen, Teilen, Duplizieren, Löschen (auch Ripple), Verschieben, Gruppen, Sperren, Sichtbarkeit, Zoom, Einrasten (Kanten, Marken), bildgenaue Zeiten, Undo/Redo | Mehrfachauswahl in der Oberfläche fehlt (API kann Gruppen) |
 | 5 Clip-Transformer | ✅ | Position, Skalierung (auch getrennt x/y), Drehung, Zuschnitt, Deckkraft, Anker, Perspektive, Scherung, Spiegeln, Rückwärts, Tempo, Zeitabbildung, Kamera-Effekte, Unschärfe, Masken, Farbe – alles mit Keyframes | |
 | 6 Effekt-Werkstatt (Re-Effect) | ✅ | beliebig viele Effekte je Clip, Parameter mit Keyframes, Reihenfolge, entfernen, duplizieren, kopieren/einfügen, als Preset, Effekt-Maske, Stärke (mix), auf andere Clips/ganzes Video | |
@@ -20,7 +20,7 @@ Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe S
 | 10 Bewegungsunschärfe | ✅ | Verschlusswinkel, Probenzahl (adaptiv nach Weg), echte Zeit-Proben der Transformation **und** des Bildinhalts, Vektor-Unschärfe aus optischem Fluss | Vektor-Unschärfe ist langsam (Export, nicht Vorschau) |
 | 11 Motion Morph | 🟡 | Zwischenbilder per optischem Fluss (DIS, mit Verdeckungs-Prüfung; wo der Fluss in beide Richtungen unsicher ist, weiche Mischung statt Verformung) oder KI (RIFE v4.6), Morph-Übergang (die KI setzt ihn nur zwischen zwei Stellen derselben Aufnahme), Bildmischung | KI-Zwischenbilder nur im Export (zu langsam für Vorschau) |
 | 12 Velocity & Time Mapper | ✅ | Zeitlupe, Zeitraffer, rückwärts, Standbild, Rampen, Geschwindigkeitskurven mit Keyframes, direkte Zeitabbildung, Zwischenbilder, Stottern | Ton bei Tempo-Kurven folgt wie ein Tonband (Tonhöhe ändert sich mit); bei festem Tempo bleibt die Tonhöhe |
-| 13 Masken | ✅ | Kreis, Rechteck (rund), Vieleck, Freihand, Formen, linearer und radialer Verlauf, Person (KI-Freistellung, wenn Modell da); Lage, Größe, Drehung, Weichheit, Unschärfe, Deckkraft, umkehren, ausdehnen/schrumpfen, verrechnen; animierbar; auf Clips und auf Effekte | Personen-Maske braucht das RobustVideoMatting-Modell (STAREDIT_RVM); Freihand-Zeichnen fehlt in der Oberfläche |
+| 13 Masken | ✅ | Kreis, Rechteck (rund), Vieleck, Freihand, Formen, linearer und radialer Verlauf, Person (KI-Freistellung, wenn Modell da); Lage, Größe, Drehung, Weichheit, Unschärfe, Deckkraft, umkehren, ausdehnen/schrumpfen, verrechnen; animierbar; auf Clips und auf Effekte | Personen-Maske braucht das RobustVideoMatting-Modell (STAREDIT_RVM); Freihand-Masken mit Finger/Maus direkt ins Vorschaubild zeichnen (✎, auch bei verschobenem/gedrehtem Clip lagerichtig) |
 | 14 Ebenen-Compositing | ✅ | beliebig viele Ebenen mit eigener Transformation, Keyframes, Effekten, Masken, Deckkraft, Mischmodus; Gruppen, Reihenfolge, Sichtbarkeit, Sperre, Duplikat; Effekt-Ebenen (wirken auf alles darunter) | |
 | 15 Mischmodi | ✅ | alle 15 geforderten + subtract, color dodge/burn, linear light (19) | |
 | 16 Color Grading | ✅ | alle geforderten Regler, RGB- und Gesamtkurven, Farbräder (Lift/Gamma/Gain), .cube-LUTs, selektive Farbe, Farb-Isolierung, Teiltonung, Looks speichern/kopieren/anwenden | |
@@ -89,7 +89,7 @@ Ein Befehl: `python3 -m staredit make "Wunsch" --ref VORLAGE [TEIL2 …] --clips
 
 1. Vorschau flüssiger: Proxy-Dateien (kleine Kopien der Clips) und Bild-Cache für die Timeline-Wiedergabe.
 2. GPU-Pfad: Effekte als Shader (WebGL in der Oberfläche oder Metal in einer späteren iOS-App).
-3. Oberfläche: Freihand-Masken zeichnen, Mehrfachauswahl, Keyframes in der Timeline ziehen (Anzeige und Antippen gibt es).
+3. Oberfläche: Mehrfachauswahl, Keyframes in der Timeline ziehen (Anzeige und Antippen gibt es).
 3b. Abgleich erweitern: Kamerabewegung an Schnitten und Farbe (a/b) je Szene nachregeln; Kamera-Keyframes als Bezier-Kurven
     zusammenfassen (weniger, leichter änderbare Keys).
 4. Vorlagen-Analyse genauer (Schnitt-Erkennung mit Fluss-Prüfung, Übergangsarten an Beispielen eichen).

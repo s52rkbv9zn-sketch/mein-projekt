@@ -4,6 +4,8 @@ import io
 from email.parser import BytesParser
 from email.policy import default as email_policy
 import json
+import glob
+import hashlib
 import mimetypes
 import os
 import re
@@ -357,6 +359,26 @@ def make_handler(app):
                         s.save()
                         return r
                     return self.send_json({'job': app.job('calibrate', run)})
+                if act == 'preview':                                  # schnelles kleines Vorschau-Video zum flüssigen Abspielen
+                    from .render import export, export_settings
+                    pj = json.loads(s.snapshot_json())
+                    short = min(pj['settings']['width'], pj['settings']['height'])
+                    es = export_settings(pj, resolution=min(1.0, 360.0 / short), preset='veryfast', crf=27, workers=4, preview=True,
+                                         audio_bitrate='128k')
+                    rev = hashlib.md5(s.snapshot_json().encode()).hexdigest()[:10]
+
+                    def run(job):
+                        out = os.path.join(s.dir, 'renders', '_vorschau_%s.mp4' % rev)
+                        if not os.path.exists(out):
+                            for f in glob.glob(os.path.join(s.dir, 'renders', '_vorschau_*.mp4')):
+                                os.remove(f)
+
+                            def prog(d, t, eta):
+                                job['progress'] = d / max(t, 1)
+                                job['eta'] = eta
+                            export(pj, out, es, progress=prog, cancel=job['cancel'], project_dir=s.dir)
+                        return {'file': 'renders/' + os.path.basename(out), 'rev': rev}
+                    return self.send_json({'job': app.job('preview', run)})
                 if act == 'export':
                     b = self.body()
                     from .render import export, export_settings

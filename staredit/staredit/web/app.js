@@ -26,7 +26,7 @@ const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(bo
 async function tool(name, args = {}) {
   try {
     const r = await post(`/api/p/${S.pid}/tool`, { name, args });
-    if (r.project) { S.p = r.project; }
+    if (r.project) { S.p = r.project; if ($('#vid').dataset.prev && $('#use-video').checked) { $('#use-video').checked = false; $('#use-video').onchange(); } }
     redraw();
     return r.result;
   } catch (e) { toast('⚠ ' + e.message, 4000); throw e; }
@@ -242,7 +242,7 @@ $('#step-b').onclick = () => setT(S.T - 1 / S.p.settings.fps);
 $('#step-f').onclick = () => setT(S.T + 1 / S.p.settings.fps);
 $('#use-video').onchange = () => {
   const v = $('#use-video').checked; $('#vid').classList.toggle('hidden', !v); $('#frame').classList.toggle('hidden', v);
-  if (v) { const last = [...S.versions].reverse().find((x) => x.preview); if (last) { $('#vid').src = `/api/p/${S.pid}/file?path=${encodeURIComponent(last.preview.split('/projects/' + S.pid + '/')[1] || '')}`; } else toast('Noch keine gerenderte Vorschau – erst KI-Edit oder Export.'); }
+  if (v) { delete $('#vid').dataset.prev; const last = [...S.versions].reverse().find((x) => x.preview); if (last) { $('#vid').src = `/api/p/${S.pid}/file?path=${encodeURIComponent(last.preview.split('/projects/' + S.pid + '/')[1] || '')}`; } else toast('Noch keine gerenderte Vorschau – erst KI-Edit oder Export.'); }
 };
 $('#play').onclick = async () => {
   if ($('#use-video').checked) { const v = $('#vid'); v.paused ? v.play() : v.pause(); return; }
@@ -520,7 +520,8 @@ function renderInspector() {
   if (!(tr && tr.ref_part)) box.append(el('div', { class: 'sec' }, el('b', {}, 'Effekte (Reihenfolge = Wirkung)'), effectStack(c.id, c.effects, c)));
   const ms = el('div', { class: 'sec' }, el('b', {}, 'Masken'));
   ms.append(el('div', { class: 'chips' }, ...[['circle', 'Kreis'], ['rect', 'Rechteck'], ['shape', 'Form'], ['linear', 'Verlauf'], ['radial', 'Radial'], ['freehand', 'Freihand'], ['subject', 'Person (KI)']].map(([t, l]) =>
-    el('button', { on: { click: () => tool('add_mask', { clip: c.id, type: t, props: t === 'shape' ? { shape: 'heart' } : {} }) } }, '+ ' + l))));
+    el('button', { on: { click: () => tool('add_mask', { clip: c.id, type: t, props: t === 'shape' ? { shape: 'heart' } : {} }) } }, '+ ' + l)),
+    el('button', { class: 'accent', title: 'Mit Finger/Maus direkt ins Bild zeichnen', on: { click: () => startMaskDraw(c) } }, '✎ ins Bild zeichnen')));
   for (const mk of c.masks || []) {
     const row = el('div', { class: 'eff' }, el('div', { class: 'eff-h' }, el('b', {}, `${mk.type} (${mk.mode || 'add'})`),
       el('button', { on: { click: () => tool('set_mask', { clip: c.id, mask: mk.id, props: { invert: !mk.invert } }) } }, mk.invert ? 'umgekehrt' : 'umkehren'),
@@ -774,6 +775,7 @@ function dmBegin() {
 const fr = $('#frame');
 fr.classList.add('grab'); fr.draggable = false;
 fr.addEventListener('pointerdown', (e) => {
+  if (MD.on) return mdDown(e);
   if (!DM.ptr.size && !dmBegin()) return;
   fr.setPointerCapture(e.pointerId); fr.classList.add('grabbing');
   DM.ptr.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -783,6 +785,7 @@ fr.addEventListener('pointerdown', (e) => {
   e.preventDefault();
 });
 fr.addEventListener('pointermove', (e) => {
+  if (MD.on) return mdMove(e);
   if (!DM.ptr.has(e.pointerId) || !DM.start) return;
   DM.ptr.set(e.pointerId, { x: e.clientX, y: e.clientY });
   const st = DM.start, b = st.base, pts = [...DM.ptr.values()], g = dmGeom();
@@ -796,6 +799,7 @@ fr.addEventListener('pointermove', (e) => {
   dmApply();
 });
 const dmUp = (e) => {
+  if (MD.on) return mdUp(e);
   if (!DM.ptr.delete(e.pointerId)) return;
   if (DM.ptr.size) { const p = [...DM.ptr.values()][0]; DM.start = { mode: 'move', p, base: { ...DM.live } }; return; }
   fr.classList.remove('grabbing'); DM.start = null; dmCommit();
@@ -807,6 +811,46 @@ fr.addEventListener('wheel', (e) => {
   if (e.shiftKey) DM.live.dr += e.deltaY * 0.1; else DM.live.k *= Math.exp(-e.deltaY * 0.0015);
   dmApply(); clearTimeout(DM.wheelT); DM.wheelT = setTimeout(dmCommit, 400);
 }, { passive: false });
+
+// Freihand-Maske ins Bild zeichnen (Punkte werden in Ebenen-Koordinaten des Clips umgerechnet)
+const MD = { on: false, clip: null, pts: [], cv: null };
+function startMaskDraw(c) {
+  if (!isActive(c, S.T)) setT(c.start + Math.min(c.dur / 2, 0.5));
+  MD.on = true; MD.clip = c; MD.pts = [];
+  const r = $('#frame').getBoundingClientRect(), fig = $('#fig-edit').getBoundingClientRect();
+  MD.cv && MD.cv.remove();
+  MD.cv = el('canvas', { class: 'mdraw', width: Math.round(r.width), height: Math.round(r.height), style: `left:${r.left - fig.left}px;top:${r.top - fig.top}px;width:${r.width}px;height:${r.height}px` });
+  $('#fig-edit').append(MD.cv);
+  toast('Umriss ins Bild zeichnen – loslassen = fertig (Esc = abbrechen)', 4000);
+}
+function mdStop() { MD.on = false; MD.pts = []; if (MD.cv) { MD.cv.remove(); MD.cv = null; } }
+function mdDraw() {
+  const g = MD.cv.getContext('2d'), r = $('#frame').getBoundingClientRect();
+  g.clearRect(0, 0, MD.cv.width, MD.cv.height); g.lineWidth = 2; g.strokeStyle = '#ff4d6d'; g.fillStyle = '#ff4d6d33';
+  g.beginPath(); MD.pts.forEach(([x, y], i) => (i ? g.lineTo : g.moveTo).call(g, x * r.width, y * r.height)); g.closePath(); g.fill(); g.stroke();
+}
+function mdPoint(e) { const r = $('#frame').getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]; }
+function mdDown(e) { fr.setPointerCapture(e.pointerId); MD.pts = [mdPoint(e)]; MD.down = true; e.preventDefault(); }
+function mdMove(e) {
+  if (!MD.down) return;
+  const p = mdPoint(e), q = MD.pts[MD.pts.length - 1], r = $('#frame').getBoundingClientRect();
+  if (Math.hypot((p[0] - q[0]) * r.width, (p[1] - q[1]) * r.height) >= 5) { MD.pts.push(p); mdDraw(); }
+}
+async function mdUp() {
+  MD.down = false;
+  const c = MD.clip, pts = MD.pts;
+  if (pts.length < 4) { toast('Zu kurz – bitte einen Umriss zeichnen.'); return; }
+  // Bildschirm -> Ebene: Verschiebung, Größe und Drehung des Clips herausrechnen
+  const W = S.p.settings.width, H = S.p.settings.height;
+  const dx = tfNow(c, 'x') * W, dy = tfNow(c, 'y') * H, sc = tfNow(c, 'scale') || 1, a = -tfNow(c, 'rotation') * Math.PI / 180;
+  const ca = Math.cos(a), sa = Math.sin(a);
+  let loc = pts.map(([u, v]) => { const px = u * W - W / 2 - dx, py = v * H - H / 2 - dy; return [((ca * px - sa * py) / sc + W / 2) / W, ((sa * px + ca * py) / sc + H / 2) / H]; });
+  const step = Math.max(1, Math.floor(loc.length / 60)); loc = loc.filter((_, i) => i % step === 0);   // höchstens ~60 Punkte
+  mdStop();
+  await tool('add_mask', { clip: c.id, type: 'freehand', props: { points: loc.map(([x, y]) => [+x.toFixed(4), +y.toFixed(4)]), absolute: true, feather: 0.01 } });
+  toast('Maske gesetzt – weich/umkehren im Inspektor');
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && MD.on) mdStop(); });
 
 function curKeyClip() { const [, c] = S.sel ? findClip(S.sel) : [null, null]; return c && c.kind !== 'audio' ? c : null; }
 function renderKfBar() {
@@ -835,5 +879,22 @@ $('#kf-del').onclick = () => { const c = curKeyClip(); if (!c) return toast('Ers
 $('#kf-reset').onclick = () => { const c = curKeyClip(); if (!c) return toast('Erst einen Clip wählen.');
   tool('set_transform', { clip: c.id, values: { x: 0, y: 0, scale: 1, rotation: 0 }, T: +S.T.toFixed(4), key: $('#autokey').checked }); };
 { const _dt = drawTimeline; drawTimeline = function () { _dt(); renderKfBar(); }; }
+
+// Flüssige Vorschau: kleines Video im Hintergrund rendern, dann mit Ton abspielen (Playhead läuft mit)
+$('#smooth').onclick = async () => {
+  if (!S.pid) return;
+  const b = $('#smooth'); b.disabled = true; b.textContent = '⚡ …';
+  try {
+    const { job } = await post(`/api/p/${S.pid}/preview`, {});
+    let j;
+    for (;;) { await new Promise((r) => setTimeout(r, 700)); j = await api(`/api/jobs/${job}`); if (j.status !== 'läuft') break; b.textContent = `⚡ ${Math.round(100 * (j.progress || 0))} %`; }
+    if (!j.result) throw new Error(j.error || 'Vorschau fehlgeschlagen');
+    const v = $('#vid'); v.dataset.prev = j.result.rev; v.src = `/api/p/${S.pid}/file?path=${encodeURIComponent(j.result.file)}`;
+    $('#use-video').checked = true; v.classList.remove('hidden'); $('#frame').classList.add('hidden');
+    v.onloadedmetadata = () => { v.currentTime = Math.min(S.T, v.duration - 0.05); v.play(); };
+  } catch (e) { toast('⚠ ' + e.message, 5000); }
+  b.disabled = false; b.textContent = '⚡ flüssig';
+};
+$('#vid').addEventListener('timeupdate', () => { const v = $('#vid'); if (!v.dataset.prev || v.classList.contains('hidden')) return; S.T = v.currentTime; $('#time').textContent = S.T.toFixed(2) + ' s'; $('#scrub').value = S.T; drawTimeline(); });
 
 loadLibrary();
