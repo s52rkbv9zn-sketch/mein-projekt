@@ -484,6 +484,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
                 if dq > 25:                                         # Helligkeitsstoß: kurz und gleicher Inhalt
                     nb = [j for j in (i - 2, i - 1, i + 1, i + 2) if a0 <= j < a1 and not dark[j]]
                     same = any(float((thumbs[i] * thumbs[j]).sum()) > 0.5 for j in nb)
+                    same = same or min(rel[i]) < 0.6 or i in glitches    # heller Schlieren-/Glitch-Blitz am Übergang
                     short = sum(1 for j in range(max(a0, i - 3), min(a1, i + 4)) if abs(tone[j][2] - med[2]) > 25) <= 4
                     if same and short:
                         w = float(np.clip((dq - 20) / 15.0, 0.0, 1.0))

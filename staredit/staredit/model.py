@@ -151,6 +151,14 @@ def sort_track(tr):
     tr['clips'].sort(key=lambda c: c['start'])
 
 
+EDGE = 1e-3   # Schnittgrenzen sind auf ms gerundet: ein Bild bei t = 233/30 = 7.76667 gehört zum Clip ab 7.767
+
+
+def active(c, t, pre=0.0):
+    """ist der Clip zur Zeit t sichtbar? Grenzen mit 1 ms Toleranz (gerundete Zeiten treffen sonst das Bild davor)"""
+    return c['start'] - pre - EDGE <= t < clip_end(c) - EDGE
+
+
 def clips_at(tr, t):
     """Clips der Spur, die zur Zeit t sichtbar sind (inkl. Übergangsbereiche)"""
     out = []
@@ -160,7 +168,7 @@ def clips_at(tr, t):
         pre = 0.0
         if tin and tin.get('type', 'none') not in ('none', 'vorlage'):   # Vorlagen-Übergang: harter Schnitt + Effekt
             pre = tin.get('dur', 0.0) * tin.get('align', 0.5)
-        if a - pre - 1e-9 <= t < b + 1e-9:
+        if active(c, t, pre):
             out.append(c)
     return out
 

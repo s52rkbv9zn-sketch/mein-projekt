@@ -12,6 +12,7 @@ import cv2
 
 from . import anim, timemap, masks as masks_mod, text as text_mod, transitions as tr_mod, blend as blend_mod
 from .effects import base as fxb
+from . import model
 from .model import TRANSFORM_DEFAULTS, clip_end, project_duration
 from .media import open_reader, decode_size
 
@@ -404,7 +405,7 @@ class Renderer:
                 continue
             if tr['kind'] == 'adjust':
                 for c in tr['clips']:
-                    if c.get('visible', True) and c['start'] <= T < clip_end(c):
+                    if c.get('visible', True) and model.active(c, T):
                         canvas = self._adjust(c, T, canvas)
                 continue
             for item in self._track_items(tr, T):
@@ -470,7 +471,7 @@ class Renderer:
                 continue
             d = tdef['dur']
             w0 = c['start'] - d * tdef.get('align', 0.5)
-            if w0 <= T < w0 + d:
+            if w0 - model.EDGE <= T < w0 + d - model.EDGE:
                 prev = clips[i - 1] if i > 0 else None
                 items.append((c['start'], ('pair', prev, c, (T - w0) / d, tdef)))
                 consumed.add(c['id'])
@@ -479,7 +480,7 @@ class Renderer:
         for c in clips:
             if c['id'] in consumed:
                 continue
-            if c['start'] <= T < clip_end(c):
+            if model.active(c, T):
                 items.append((c['start'], ('single', c)))
         items.sort(key=lambda x: x[0])
         return [it for _, it in items]
