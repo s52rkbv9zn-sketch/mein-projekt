@@ -281,6 +281,27 @@ def make_handler(app):
                 if act == 'save':
                     s.save()
                     return self.send_json({'ok': True})
+                if act == 'qr':                                  # QR-Bilder (data:-URLs) einlesen -> Preset
+                    import base64 as b64mod
+                    import uuid as uuidmod
+                    b = self.body()
+                    imgs = b.get('images') or []
+                    if not isinstance(imgs, list) or not imgs or len(imgs) > 20:
+                        raise ValueError('images: 1-20 Bilder als data:-URL')
+                    qdir = os.path.join(s.dir, 'qr')
+                    os.makedirs(qdir, exist_ok=True)
+                    names = []
+                    for im in imgs:
+                        raw = b64mod.b64decode(str(im).split(',', 1)[-1], validate=False)
+                        if len(raw) > 15 * 1024 * 1024:
+                            raise ValueError('Bild zu groß')
+                        fn = os.path.join('qr', 'in_%s.img' % uuidmod.uuid4().hex[:10])
+                        with open(os.path.join(s.dir, fn), 'wb') as f:
+                            f.write(raw)
+                        names.append(fn)
+                    with app.lock:
+                        res = s.call('import_qr', images=names, target=b.get('target') or None)
+                    return self.send_json({'result': res, 'project': s.p}, lock=s.lock)
                 if act == 'import':
                     return self.upload(s)
                 if act == 'upload/start':

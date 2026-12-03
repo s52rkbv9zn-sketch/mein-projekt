@@ -1293,6 +1293,50 @@ class Session:
         except (KeyError, ValueError) as e:
             raise ToolError(str(e).strip("'"))
 
+    @tool('Preset als QR-Code teilen: kind, name -> PNG-Bild(er) im Projektordner (qr/); große Presets auf mehrere '
+          'nummerierte Codes verteilt', mutates=False)
+    def share_qr(self, kind, name):
+        from . import qr
+        try:
+            data = self.presets.get(kind, name)
+        except (KeyError, ValueError) as e:
+            raise ToolError(str(e).strip("'"))
+        paths = qr.write_codes(kind, name, data, os.path.join(self.dir, 'qr'))
+        return {'files': [os.path.relpath(p, self.dir) for p in paths], 'codes': len(paths)}
+
+    @tool('QR-Code(s) einlesen (Foto oder Screenshot, auch mehrere Bilder für mehrteilige Codes): Preset wird in der '
+          'Bibliothek gespeichert; target: gleich anwenden', mutates=False)
+    def import_qr(self, images, name=None, target=None):
+        from . import qr
+        if isinstance(images, str):
+            images = [images]
+        texts = []
+        for im in images:
+            path = im if os.path.isabs(im) else os.path.join(self.dir, im)
+            try:
+                texts += [t for t in qr.read_codes(path) if t not in texts]
+            except ValueError as e:
+                raise ToolError('%s: %s' % (im, e))
+        kind = qr.classify(texts)
+        if kind == 'videostar':
+            raise ToolError('Video-Star-Code (%s): darin steht nur eine Nummer, der Effekt selbst liegt auf dem Server '
+                            'von Video Star. Zum Nachbauen: Effekt in Video Star auf einen Testclip legen, als Bildschirm'
+                            'aufnahme schicken – daraus wird ein Übergangs-Preset.' % ', '.join(texts))
+        if kind != 'staredit':
+            raise ToolError('kein StarEdit-Code erkannt' + (' (gelesen: %s)' % ', '.join(t[:30] for t in texts) if texts else
+                                                           ' – Code ganz und scharf aufnehmen'))
+        try:
+            pk, pname, data = qr.unpack(texts)
+        except (ValueError, KeyError) as e:
+            raise ToolError(str(e))
+        _check_preset(pk, data)
+        pname = name or pname
+        self.presets.save(pk, pname, data)
+        out = {'saved': '%s/%s' % (pk, pname), 'kind': pk, 'name': pname}
+        if target:
+            out['applied'] = self.call('apply_preset', kind=pk, name=pname, target=target)
+        return out
+
     @tool('Preset anwenden: kind, name, target (Clip-ID oder grade), bei curve: path und optional t')
     def apply_preset(self, kind, name, target=None, path=None, t=None):
         try:

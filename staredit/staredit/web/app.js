@@ -113,9 +113,35 @@ async function buildPresets() {
       if (kind === 'curve') { if (!S.gPath) return toast('Erst einen Wert im Graph-Editor wählen'); args.path = S.gPath; }
       if (!args.target) return toast('Erst einen Clip auswählen');
       tool('apply_preset', args).then(() => toast(`Preset „${p.name}“ angewendet`));
-    } } }, p.name + (p.builtin ? '' : ' ★')));
+    } } }, p.name + (p.builtin ? '' : ' ★')),
+      el('button', { class: 'qr-btn', title: 'Als QR-Code teilen', on: { click: () => shareQR(kind, p.name) } }, 'QR'));
     box.append(ch);
   }
+  const inp = el('input', { type: 'file', accept: 'image/*', multiple: '' });
+  inp.onchange = () => scanQR(inp.files);
+  box.prepend(el('div', { class: 'row' }, el('label', { class: 'file' }, 'QR-Code scannen…', inp),
+    el('span', { class: 'muted small' }, 'Foto/Screenshot; mehrteilige Codes: alle Bilder zusammen wählen')));
+}
+async function shareQR(kind, name) {
+  try {
+    const r = await tool('share_qr', { kind, name });
+    const dlg = el('dialog', { class: 'qr-dlg' }, el('h3', {}, 'QR-Code: ' + name),
+      el('div', { class: 'qr-imgs' }, r.files.map((f) => el('a', { href: `/api/p/${S.pid}/file?path=${encodeURIComponent(f)}`, download: f.split('/').pop() },
+        el('img', { src: `/api/p/${S.pid}/file?path=${encodeURIComponent(f)}` })))),
+      el('div', { class: 'muted small' }, r.codes > 1 ? `${r.codes} Codes – alle zusammen scannen` : 'Bild antippen zum Speichern'),
+      el('button', { on: { click: () => { dlg.close(); dlg.remove(); } } }, 'Schließen'));
+    document.body.append(dlg); dlg.showModal();
+  } catch (e) { /* Meldung kommt von tool() */ }
+}
+async function scanQR(files) {
+  if (!files || !files.length) return;
+  const urls = await Promise.all([...files].map((f) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f); })));
+  try {
+    const r = await post(`/api/p/${S.pid}/qr`, { images: urls, target: S.sel || null });
+    if (r.project) S.p = r.project;
+    toast(`Preset „${r.result.name}“ (${r.result.kind}) gespeichert` + (r.result.applied ? ' und angewendet' : ''));
+    buildPresets(); redraw();
+  } catch (e) { toast('⚠ ' + e.message, 7000); }
 }
 function renderMedia() {
   const ml = $('#media-list'); ml.innerHTML = '';

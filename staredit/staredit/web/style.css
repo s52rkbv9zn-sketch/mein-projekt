@@ -91,3 +91,8 @@ progress { width: 100%; margin: 10px 0 4px; }
   .left, .right { max-height: 320px; }
   .stage { min-height: 300px; }
 }
+
+.qr-btn { font-size: 11px; padding: 2px 6px; margin-left: -4px; opacity: .8; }
+.qr-dlg { max-width: 92vw; }
+.qr-imgs { display: flex; flex-wrap: wrap; gap: 8px; }
+.qr-imgs img { width: 220px; max-width: 80vw; background: #fff; border-radius: 8px; }

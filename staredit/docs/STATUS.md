@@ -1,6 +1,6 @@
 # StarEdit – Entwicklungsstand
 
-Stand: 2026-12-03 · Tests: `cd staredit && python3 -m pytest -q tests` (57 Tests: Engine, Export, Audio, Werkzeuge, Upload, KI Ende-zu-Ende, Vorlagen-Nachbau als Ebenen, Übergänge, Abgleich, Glitch, Vergleich, kaputte Eingaben, Server-Anfragen, gleichzeitige Zugriffe)
+Stand: 2026-12-03 · Tests: `cd staredit && python3 -m pytest -q tests` (82 Tests: Engine, QR-Codes, Export, Audio, Werkzeuge, Upload, KI Ende-zu-Ende, Vorlagen-Nachbau als Ebenen, Übergänge, Abgleich, Glitch, Vergleich, kaputte Eingaben, Server-Anfragen, gleichzeitige Zugriffe)
 
 Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe Spalte) · ❌ fehlt noch
 
@@ -29,12 +29,12 @@ Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe S
 | 19 Turbulenz-Labor | ✅ | Perlin, Simplex, Value-Noise; fBm, ridged, billow, turbulence; Stärke, Größe, Frequenz, Komplexität, Richtung, Entwicklung, Wandern, Verwirbeln, Wellen – alles animierbar | |
 | 20 Text | ✅ | Schriftart, Größe, Fett, Laufweite, Ausrichtung, Farbe, Verlauf, Kontur, Schatten, Leuchten, Deckkraft, Drehung, Perspektive; 14 Animationen (fade, slide, drop, pop, scale, rotate, swing, bounce, reveal, typewriter, blur, tracking …) | Projektregel: Text nur, wenn der Nutzer ihn ausdrücklich will |
 | 21 Audio | ✅ | mehrere Spuren, Trimmen, Teilen, Lautstärke (auch Keyframes), Ein-/Ausblenden, Tonhöhe, Tempo, rückwärts, Wellenform, Schlag-/BPM-Erkennung, Schlag-Marken, Schnitte auf Schläge ziehen | |
-| 22 Presets | ✅ | Effekte, Stapel, Farblooks, Kurven, Animationen, Übergänge, Shake, Text, Layouts, Masken: speichern, laden, duplizieren, löschen, anwenden; eingebaute Presets | |
+| 22 Presets | ✅ | Effekte, Stapel, Farblooks, Kurven, Animationen, Übergänge, Shake, Text, Layouts, Masken: speichern, laden, duplizieren, löschen, anwenden; eingebaute Presets. **QR-Codes**: jedes Preset als QR-Bild teilen (große Presets in mehreren Codes), QR-Fotos/Screenshots einlesen → Preset gespeichert und auf den gewählten Clip angewendet (`share_qr`, `import_qr`, eigener QR-Encoder `qr.py`) | Video-Star-QR-Codes enthalten nur eine Server-Nummer (z. B. `nN9Zfh5`), die Effektdaten liegen bei Video Star: nicht lesbar. Stattdessen Effekt in Video Star auf einen Testclip legen, Bildschirmaufnahme als Vorlage nachbauen |
 | 23 Render-Engine | 🟡 | Dekodieren mit Puffer und Duplikat-Erkennung, nur sichtbarer Bildbereich, Compositing, Effekte, Masken, Keyframes, Bewegung, Grading, Audio-Mix; Vorschau = gleiche Logik in kleiner | **CPU** (keine Grafikkarte hier): 1080×1920 ca. 0,3-1 s je Bild und Prozess; Export parallel mit 4 Prozessen |
 | 24 Export | ✅ | MP4/MOV, H.264/HEVC, 720p-4K, 24/25/30/50/60 fps, Bitrate oder Qualitätsstufe, Ton synchron, Fortschritt, Abbruch (Teildatei wird gelöscht), Fehlermeldungen; Teilprozesse frisch gestartet (kein Hängenbleiben), Lesepuffer nach Speicher begrenzt, bei Absturz eines Prozesses automatische Wiederholung mit weniger Prozessen | |
 | 25 Speichern | ✅ | Autosave, Undo/Redo (200 Schritte), Wiederherstellung, Duplikat, Papierkorb, Versionen mit Notiz und Vergleich | |
 | 26 Bedienung | 🟡 | Web-Oberfläche, auch am Handy nutzbar (Spalten untereinander, KI zuerst) | keine native iPhone-App (siehe Grenzen) |
-| 27 Tests | ✅ | 57 automatische Tests mit künstlichen und echten Medien; dazu ein Zufallstest der Werkzeug-API (je Lauf ~1500 zufällige Aufrufe mit kaputten Eingaben, Rendern dazwischen): 0 Abstürze, 0 Bildfehler | Zufallstest: `python3 tests/fuzz_tools.py SEED AUFRUFE` |
+| 27 Tests | ✅ | 82 automatische Tests mit künstlichen und echten Medien; dazu ein Zufallstest der Werkzeug-API (je Lauf ~1500 zufällige Aufrufe mit kaputten Eingaben, Rendern dazwischen): 0 Abstürze, 0 Bildfehler | Zufallstest: `python3 tests/fuzz_tools.py SEED AUFRUFE` |
 
 ## KI-Editor („AI Edit Studio“)
 
