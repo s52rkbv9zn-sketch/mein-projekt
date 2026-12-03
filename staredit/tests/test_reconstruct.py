@@ -45,7 +45,16 @@ def _profile():
             'tone': tone, 'bars': {str(i): grid.tolist() for i in range(24, 28)},
             'glitch': {'18': {'kind': 'streifen', 'rows': [0.0, 0.03, -0.02, 0.0, 0.04, 0.0, -0.03, 0.0], 'black': []},
                        '19': {'kind': 'teilung', 'rows': [], 'black': [[0.55, 1.0]]}},
-            'rgb': rgb, 'flat': [False] * N}
+            'rgb': rgb, 'flat': [False] * N,
+            # Art der Verwischung (Wisch mit Länge, Wirbel automatisch, Zoom mit Länge + weich), 3D-Streifen, Zoom-Echo
+            'blur_kind': {'16': ['linear', 20.0, 0.5, 0.5, 0.05, 0.0], '17': ['spin', 90.0, 0.5, 0.5, -1.0, 0.0],
+                          '18': ['zoom', 0.0, 0.55, 0.45, 0.03, 0.004], '21': ['spiral', 40.0, 0.5, 0.5]},
+            # 3D-Streifen über den Schnitt bei 40 hinweg, danach Zoom-Echo, das sich auf das Bild zusammenzieht
+            'strips': {str(i): {'n': 3, 'q': [[k / 3 + 0.01 * abs(i - 40), 0.06 - 0.02 * abs(i - 40) * (k == 1),
+                                               (k + 1) / 3 - 0.01 * abs(i - 40), -0.04 + 0.01 * k] if (i, k) != (41, 2) else None
+                                              for k in range(3)]} for i in range(37, 43)},
+            'echo': {str(i): [round(1.7 - 0.13 * (i - 43), 3), round(0.01 * (i - 45), 3), 0.0, round(0.75 - 0.08 * (i - 43), 3)]
+                     for i in range(43, 48)}}
 
 
 @pytest.fixture
@@ -84,6 +93,12 @@ def test_build_tracks_structure_and_values(rebuilt):
             assert st['rel'] == pytest.approx(prof['rel'][i], abs=0.006), i
         assert (st['glitch'] is not None) == (str(i) in prof['glitch']), i
         assert (st['bars'] is not None) == (str(i) in prof['bars']), i
+        assert (st['strips'] is not None) == (str(i) in prof['strips']), i
+        assert (st['echo'] is not None) == (str(i) in prof['echo']), i
+        if str(i) in prof['blur_kind']:
+            assert st['kind'] and st['kind'][0] == prof['blur_kind'][str(i)][0], i
+    assert reconstruct.frame_state(p, 45 / FPS)['echo'][0] == pytest.approx(prof['echo']['45'][0], abs=1e-3)
+    assert reconstruct.frame_state(p, 41 / FPS)['strips'] == prof['strips']['41']
     # Zoom wächst in Szene 1 gleichmäßig (Kamera-Keys linear, ausgedünnt)
     z = [reconstruct.frame_state(p, i / FPS)['cam'][2] for i in range(0, 20)]
     assert all(b > a for a, b in zip(z, z[1:]))
@@ -278,3 +293,26 @@ def test_library_transitions_in_auto_edit(session):
     assert np.isfinite(img).all()
     assert parse_prompt('Smoothes Edit mit meinen gelernten Übergängen').get('library_transitions')
     assert not parse_prompt('Smoothes Edit').get('library_transitions')
+
+
+def test_new_effects_as_transition_preset(rebuilt):
+    """Wirbel/Zoom-Unschärfe, 3D-Streifen und Echo werden erkannt, als Preset gespeichert und an anderer Stelle eingesetzt"""
+    s = rebuilt
+    info = s.call('transition_info', t=0.66)
+    assert {'Wisch', 'Wirbel', 'Zoom-Unschärfe', 'Spirale'} <= set(info['labels'])
+    info2 = s.call('transition_info', t=40 / FPS)
+    assert {'3D-Streifen', 'Echo'} <= set(info2['labels'])
+    s.call('save_transition', t=40 / FPS, name='Streifen Echo')
+    s.call('save_transition', t=0.66, name='Wirbel')
+    c1 = 20 / FPS
+    s.call('apply_transition', t=c1, preset='Streifen Echo')
+    sts = [reconstruct.frame_state(s.p, (20 + d) / FPS) for d in range(-8, 16)]
+    assert any(st['strips'] for st in sts) and any(st['echo'] for st in sts)
+    assert model.validate(s.p) == []
+    s.call('apply_transition', t=40 / FPS, preset='Wirbel')
+    kinds = [(reconstruct.frame_state(s.p, (40 + d) / FPS)['kind'] or [None])[0] for d in range(-6, 4)]
+    assert 'spin' in kinds and 'linear' in kinds
+    r = Renderer(s.p, scale=0.5, project_dir=s.dir)
+    for d in (-4, -3, 2, 3):
+        assert np.isfinite(r.frame((40 + d) / FPS)).all()
+    r.close()

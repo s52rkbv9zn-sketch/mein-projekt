@@ -4,11 +4,14 @@ Kamerabewegung je Bild, schwarze/weiße Teilflächen (Balken, geteilte Bilder).
 So entstehen Filter, Schwarzbilder, Blitze, Schwarz-Weiß-Momente, Unschärfe-Übergänge, Wischer, Zoom-Stöße, Shakes und
 Drehungen der Vorlage im neuen Edit – ohne den Inhalt der Vorlage (Personen, Schrift, Logos) zu übernehmen.
 Normale Bilder bekommen die ruhige Farbe ihrer Szene; nur Effekt-Bilder (Blitz, Schwarzbild, S/W) ihre eigenen Werte."""
+import math
+
 import numpy as np
 import cv2
 
 from .video import iter_frames, camera_motion
 from . import glitch as glitch_mod
+from .strips import strip_info, find_strips
 
 QUANT = (2, 25, 50, 75, 98)
 GRID = 16
@@ -467,10 +470,187 @@ def cut_dissolves(small, bounds):
     return out
 
 
+def _scene_of(bounds, i):
+    return int(np.searchsorted(bounds, i, 'right')) - 1
+
+
+def _fill_cam(cam, affected, bounds, cutset, reach=6):
+    """Kamera in Effektbildern (Streifen, Echo) nicht messbar: Bewegung der nächsten sauberen Bilder derselben Szene"""
+    for k in sorted(affected):
+        if k in cutset:
+            continue
+        s = _scene_of(bounds, k)
+        a0, a1 = bounds[s], bounds[s + 1]
+        nb = []
+        for step in (-1, 1):
+            j = k + step
+            while a0 <= j < a1 and abs(j - k) <= reach:
+                if j not in affected and j not in cutset:
+                    nb.append(cam[j])
+                    break
+                j += step
+        cam[k] = np.mean(nb, axis=0) if nb else [0.0, 0.0, 1.0, 0.0, 0.0]
+
+
+def _row_mat(row, w, h):
+    """Kamerazeile (dx, dy in Bildbreiten, Zoom, Drehung in Grad) als affine Abbildung vorheriges -> aktuelles Bild"""
+    dx, dy, z, rot = [float(v) for v in row[:4]]
+    a = math.radians(rot)
+    c, s = z * math.cos(a), z * math.sin(a)
+    cx, cy = w / 2.0, h / 2.0
+    return np.array([[c, -s, cx + dx * w - (c * cx - s * cy)], [s, c, cy + dy * w - (s * cx + c * cy)]], np.float32)
+
+
+def _pair_fit(prev, cur, row, sg=3.0):
+    """wie gut die Kamerabewegung row das Bildpaar erklärt: Korrelation der weichgezeichneten Bilder im gemeinsamen
+    Bereich (verwischte Bilder lassen sich so noch vergleichen)"""
+    h, w = prev.shape
+    a = cv2.GaussianBlur(prev, (0, 0), sg)
+    b = cv2.GaussianBlur(cur, (0, 0), sg)
+    M = _row_mat(row, w, h)
+    pa = cv2.warpAffine(a, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    m = cv2.warpAffine(np.ones_like(a), M, (w, h), flags=cv2.INTER_LINEAR, borderValue=0) > 0.99
+    if m.sum() < 0.3 * m.size:
+        return -1.0
+    x, y = pa[m] - pa[m].mean(), b[m] - b[m].mean()
+    return float((x * y).sum() / (np.sqrt((x * x).sum() * (y * y).sum()) + 1e-9))
+
+
+def _refit_failed_cam(path, fps, max_side, frames, cam, margin=0.004):
+    """Kamera in stark verwischten Bildern (Wirbel, Zoom-Stoß) erneut messen: auf weichgezeichneten Bildpaaren, am Rand
+    und im ganzen Bild. Übernommen nur, wenn die Bewegung das Bildpaar besser erklärt als Stillstand und als die von den
+    Nachbarn übernommene Bewegung."""
+    want = set(frames) | {i - 1 for i in frames}
+    if not frames:
+        return {}
+    last = max(want)
+    got = {}
+    for i, t, f in iter_frames(path, fps, max_side):
+        if i > last:
+            break
+        if i in want:
+            got[i] = f
+    changed = {}
+    for i in frames:
+        if i not in got or i - 1 not in got:
+            continue
+        pv, cu = got[i - 1], got[i]
+        gp = cv2.cvtColor(pv, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        gc = cv2.cvtColor(cu, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        base = max(_pair_fit(gp, gc, [0.0, 0.0, 1.0, 0.0]), _pair_fit(gp, gc, cam[i]))
+        best = None
+        for sg in (0.0, 3.0, 6.0):
+            if sg > 0:
+                a = cv2.GaussianBlur(pv, (0, 0), sg)
+                b = cv2.GaussianBlur(cu, (0, 0), sg)
+            else:
+                a, b = pv, cu
+            for ring in (True, False):
+                dx, dy, z, rot, res = camera_motion(a, b, ring=ring)
+                row = [float(np.clip(dx, -0.3, 0.3)), float(np.clip(dy, -0.3, 0.3)), float(np.clip(z, 0.7, 1.4)),
+                       float(np.clip(rot, -20, 20)), float(res)]
+                sc = _pair_fit(gp, gc, row)
+                if best is None or sc > best[0]:
+                    best = (sc, row)
+        if best and best[0] > base + margin:
+            cam[i] = best[1]
+            changed[i] = (round(base, 4), round(best[0], 4))
+    return changed
+
+
+def _smooth_echo(echoes, bounds):
+    """Zoom-Echo läuft gleichmäßig: Zoom je Folge monoton und geglättet, Versatz und Deckkraft leicht geglättet"""
+    out = {}
+    ks = sorted(echoes)
+    runs = []
+    for k in ks:
+        if runs and k - runs[-1][-1] == 1 and _scene_of(bounds, k) == _scene_of(bounds, runs[-1][-1]):
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    for run in runs:
+        P = np.array([echoes[k] for k in run], np.float64)
+        lz = np.log(np.maximum(P[:, 0], 1.0))
+        if len(run) >= 3:
+            dec = lz[0] >= lz[-1]
+            v = lz if dec else lz[::-1]
+            v = np.maximum.accumulate(v[::-1])[::-1]               # monoton fallend (bzw. steigend)
+            lz = v if dec else v[::-1]
+            pad = np.concatenate([[lz[0]], lz, [lz[-1]]])
+            lz = (pad[:-2] + 2 * pad[1:-1] + pad[2:]) / 4.0
+            for j in (1, 2, 3):
+                pj = np.concatenate([[P[0, j]], P[:, j], [P[-1, j]]])
+                P[:, j] = (pj[:-2] + 2 * pj[1:-1] + pj[2:]) / 4.0
+        for k, z, row in zip(run, np.exp(lz), P):
+            out[k] = [round(float(z), 4), round(float(row[1]), 4), round(float(row[2]), 4), round(float(row[3]), 3)]
+    return out
+
+
+def _kinds_and_echoes(path, fps, max_side, n, bounds, rel, dark, grids, circles, strips, glitches, cam, cutset):
+    """dritter Durchlauf (nur die nötigen Bilder): Art jeder Verwischung (gegen das nächste scharfe Bild derselben
+    Szene) und Zoom-Echos (Bilder, deren Kamera-Messung fehlschlug, gegen ein sauberes Bild der Szene)"""
+    from .blurkind import blur_kind
+    from .echo import find_echoes, small_gray
+
+    def plain(i):
+        return not dark[i] and grids[i] is None and circles[i] is None and i not in strips and i not in glitches
+
+    need = [i for i in range(n) if min(rel[i]) < 0.9 and plain(i)]
+    anchors = {}
+    for i in need:
+        s = _scene_of(bounds, i)
+        ok = [j for j in range(bounds[s], bounds[s + 1]) if plain(j) and min(rel[j]) >= 0.95 and abs(j - i) <= 15]
+        anchors[i] = min(ok, key=lambda j: (abs(j - i), -j)) if ok else None
+    cand = [i for i in range(n) if cam[i][4] > 0.03 and min(rel[i]) >= 0.9 and plain(i) and i not in cutset]
+    scenes = sorted({_scene_of(bounds, i) for i in cand})
+    echo_frames = {i for s in scenes for i in range(bounds[s], bounds[s + 1])}
+    kind_frames = set(need) | {a for a in anchors.values() if a is not None}
+    if not kind_frames and not cand:
+        return {}, {}
+    last = max(kind_frames | echo_frames)
+    grays, smalls = {}, {}
+    for i, t, f in iter_frames(path, fps, max_side):
+        if i > last:
+            break
+        if i in kind_frames:
+            grays[i] = f
+        if i in echo_frames:
+            smalls[i] = small_gray(f)
+    kinds = {}
+    for i in need:
+        if i not in grays:
+            continue
+        a = anchors[i]
+        # Stärke wie in der Vorlage messen (Länge der Verwischung + weicher Anteil), nur bei deutlicher Unschärfe
+        r = blur_kind(grays[i], grays.get(a) if a is not None else None, strength=min(rel[i]) < 0.75)
+        kinds[i] = r
+    # sehr starke weiche Verwischung neben einer Dreh-/Zoom-Verwischung: dieselbe Bewegung (nur noch stärker)
+    for i in sorted(kinds):
+        r = kinds[i]
+        if r['kind'] != 'gauss' or r.get('loss', 0) < 2.5:
+            continue
+        for j in (i + 1, i - 1):
+            q = kinds.get(j)
+            if q and q['kind'] in ('spin', 'zoom', 'spiral') and _scene_of(bounds, j) == _scene_of(bounds, i):
+                r.update(kind=q['kind'], angle=q['angle'], cx=q['cx'], cy=q['cy'])
+                break
+    blur_kinds = {i: [r['kind'], round(float(r['angle']), 1), round(float(r['cx']), 3), round(float(r['cy']), 3),
+                      round(float(r.get('length', -1.0)), 4), round(float(r.get('soft', 0.0)), 4)]
+                  for i, r in kinds.items() if r['kind'] != 'gauss'}
+    echoes = {}
+    if cand:
+        def clean(j):
+            return plain(j) and min(rel[j]) >= 0.95 and cam[j][4] < 0.008 and j not in cutset
+        echoes = _smooth_echo(find_echoes(lambda i: smalls[i], cand, bounds, clean), bounds)
+    blur_kinds = {i: v for i, v in blur_kinds.items() if i not in echoes}    # dort kommt die Weichheit vom Doppelbild
+    return blur_kinds, echoes
+
+
 def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progress=None, glitch_scan=True):
     """Ein Durchlauf über die Vorlage (Bild für Bild gelesen, auch für mehrminütige Videos mit wenig Speicher)."""
     tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small, blacks, raws, eqs, flw = [], [], [], [], [], [], [], [], [], [], [], [], [], []
     circles = []
+    strip_inf = []
     prev, prev_special = None, True
     size = None
     for i, t, f in iter_frames(path, fps, max_side):
@@ -489,6 +669,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY)
         circ = find_circle(L)
         circles.append(circ)
+        strip_inf.append(strip_info(L))
         content = None if gr is None else (gr == 0)
         if circ is not None:                                    # Kreisblende: Schärfe nur im Bildinhalt messen
             cm = ~circle_black(circ, L.shape[1], L.shape[0])
@@ -528,6 +709,12 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     for i, c in enumerate(circles):
         if c is not None:
             grids[i] = None                                     # die Kreisblende erklärt das Schwarz
+    strips = find_strips(strip_inf, size[0])                     # 3D-Streifen: das Schwarz gehört zum Übergang
+    del strip_inf
+    for k in strips:
+        grids[k] = None
+        raws[k] = None
+        circles[k] = None
     cut_idx = refine_cuts(thumbs, bright, dark, grids, sorted({int(round(c * fps)) for c in (cuts or []) if 0 < round(c * fps) < n}))
     med_sx = float(np.median([np.mean(sxy[i]) for i in range(n) if not dark[i]] or [0.4]))
     special = [bool(dark[i] or raws[i] is not None or bright[i]) for i in range(n)]
@@ -549,7 +736,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
                     raw_rel[i] = sxy[i] / np.maximum(ref, 1e-4)
         bad = [i for i in range(n) if dark[i] or raw_rel[i].min() < 0.8]
         glitches = glitch_mod.scan(((i, f) for i, t, f in iter_frames(path, fps, max_side)), bounds, n, bad=bad)
-        glitches = {k: g for k, g in glitches.items() if circles[k] is None}   # Kreisblende ist kein Glitch
+        glitches = {k: g for k, g in glitches.items() if circles[k] is None and k not in strips}   # Kreisblende/Streifen: kein Glitch
         cutset = set(cut_idx)
         for k, g in glitches.items():
             if g.get('sxy') is not None:
@@ -603,9 +790,25 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
             med = median_filter(rel[a0:a1], size=(3, 1), mode='nearest')   # (Schlieren am Übergang) bleibt
             rel[a0:a1] = np.where(rel[a0:a1] < 0.6, rel[a0:a1], med)
     rel = np.where(rel > 0.75, 1.0, rel)
+    for k in strips:
+        rel[k] = 1.0                                             # Streifenkanten sind keine Schärfe der Szene
+    cutset = set(cut_idx)
+    blur_kinds, echoes = _kinds_and_echoes(path, fps, max_side, n, bounds, rel, dark, grids, circles, strips, glitches, cam,
+                                           cutset)
+    for k in echoes:
+        if min(rel[k]) >= 0.6:
+            rel[k] = 1.0                                         # die weiche Wirkung kommt vom Doppelbild selbst
+    # stark verwischte Bilder, deren Kamera-Messung offensichtlich fehlschlug (großer Restfehler): Bewegung der Nachbarn
+    # (die Verwischung selbst kommt aus der Art der Unschärfe, nicht aus einem falschen Kamerasprung)
+    failed = {i for i in range(n) if min(rel[i]) < 0.75 and cam[i][4] > 0.06 and i not in cutset}
+    _fill_cam(cam, set(strips) | set(echoes) | failed, bounds, cutset)
+    _refit_failed_cam(path, fps, max_side, sorted(failed - set(strips) - set(echoes)), cam)
+    for k in set(strips) | set(echoes):
+        act[k] = None
+        flw[k] = None
     # Farbe: normale Bilder = ruhige Szenenfarbe; nur echte Effekte bekommen eigene Werte:
     # Schwarzbild, weißer Blitz, kurzer Helligkeitsstoß bei gleichem Bildinhalt, Schwarz-Weiß-Bild
-    normal = [i for i in range(n) if not dark[i] and grids[i] is None and circles[i] is None]
+    normal = [i for i in range(n) if not dark[i] and grids[i] is None and circles[i] is None and i not in strips]
     glob = np.median(tone[normal], axis=0) if normal else np.median(tone, axis=0)
     target = tone.copy()
     fxw = np.zeros(n)
@@ -619,8 +822,8 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         ramp = color_ramp(tone, idx)
         for i in range(a0, a1):
             w = 0.0
-            if circles[i] is not None:
-                target[i] = base                                    # Kreisblende: Schwarz kommt aus der Maske
+            if circles[i] is not None or i in strips:
+                target[i] = base                                    # Kreisblende/Streifen: Schwarz kommt aus der Maske
                 continue
             if ramp is not None and i in ramp:
                 # Schwarz-Weiß, das in Farbe übergeht (oder umgekehrt): Licht und Farbstärke Bild für Bild
@@ -665,5 +868,9 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
             'effect_cuts': effect_cuts, 'flow_scene': flow_scene,
             'glitch': {str(k): v for k, v in sorted(glitches.items())},
             'circles': {str(i): c for i, c in enumerate(circles) if c is not None},
+            'strips': {str(k): v for k, v in sorted(strips.items())},
+            'blur_kind': {str(k): v for k, v in sorted(blur_kinds.items())},
+            'echo': {str(k): v for k, v in sorted(echoes.items())},
             'measured': ['tone', 'fx', 'rel', 'cam', 'dark', 'bars', 'rgb', 'speed (geschätzt aus der Bewegung)', 'dissolves',
-                         'glitch (Streifen, Welle, Teilung)', 'circles (Kreisblende)', 'Farbverlauf S/W <-> Farbe']}
+                         'glitch (Streifen, Welle, Teilung)', 'circles (Kreisblende)', 'Farbverlauf S/W <-> Farbe',
+                         'strips (3D-Streifen)', 'blur_kind (Wisch/Zoom/Drehung/Spirale)', 'echo (Zoom-Echo)']}

@@ -20,7 +20,23 @@ def _active(prof, i, base_q50):
     dl = abs(prof['tone'][i][2] - base_q50)
     rgb = abs(prof['rgb'][i][0]) + abs(prof['rgb'][i][1]) if prof.get('rgb') else 0.0
     return (move > 0.006 or rel < 0.85 or prof['dark'][i] or dl > 15 or str(i) in (prof.get('bars') or {}) or rgb > 0
-            or str(i) in (prof.get('glitch') or {}))
+            or str(i) in (prof.get('glitch') or {}) or str(i) in (prof.get('strips') or {}) or str(i) in (prof.get('echo') or {}))
+
+
+KIND_LABELS = {'spin': 'Wirbel', 'zoom': 'Zoom-Unschärfe', 'spiral': 'Spirale', 'linear': 'Wisch'}
+
+
+def extra_labels(frames):
+    """Bezeichnungen für Unschärfe-Art, 3D-Streifen und Echo"""
+    lab = []
+    for kind, label in KIND_LABELS.items():
+        if any((f.get('kind') or [None])[0] == kind and min(f['rel']) < 0.75 for f in frames):
+            lab.append(label)
+    if any(f.get('strips') for f in frames):
+        lab.append('3D-Streifen')
+    if any(f.get('echo') for f in frames):
+        lab.append('Echo')
+    return lab
 
 
 def extract(prof, prefix, max_side=8):
@@ -47,7 +63,8 @@ def extract(prof, prefix, max_side=8):
                            'rel': [round(float(v), 3) for v in prof['rel'][i]], 'dark': bool(prof['dark'][i]),
                            'dL': round(float(prof['tone'][i][2] - base), 2) if prof['fx'][i] >= 0.5 else 0.0,
                            'bars': (prof.get('bars') or {}).get(str(i)), 'rgb': (prof.get('rgb') or [[0, 0]] * prof['n'])[i],
-                           'glitch': (prof.get('glitch') or {}).get(str(i))})
+                           'glitch': (prof.get('glitch') or {}).get(str(i)), 'kind': (prof.get('blur_kind') or {}).get(str(i)),
+                           'strips': (prof.get('strips') or {}).get(str(i)), 'echo': (prof.get('echo') or {}).get(str(i))})
         labels = []
         mv = max(abs(f['cam'][0]) + abs(f['cam'][1]) for f in frames)
         zm = max(abs(np.log(max(f['cam'][2], 1e-3))) for f in frames)
@@ -70,6 +87,7 @@ def extract(prof, prefix, max_side=8):
         for kind, label in (('streifen', 'Streifen'), ('welle', 'Welle'), ('teilung', 'Teilung')):
             if any((f.get('glitch') or {}).get('kind') == kind for f in frames):
                 labels.append(label)
+        labels += extra_labels(frames)
         if not labels:
             continue                                               # harter Schnitt ohne Effekt: kein eigenes Preset
         out.append({'name': '%s #%02d (%s)' % (prefix, k + 1, ', '.join(labels)), 'labels': labels, 'fps': prof['fps'],
@@ -123,6 +141,9 @@ class PresetTransfer(RefTransfer):
                 'cam': [f['cam'] for f in fr], 'rel': [f['rel'] for f in fr], 'dark': [f['dark'] for f in fr],
                 'bars': {str(j): f['bars'] for j, f in enumerate(fr) if f.get('bars')}, 'rgb': [f['rgb'] for f in fr],
                 'glitch': {str(j): f['glitch'] for j, f in enumerate(fr) if f.get('glitch')},
+                'blur_kind': {str(j): f['kind'] for j, f in enumerate(fr) if f.get('kind')},
+                'strips': {str(j): f['strips'] for j, f in enumerate(fr) if f.get('strips')},
+                'echo': {str(j): f['echo'] for j, f in enumerate(fr) if f.get('echo')},
                 'tone': [[0, 25, 50, 75, 100, 0, 1, 0, 1]] * n, 'fx': [1.0 if (f['dark'] or abs(f['dL']) > 0) else 0.0 for f in fr]}
         super().__init__(prof, W, H)
         self.dL = [f['dL'] for f in fr]

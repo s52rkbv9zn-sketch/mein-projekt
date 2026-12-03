@@ -74,7 +74,14 @@ def smooth_path(d):
         speed = np.abs(np.gradient(light, axis=0)).sum(axis=1)
         w = np.clip((speed - 0.0015) / 0.0035, 0.0, 1.0)[:, None]   # nur feinstes Zittern stark glätten
         p = calm * (1 - w) + light * w
-    p -= p[0]
+        # Bezug sind die ruhigen Bilder der Szene, nicht ihr erstes Bild: nach einem Übergang am Szenenanfang (Wirbel,
+        # Zoom) steht das Bild danach gerade, die Übergangsbilder tragen die Abweichung; gleichmäßige Fahrten liegen
+        # mittig (braucht weniger Randschutz-Zoom)
+        sp = np.abs(np.gradient(p, axis=0)).sum(axis=1)
+        quiet = sp <= float(np.median(sp)) + 1e-12
+        p -= np.median(p[quiet], axis=0)
+    else:
+        p -= p[0]
     p[:, 2] = np.clip(p[:, 2], np.log(0.6), np.log(1.8))
     return [(float(x), float(y), float(np.exp(lz)), float(r * 50.0)) for x, y, lz, r in p]
 
@@ -141,6 +148,9 @@ class RefTransfer:
         self.ref_w = float((prof.get('size') or [256, 256])[0])
         self.glitch = {int(k): v for k, v in (prof.get('glitch') or {}).items()}
         self.circles = {int(k): v for k, v in (prof.get('circles') or {}).items()}
+        self.strips = {int(k): v for k, v in (prof.get('strips') or {}).items()}
+        self.kinds = {int(k): v for k, v in (prof.get('blur_kind') or {}).items()}
+        self.echo = {int(k): v for k, v in (prof.get('echo') or {}).items()}
 
     @classmethod
     def load(cls, project, project_dir, W, H):
@@ -189,6 +199,7 @@ class RefTransfer:
     def apply(self, img, T):
         """img: float32 RGB 0..1 (H, W, 3)"""
         i, u = self.position(T)
+        u_cam = u
         out = img
         if 'motion' in self.parts:
             x = i + u
@@ -206,6 +217,13 @@ class RefTransfer:
                 out = self._warp(img, M)
         sharp0 = self._sharp(out if 'motion' not in self.parts else self._warp(img, self.M[i]))
         cmask, cgrid = None, self.bars.get(i)
+        same_next = i + 1 < self.p['n'] and self.scene_of[i + 1] == self.scene_of[i]
+        if 'bars' in self.parts and i in self.strips:
+            # wie die Ebene 'Vorlage · Balken': 3D-Streifen, dazwischen schwarz
+            from .effects.reference import strip_quads, render_strips
+            nq, quads = strip_quads(self.strips[i], self.strips.get(i + 1) if same_next else None, u_cam)
+            out, cmask = render_strips(out, nq, quads)
+            cgrid = (cv2.resize(cmask, (64, 64), interpolation=cv2.INTER_AREA) > 0.5).astype(np.uint8)
         if 'bars' in self.parts and (i in self.bars or i in self.circles):
             # wie die Ebene 'Vorlage · Balken': Balken und Kreisblende schwarz, Unschärfe nur im Bildinhalt
             from .effects.reference import black_mask
@@ -214,8 +232,18 @@ class RefTransfer:
         if 'blur' in self.parts:
             rx, ry = self.rel[i]
             if min(rx, ry) < 0.9 and not self.p['dark'][i]:
-                from .effects.reference import blur_to
-                out = blur_to(out, rx, ry, sharp0, cgrid, cmask)
+                from .effects.reference import kind_blur_to
+                k = list(self.kinds.get(i) or ['gauss', 0.0, 0.5, 0.5])
+                k += [-1.0, 0.0][len(k) - 4:] if len(k) < 6 else []
+                out = kind_blur_to(out, rx, ry, sharp0, k[0], float(k[1]), float(k[2]), float(k[3]), cgrid, cmask,
+                                   float(k[4]), float(k[5]))
+        if ('bars' in self.parts or 'glitch' in self.parts) and i in self.echo:
+            from .effects.reference import echo_layer
+            e0 = np.array(self.echo[i], np.float64)
+            if u_cam > 0:
+                e1 = np.array(self.echo.get(i + 1) or [1.0, 0.0, 0.0, e0[3]], np.float64) if same_next else e0
+                e0 = e0 + (e1 - e0) * u_cam
+            out = echo_layer(out, *[float(v) for v in e0])
         if ('bars' in self.parts or 'glitch' in self.parts) and i in self.glitch:
             out = glitch_mod.apply(out, self.glitch[i])                # Streifen-Versatz, Welle, schwarze Teilung
         if 'rgb' in self.parts or 'color' in self.parts:
@@ -341,8 +369,8 @@ class RefTransfer:
         elif not dark:
             qr = qr.copy()
             qr[1:] = np.minimum(qr[1:], self.flash_max)              # Blitze weniger grell
-        s0 = (qr[1] - qr[0]) / max(qo[1] - qo[0], 1e-3)
-        s4 = (qr[4] - qr[3]) / max(qo[4] - qo[3], 1e-3)
+        s0 = min(3.0, (qr[1] - qr[0]) / max(qo[1] - qo[0], 1e-3))     # Fortsetzung außen: nie steiler als 3 (sonst kippen gleichfarbige Flächen)
+        s4 = min(3.0, (qr[4] - qr[3]) / max(qo[4] - qo[3], 1e-3))
         xk = np.concatenate([[qo[0] - 100], qo, [qo[4] + 100]])
         yk = np.concatenate([[qr[0] - 100 * s0], qr, [qr[4] + 100 * s4]])
         lab = cv2.cvtColor(np.ascontiguousarray(img.astype(np.float32)), cv2.COLOR_RGB2LAB)

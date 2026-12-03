@@ -2,9 +2,10 @@
 
 Der Nachbau (staredit/reconstruct.py) legt sie auf eigene Effekt-Ebenen über die Clips, je Szene ein Block:
   Vorlage · Kamera          ref_camera   Zoom, Drehung, Verschiebung je Bild mit echter Bewegungsunschärfe
-  Vorlage · Balken          ref_bars     schwarze Balken / geteilte Bilder
-  Vorlage · Unschärfe       ref_blur     Unschärfe je Richtung, relativ zur Schärfe der Szene
-  Vorlage · Glitch          ref_glitch, ref_rgb, ref_flat, ref_flash   Streifen, Welle, Teilung, RGB-Versatz, Auflösen, Blitz
+  Vorlage · Balken          ref_bars, ref_strips   schwarze Balken / geteilte Bilder, 3D-Streifen
+  Vorlage · Unschärfe       ref_blur     Unschärfe je Richtung und nach Art (Wisch/Zoom/Drehung/Spirale/weich)
+  Vorlage · Glitch          ref_echo, ref_glitch, ref_rgb, ref_flat, ref_flash   Zoom-Echo, Streifen, Welle, Teilung,
+                                                                                RGB-Versatz, Auflösen, Blitz
   Vorlage · Licht & Farbe   ref_tone     Tonkurve (5 Helligkeitsstufen) und Farbe je Bild
 Alle Werte sind Parameter mit Keyframes: in der Timeline sichtbar, im Graph-Editor änderbar, als Preset speicherbar.
 Ein Effekt kann auch auf jeder eigenen Effekt-Ebene oder jedem Clip benutzt werden.
@@ -17,6 +18,7 @@ import numpy as np
 import cv2
 
 from .base import register, P
+from .smear import smear, KINDS
 from ..analysis.transfer import sharp_xy, frame_tone
 from ..analysis import glitch as glitch_mod
 
@@ -208,11 +210,79 @@ def blur_sigmas(img, rx, ry, s0, grid=None):
     return solve(0, rx) * f, solve(1, ry) * f
 
 
+def smear_length(img, rx, ry, s0, kind, angle=0.0, cx=0.5, cy=0.5, grid=None):
+    """Länge (Pixel) der Verwischung nach Art, bei der die Schärfe in keiner Richtung unter rx/ry mal s0 fällt"""
+    H, W = img.shape[:2]
+    small = _small_gray(np.ascontiguousarray(img[..., :3]))
+    content = None if grid is None else (grid == 0)
+    tx, ty = rx * max(s0[0], 1e-4), ry * max(s0[1], 1e-4)
+    s_now = sharp_xy(small, content)
+    if s_now[0] <= tx * 1.03 or s_now[1] <= ty * 1.03:
+        return 0.0                                              # eine Richtung ist schon weich genug
+    lo, hi = 0.0, 0.6 * SW
+    for _ in range(9):
+        mid = (lo + hi) / 2
+        sx, sy = sharp_xy(smear(small, kind, mid, cx, cy, angle), content)
+        if sx >= tx and sy >= ty:
+            lo = mid
+        else:
+            hi = mid
+    return lo * W / float(SW)
+
+
+AUTO_MAX = {'linear': 0.25, 'zoom': 0.06, 'spin': 0.06, 'spiral': 0.06}   # ohne Messung: höchstens (Bildbreiten)
+
+
+def kind_blur_to(img, rx, ry, s0, kind, angle=0.0, cx=0.5, cy=0.5, grid=None, mask=None, length=-1.0, soft=0.0):
+    """wie blur_to, aber zuerst die Verwischung nach Art der Vorlage (Wisch, Zoom, Drehung, Spirale): Länge und weicher
+    Anteil wie in der Vorlage gemessen (length/soft in Bildbreiten) oder – ohne Messung – so stark, wie es die Schärfe
+    erlaubt; was dann noch fehlt, gleicht die Gauß-Unschärfe je Richtung aus"""
+    H, W = img.shape[:2]
+    if kind in KINDS and kind != 'gauss':
+        if length is not None and float(length) >= 0:
+            L = float(length) * W
+        else:
+            L = min(smear_length(img, rx, ry, s0, kind, angle, cx, cy, grid), AUTO_MAX.get(kind, 0.1) * W)
+        if L >= 0.6:
+            if mask is None or float(mask.max()) <= 0:
+                img = smear(img, kind, L, cx, cy, angle)
+            else:
+                keep = (1.0 - mask).astype(np.float32)
+                num = smear(img * keep[..., None], kind, L, cx, cy, angle)
+                den = smear(np.ascontiguousarray(keep), kind, L, cx, cy, angle)
+                out = num / np.maximum(den, 1e-3)[..., None] * keep[..., None]
+                if out.shape[2] == 4:
+                    out[..., 3] = img[..., 3]
+                img = out
+        if soft and float(soft) * W > 0.3:
+            img = _soft(img, float(soft) * W, mask)
+    return blur_to(img, rx, ry, s0, grid, mask)
+
+
+def _soft(img, sigma, mask=None):
+    if mask is None or float(mask.max()) <= 0:
+        return gauss_blur(img, sigma, sigma)
+    keep = (1.0 - mask).astype(np.float32)
+    num = gauss_blur(img * keep[..., None], sigma, sigma)
+    den = gauss_blur(keep, sigma, sigma)
+    out = num / np.maximum(den, 1e-3)[..., None] * keep[..., None]
+    if out.shape[2] == 4:
+        out[..., 3] = img[..., 3]
+    return out
+
+
 @register('ref_blur', 'Vorlage-Unschärfe', 'blur', 'spatial', params=[
     P('rel_x', 1.0, 0.0, 1.0, 'Schärfe waagerecht (1 = scharf)'),
-    P('rel_y', 1.0, 0.0, 1.0, 'Schärfe senkrecht (1 = scharf)')],
-    desc='Unschärfe je Richtung relativ zur Schärfe der Szene (Schwenk-Unschärfe waagerecht/senkrecht getrennt); '
-         'misst das Bild und ergänzt nur, was die Bewegungsunschärfe nicht schon liefert')
+    P('rel_y', 1.0, 0.0, 1.0, 'Schärfe senkrecht (1 = scharf)'),
+    P('kind', 'gauss', label='Art (Wisch, Zoom, Drehung, Spirale, weich)', choices=list(KINDS)),
+    P('angle', 0.0, 0.0, 180.0, 'Wischrichtung bzw. Spiral-Winkel', unit='°'),
+    P('cx', 0.5, 0.0, 1.0, 'Mittelpunkt waagerecht (Zoom/Drehung)'),
+    P('cy', 0.5, 0.0, 1.0, 'Mittelpunkt senkrecht (Zoom/Drehung)'),
+    P('length', -1.0, -1.0, 1.0, 'Länge der Verwischung (Bildbreiten, -1 = aus der Schärfe)'),
+    P('soft', 0.0, 0.0, 0.2, 'weicher Anteil (Bildbreiten)')],
+    desc='Unschärfe relativ zur Schärfe der Szene, nach Art der Vorlage: Wisch in einer Richtung, Zoom- oder '
+         'Dreh-Unschärfe um einen Punkt, Spirale oder weich; misst das Bild und ergänzt nur, was die '
+         'Bewegungsunschärfe nicht schon liefert')
 def ref_blur(rgba, p, ctx):
     rx, ry = float(p['rel_x']), float(p['rel_y'])
     if min(rx, ry) >= 0.9:
@@ -222,7 +292,111 @@ def ref_blur(rgba, p, ctx):
     s0 = s0() if callable(s0) else s0
     if s0 is None:
         s0 = _sharp(rgba)
-    return blur_to(rgba, rx, ry, s0, fs.get('ref_grid'), fs.get('ref_mask'))
+    return kind_blur_to(rgba, rx, ry, s0, p.get('kind', 'gauss'), float(p.get('angle', 0.0)), float(p.get('cx', 0.5)),
+                        float(p.get('cy', 0.5)), fs.get('ref_grid'), fs.get('ref_mask'), float(p.get('length', -1.0)),
+                        float(p.get('soft', 0.0)))
+
+
+# ------------------------------------------------------------------------------------------ 3D-Streifen
+def strip_quads(st, st_next=None, u=0.0):
+    """Vierecke der Streifen (Anteile), bei u > 0 zum nächsten Vorlagenbild hin gemischt (60 fps flüssig)"""
+    if not st:
+        return 0, []
+    n = int(st['n'])
+    q = [None if v is None else [float(x) for x in v] for v in st['q']]
+    if st_next and int(st_next.get('n', 0)) == n and u > 1e-3:
+        for k, v in enumerate(st_next['q']):
+            if q[k] is not None and v is not None:
+                q[k] = [a + (float(b) - a) * u for a, b in zip(q[k], v)]
+    return n, q
+
+
+def render_strips(img, n, quads):
+    """jeden Streifen k (Spalten k/n .. (k+1)/n des Bildes) perspektivisch auf sein Viereck, Rest schwarz.
+    Gibt (Bild, Maske mit 1 = schwarz) zurück."""
+    H, W = img.shape[:2]
+    C = img.shape[2]
+    out = np.zeros_like(img)
+    cover = np.zeros((H, W), np.float32)
+    for k, q in enumerate(quads):
+        if q is None:
+            continue
+        x0, t0, x1, t1 = q
+        if x1 - x0 < 1.0 / W:
+            continue
+        sx0, sx1 = int(round(k * W / float(n))), int(round((k + 1) * W / float(n)))
+        crop = np.ascontiguousarray(img[:, sx0:sx1])
+        cw = crop.shape[1]
+        src = np.float32([[0, 0], [cw, 0], [cw, H], [0, H]])
+        dst = np.float32([[x0 * W, t0 * H], [x1 * W, t1 * H], [x1 * W, (1 - t1) * H], [x0 * W, (1 - t0) * H]])
+        M = cv2.getPerspectiveTransform(src, dst)
+        warped = cv2.warpPerspective(crop, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        m = cv2.warpPerspective(np.ones((H, cw), np.float32), M, (W, H), flags=cv2.INTER_LINEAR,
+                                borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        out = out * (1.0 - m)[..., None] + warped * m[..., None]
+        cover = np.maximum(cover, m)
+    if C == 4:
+        out[..., 3] = img[..., 3]
+    return out, (1.0 - cover).astype(np.float32)
+
+
+def _frame_step(p, ctx, key):
+    """Wert desselben Parameters ein Vorlagenbild später und Anteil dorthin (für Ausgaben mit mehr Bildern/s)"""
+    step = float(p.get('step') or 0.0)
+    pa = ctx.get('params_at')
+    t = float(ctx.get('t', 0.0))
+    if step <= 0 or pa is None:
+        return None, 0.0
+    k = np.floor(t / step + 1e-6)
+    u = float(t / step - k)
+    if u < 0.02:
+        return None, 0.0
+    return pa((k + 1) * step + 1e-6).get(key), u
+
+
+@register('ref_strips', 'Vorlage-3D-Streifen', 'layout', 'spatial', params=[
+    P('strips', None, label='Streifen je Bild {n, q: [[x0, oben0, x1, oben1], ...]} (aus der Vorlage)', kind='data'),
+    P('step', 0.0, 0.0, 1.0, 'Dauer eines Vorlagenbildes (s, für flüssige 60 fps)', anim=False)],
+    desc='3D-Streifen-Übergang: das Bild in senkrechte Streifen geteilt, jeder kippt perspektivisch um seine Achse, '
+         'dazwischen schwarz (Vierecke Bild für Bild aus der Vorlage)')
+def ref_strips(rgba, p, ctx):
+    st = p['strips']
+    if not st:
+        return rgba
+    nxt, u = _frame_step(p, ctx, 'strips')
+    n, quads = strip_quads(st, nxt, u)
+    if n <= 0:
+        return rgba
+    out, black = render_strips(rgba, n, quads)
+    fs = ctx.get('frame_shared')
+    if fs is not None:
+        fs['ref_mask'] = black                                    # Licht & Farbe halten das Schwarz sauber
+        fs['ref_grid'] = (cv2.resize(black, (64, 64), interpolation=cv2.INTER_AREA) > 0.5).astype(np.uint8)
+    return out
+
+
+# ------------------------------------------------------------------------------------------ Echo
+def echo_layer(img, zoom, dx, dy, opacity):
+    """(1 - a) * Bild + a * (Bild um zoom vergrößert und um dx, dy Bildbreiten verschoben)"""
+    a = float(opacity)
+    if a <= 1e-3 or (abs(zoom - 1.0) < 1e-4 and abs(dx) < 1e-5 and abs(dy) < 1e-5):
+        return img
+    H, W = img.shape[:2]
+    z = float(zoom)
+    M = np.float32([[z, 0, (1 - z) * W / 2 + dx * W], [0, z, (1 - z) * H / 2 + dy * W]])
+    g = cv2.warpAffine(np.ascontiguousarray(img), M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return img * (1.0 - a) + g * a
+
+
+@register('ref_echo', 'Vorlage-Echo', 'distortion', 'spatial', params=[
+    P('zoom', 1.0, 0.5, 3.0, 'Vergrößerung der Kopie'),
+    P('dx', 0.0, -0.5, 0.5, 'Versatz der Kopie waagerecht', unit='Bildbreiten'),
+    P('dy', 0.0, -0.5, 0.5, 'Versatz der Kopie senkrecht', unit='Bildbreiten'),
+    P('opacity', 0.0, 0.0, 1.0, 'Deckkraft der Kopie')],
+    desc='Zoom-Echo / Doppelbild: vergrößerte, verschobene Kopie des Bildes darüber (aus der Vorlage Bild für Bild '
+         'gemessen; zieht sich meist auf das Bild zusammen)')
+def ref_echo(rgba, p, ctx):
+    return echo_layer(rgba, float(p['zoom']), float(p['dx']), float(p['dy']), float(p['opacity']))
 
 
 # ------------------------------------------------------------------------------------------ Glitch
@@ -344,8 +518,8 @@ def map_tone(img, ref, fx, dark, own, darken=2.0, white=92.0, flash_max=88.0, sp
     elif not dark:
         qr = qr.copy()
         qr[1:] = np.minimum(qr[1:], flash_max)              # Blitze weniger grell
-    s0 = (qr[1] - qr[0]) / max(qo[1] - qo[0], 1e-3)
-    s4 = (qr[4] - qr[3]) / max(qo[4] - qo[3], 1e-3)
+    s0 = min(3.0, (qr[1] - qr[0]) / max(qo[1] - qo[0], 1e-3))     # Fortsetzung außen: nie steiler als 3 (sonst kippen gleichfarbige Flächen)
+    s4 = min(3.0, (qr[4] - qr[3]) / max(qo[4] - qo[3], 1e-3))
     xk = np.concatenate([[qo[0] - 100], qo, [qo[4] + 100]])
     yk = np.concatenate([[qr[0] - 100 * s0], qr, [qr[4] + 100 * s4]])
     lab = cv2.cvtColor(np.ascontiguousarray(img.astype(np.float32)), cv2.COLOR_RGB2LAB)
