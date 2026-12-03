@@ -1,6 +1,6 @@
 # StarEdit – Entwicklungsstand
 
-Stand: 2026-12-03 · Tests: `cd staredit && python3 -m pytest -q tests` (82 Tests: Engine, QR-Codes, Export, Audio, Werkzeuge, Upload, KI Ende-zu-Ende, Vorlagen-Nachbau als Ebenen, Übergänge, Abgleich, Glitch, Vergleich, kaputte Eingaben, Server-Anfragen, gleichzeitige Zugriffe)
+Stand: 2026-12-03 · Tests: `cd staredit && python3 -m pytest -q tests` (84 Tests: Engine, QR-Codes, Export, Audio, Werkzeuge, Upload, KI Ende-zu-Ende, Vorlagen-Nachbau als Ebenen, Übergänge, Abgleich, Glitch, Vergleich, kaputte Eingaben, Server-Anfragen, gleichzeitige Zugriffe)
 
 Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe Spalte) · ❌ fehlt noch
 
@@ -15,7 +15,7 @@ Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe S
 | 5 Clip-Transformer | ✅ | Position, Skalierung (auch getrennt x/y), Drehung, Zuschnitt, Deckkraft, Anker, Perspektive, Scherung, Spiegeln, Rückwärts, Tempo, Zeitabbildung, Kamera-Effekte, Unschärfe, Masken, Farbe – alles mit Keyframes | |
 | 6 Effekt-Werkstatt (Re-Effect) | ✅ | beliebig viele Effekte je Clip, Parameter mit Keyframes, Reihenfolge, entfernen, duplizieren, kopieren/einfügen, als Preset, Effekt-Maske, Stärke (mix), auf andere Clips/ganzes Video | |
 | 7 Effekt-Bibliothek | ✅ | 97 Effekte in 9 Gruppen (Farbe 28, Unschärfe 8, Leuchten 7, Verzerrung 13, Bewegung 11, Bild 11, Overlay 7, Layout 11, Turbulenz 1) | Sticker = eigene Formen (Stern, Herz, Funkeln …) oder eigene Bilder; keine fremden Grafiken |
-| 8 Keyframes | ✅ | linear, hold, easeIn/Out/InOut, smooth, expo, back (Überschwingen), elastic, bounce, kubische Bezier, eigene Kurven (Punkte); Zahlen, Farben, Punktlisten | |
+| 8 Keyframes | ✅ | linear, hold, easeIn/Out/InOut, smooth, expo, back (Überschwingen), elastic, bounce, kubische Bezier, eigene Kurven (Punkte); Zahlen, Farben, Punktlisten. **Wie Video Star direkt im Bild:** ziehen = Position, Mausrad/2 Finger = Größe, Shift+ziehen/2 Finger drehen = Drehung; **Keyframe-Modus** setzt dabei Keyframes an der Abspielposition (`set_transform`, ein Undo-Schritt). **Keyframe-Leiste** unter der Vorschau: Keyframes des Clips als Rauten, ⟨◆ ◆⟩ springen, ◆+ Keyframe auf Position/Größe/Drehung (`keyframe_all`), ◆− alle Keyframes an der Stelle löschen (`delete_keyframes_at`), ⟲ zurücksetzen | Live-Vorschau beim Ziehen verschiebt das ganze Bild (genaues Bild nach dem Loslassen) |
 | 9 Graph-Editor | ✅ | Kurve sehen, Punkte setzen/verschieben/löschen, Bezier-Griffe ziehen, Kurvenart wählen, kopieren/einfügen, als Preset speichern/anwenden | eigene Punkt-Kurven nur über die API (nicht in der Oberfläche zeichenbar) |
 | 10 Bewegungsunschärfe | ✅ | Verschlusswinkel, Probenzahl (adaptiv nach Weg), echte Zeit-Proben der Transformation **und** des Bildinhalts, Vektor-Unschärfe aus optischem Fluss | Vektor-Unschärfe ist langsam (Export, nicht Vorschau) |
 | 11 Motion Morph | 🟡 | Zwischenbilder per optischem Fluss (DIS, mit Verdeckungs-Prüfung; wo der Fluss in beide Richtungen unsicher ist, weiche Mischung statt Verformung) oder KI (RIFE v4.6), Morph-Übergang (die KI setzt ihn nur zwischen zwei Stellen derselben Aufnahme), Bildmischung | KI-Zwischenbilder nur im Export (zu langsam für Vorschau) |
@@ -34,7 +34,7 @@ Legende: ✅ umgesetzt und getestet · 🟡 umgesetzt, aber mit Grenzen (siehe S
 | 24 Export | ✅ | MP4/MOV, H.264/HEVC, 720p-4K, 24/25/30/50/60 fps, Bitrate oder Qualitätsstufe, Ton synchron, Fortschritt, Abbruch (Teildatei wird gelöscht), Fehlermeldungen; Teilprozesse frisch gestartet (kein Hängenbleiben), Lesepuffer nach Speicher begrenzt, bei Absturz eines Prozesses automatische Wiederholung mit weniger Prozessen | |
 | 25 Speichern | ✅ | Autosave, Undo/Redo (200 Schritte), Wiederherstellung, Duplikat, Papierkorb, Versionen mit Notiz und Vergleich | |
 | 26 Bedienung | 🟡 | Web-Oberfläche, auch am Handy nutzbar (Spalten untereinander, KI zuerst) | keine native iPhone-App (siehe Grenzen) |
-| 27 Tests | ✅ | 82 automatische Tests mit künstlichen und echten Medien; dazu ein Zufallstest der Werkzeug-API (je Lauf ~1500 zufällige Aufrufe mit kaputten Eingaben, Rendern dazwischen): 0 Abstürze, 0 Bildfehler | Zufallstest: `python3 tests/fuzz_tools.py SEED AUFRUFE` |
+| 27 Tests | ✅ | 84 automatische Tests mit künstlichen und echten Medien; dazu ein Zufallstest der Werkzeug-API (je Lauf ~1500 zufällige Aufrufe mit kaputten Eingaben, Rendern dazwischen): 0 Abstürze, 0 Bildfehler | Zufallstest: `python3 tests/fuzz_tools.py SEED AUFRUFE` |
 
 ## KI-Editor („AI Edit Studio“)
 

@@ -734,4 +734,106 @@ function redraw() {
   $('#p-name').textContent = S.p.name; renderMedia(); drawTimeline(); renderInspector(); renderVersions(); drawGraph(); showFrame();
 }
 window.addEventListener('resize', () => { drawTimeline(); drawGraph(); });
+// ------------------------------------------------------------------ Direkt im Bild bearbeiten + Keyframe-Leiste
+const isActive = (c, T) => T >= c.start - 1e-6 && T < c.start + c.dur - 1e-6;
+function directClip() {
+  if (!S.p) return null;
+  const [, sel] = S.sel ? findClip(S.sel) : [null, null];
+  if (sel && isActive(sel, S.T) && sel.kind !== 'audio') return sel;
+  for (const tr of [...S.p.tracks].reverse()) {          // oberste sichtbare Bildspur
+    if (tr.ref_part || tr.hidden || tr.visible === false || tr.kind === 'audio') continue;
+    const c = tr.clips.find((x) => isActive(x, S.T) && !x.locked);
+    if (c && !tr.locked) return c;
+  }
+  return null;
+}
+const tfNow = (c, k) => { const v = (c.transform || {})[k]; return Number(isAnim(v) ? valAt(v, S.T - c.start) : (v === undefined ? TF_DEF[k] : v)); };
+const DM = { ptr: new Map(), start: null, live: { dx: 0, dy: 0, k: 1, dr: 0 }, clip: null, wheelT: null };
+function dmApply() { const l = DM.live; $('#frame').style.transform = `translate(${l.dx}px,${l.dy}px) rotate(${l.dr}deg) scale(${l.k})`; }
+function dmGeom() { const r = $('#frame').getBoundingClientRect(); return { r, cx: r.left + r.width / 2, cy: r.top + r.height / 2 }; }
+async function dmCommit() {
+  const c = DM.clip, l = DM.live; DM.clip = null;
+  if (!c) return;
+  const { r } = dmGeom(), v = {};
+  if (Math.abs(l.dx) > 0.5 || Math.abs(l.dy) > 0.5) { v.x = +(tfNow(c, 'x') + l.dx / r.width).toFixed(4); v.y = +(tfNow(c, 'y') + l.dy / r.height).toFixed(4); }
+  if (Math.abs(l.k - 1) > 1e-3) v.scale = +Math.max(0.05, tfNow(c, 'scale') * l.k).toFixed(4);
+  if (Math.abs(l.dr) > 0.05) v.rotation = +(tfNow(c, 'rotation') + l.dr).toFixed(2);
+  DM.live = { dx: 0, dy: 0, k: 1, dr: 0 };
+  if (!Object.keys(v).length) { $('#frame').style.transform = ''; return; }
+  $('#frame').onload = () => { $('#frame').style.transform = ''; $('#frame').onload = null; };
+  try { await tool('set_transform', { clip: c.id, values: v, T: +S.T.toFixed(4), key: $('#autokey').checked }); }
+  catch (e) { $('#frame').style.transform = ''; }
+}
+function dmBegin() {
+  if ($('#use-video').checked || S.playing) return false;
+  const c = directClip();
+  if (!c) { toast('Hier liegt kein bearbeitbarer Clip.'); return false; }
+  if (S.sel !== c.id) { S.sel = c.id; S.cut = null; renderInspector(); drawTimeline(); }
+  DM.clip = c; return true;
+}
+const fr = $('#frame');
+fr.classList.add('grab'); fr.draggable = false;
+fr.addEventListener('pointerdown', (e) => {
+  if (!DM.ptr.size && !dmBegin()) return;
+  fr.setPointerCapture(e.pointerId); fr.classList.add('grabbing');
+  DM.ptr.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const pts = [...DM.ptr.values()], g = dmGeom(), base = { ...DM.live };
+  if (pts.length === 1) DM.start = { mode: e.shiftKey ? 'rot' : 'move', p: pts[0], a: Math.atan2(pts[0].y - g.cy, pts[0].x - g.cx), base };
+  else { const [a, b] = pts; DM.start = { mode: 'pinch', d: Math.hypot(b.x - a.x, b.y - a.y) || 1, a: Math.atan2(b.y - a.y, b.x - a.x), m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, base }; }
+  e.preventDefault();
+});
+fr.addEventListener('pointermove', (e) => {
+  if (!DM.ptr.has(e.pointerId) || !DM.start) return;
+  DM.ptr.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const st = DM.start, b = st.base, pts = [...DM.ptr.values()], g = dmGeom();
+  if (st.mode === 'move') { DM.live.dx = b.dx + pts[0].x - st.p.x; DM.live.dy = b.dy + pts[0].y - st.p.y; }
+  else if (st.mode === 'rot') { DM.live.dr = b.dr + (Math.atan2(pts[0].y - g.cy, pts[0].x - g.cx) - st.a) * 180 / Math.PI; }
+  else if (pts.length >= 2) {
+    const [p, q] = pts, d = Math.hypot(q.x - p.x, q.y - p.y), a = Math.atan2(q.y - p.y, q.x - p.x);
+    DM.live.k = b.k * d / st.d; DM.live.dr = b.dr + (a - st.a) * 180 / Math.PI;
+    DM.live.dx = b.dx + (p.x + q.x) / 2 - st.m.x; DM.live.dy = b.dy + (p.y + q.y) / 2 - st.m.y;
+  }
+  dmApply();
+});
+const dmUp = (e) => {
+  if (!DM.ptr.delete(e.pointerId)) return;
+  if (DM.ptr.size) { const p = [...DM.ptr.values()][0]; DM.start = { mode: 'move', p, base: { ...DM.live } }; return; }
+  fr.classList.remove('grabbing'); DM.start = null; dmCommit();
+};
+fr.addEventListener('pointerup', dmUp); fr.addEventListener('pointercancel', dmUp);
+fr.addEventListener('wheel', (e) => {
+  if (!DM.clip && !dmBegin()) return;
+  e.preventDefault();
+  if (e.shiftKey) DM.live.dr += e.deltaY * 0.1; else DM.live.k *= Math.exp(-e.deltaY * 0.0015);
+  dmApply(); clearTimeout(DM.wheelT); DM.wheelT = setTimeout(dmCommit, 400);
+}, { passive: false });
+
+function curKeyClip() { const [, c] = S.sel ? findClip(S.sel) : [null, null]; return c && c.kind !== 'audio' ? c : null; }
+function renderKfBar() {
+  const strip = $('#kfstrip'); if (!strip) return; strip.innerHTML = '';
+  const c = curKeyClip();
+  $('#kfhint').classList.toggle('hidden', !!c);
+  if (!c) return;
+  const t = S.T - c.start;
+  for (const kt of clipKeyTimes(c)) {
+    strip.append(el('button', { class: 'kd' + (Math.abs(kt - t) < 0.02 ? ' on' : ''), style: `left:${(100 * kt / c.dur).toFixed(2)}%`, title: kt.toFixed(2) + ' s',
+      on: { click: () => setT(c.start + kt) } }));
+  }
+  if (t >= 0 && t <= c.dur) strip.append(el('div', { class: 'ph', style: `left:${(100 * t / c.dur).toFixed(2)}%` }));
+}
+function kfJump(dir) {
+  const c = curKeyClip(); if (!c) return toast('Erst einen Clip wählen.');
+  const t = S.T - c.start, ks = clipKeyTimes(c);
+  const k = dir > 0 ? ks.find((x) => x > t + 1e-3) : [...ks].reverse().find((x) => x < t - 1e-3);
+  if (k === undefined) return toast(dir > 0 ? 'Kein Keyframe danach.' : 'Kein Keyframe davor.');
+  setT(c.start + k);
+}
+$('#kf-prev').onclick = () => kfJump(-1);
+$('#kf-next').onclick = () => kfJump(1);
+$('#kf-add').onclick = () => { const c = curKeyClip(); if (!c) return toast('Erst einen Clip wählen.'); $('#autokey').checked = true; tool('keyframe_all', { clip: c.id, T: +S.T.toFixed(4) }); };
+$('#kf-del').onclick = () => { const c = curKeyClip(); if (!c) return toast('Erst einen Clip wählen.'); tool('delete_keyframes_at', { clip: c.id, T: +S.T.toFixed(4) }); };
+$('#kf-reset').onclick = () => { const c = curKeyClip(); if (!c) return toast('Erst einen Clip wählen.');
+  tool('set_transform', { clip: c.id, values: { x: 0, y: 0, scale: 1, rotation: 0 }, T: +S.T.toFixed(4), key: $('#autokey').checked }); };
+{ const _dt = drawTimeline; drawTimeline = function () { _dt(); renderKfBar(); }; }
+
 loadLibrary();

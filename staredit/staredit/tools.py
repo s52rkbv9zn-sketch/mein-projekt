@@ -744,6 +744,78 @@ class Session:
             raise ToolError(str(e).strip("'"))
         return {'path': path}
 
+    @tool('Bild direkt bewegen (Vorschau ziehen/zoomen/drehen) als EIN Schritt: values = {x, y, scale, rotation, opacity, '
+          '...}; animierte Werte (oder key=true) bekommen einen Keyframe bei t/T, sonst fester Wert')
+    def set_transform(self, clip, values, t=None, T=None, key=False, curve=None):
+        _, c = self._clip(clip)
+        if not isinstance(values, dict) or not values:
+            raise ToolError('values: Objekt wie {"x": 0.1, "scale": 1.2} angeben')
+        bad = [k for k in values if k not in model.TRANSFORM_DEFAULTS]
+        if bad:
+            raise ToolError('values: unbekannt %s (erlaubt: %s)' % (', '.join(map(str, bad)), ', '.join(model.TRANSFORM_DEFAULTS)))
+        out = {}
+        for k, v in values.items():
+            path = 'transform.' + k
+            if key or anim.is_animated(c.get('transform', {}).get(k)):
+                if t is None and T is None:
+                    raise ToolError('Zeit fehlt: t (ab Clip-Anfang) oder T (Timeline-Zeit) angeben')
+                self.set_keyframe(clip, path, v, t=t, T=T, curve=curve)
+                out[k] = 'keyframe'
+            else:
+                self.set_value(clip, path, v)
+                out[k] = 'wert'
+        return out
+
+    @tool('Keyframe-Leiste (wie Video Star): Keyframe für alle Bewegungswerte (x, y, scale, rotation; mit '
+          'all=true alle Transform-Werte) mit dem aktuellen Wert an t/T setzen')
+    def keyframe_all(self, clip, t=None, T=None, curve='easeInOut', all=False):
+        _, c = self._clip(clip)
+        if t is None and T is None:
+            raise ToolError('Zeit fehlt: t (ab Clip-Anfang) oder T (Timeline-Zeit) angeben')
+        tt = float(_num(t, 't')) if t is not None else float(_num(T, 'T')) - c['start']
+        keys = list(model.TRANSFORM_DEFAULTS) if all else ['x', 'y', 'scale', 'rotation']
+        tf = c.setdefault('transform', {})
+        for k in keys:
+            cur = tf.get(k, model.TRANSFORM_DEFAULTS[k])
+            if isinstance(cur, bool):
+                continue
+            v = float(anim.value(cur, tt))
+            self.set_keyframe(clip, 'transform.' + k, v, t=tt, curve=curve)
+        return {'t': round(tt, 6), 'paths': len(keys)}
+
+    @tool('alle Keyframes eines Clips an einer Zeit löschen (t ab Clip-Anfang oder T); prefix z. B. "transform." '
+          'nur Bewegung')
+    def delete_keyframes_at(self, clip, t=None, T=None, prefix=''):
+        _, c = self._clip(clip)
+        if t is None and T is None:
+            raise ToolError('Zeit fehlt: t (ab Clip-Anfang) oder T (Timeline-Zeit) angeben')
+        tt = float(_num(t, 't')) if t is not None else float(_num(T, 'T')) - c['start']
+        n = 0
+
+        def walk(o, path):
+            nonlocal n
+            if isinstance(o, dict):
+                for k in list(o):
+                    v, here = o[k], path + [k]
+                    if anim.is_animated(v):
+                        if '.'.join(here).startswith(prefix):
+                            try:
+                                o[k] = anim.remove_key(v, tt, tol=0.02)
+                                n += 1
+                            except KeyError:
+                                pass
+                    else:
+                        walk(v, here)
+            elif isinstance(o, list):
+                for x in o:
+                    walk(x, path + [x['id']] if isinstance(x, dict) and isinstance(x.get('id'), str) else path)
+        for k in ('transform', 'effects', 'masks', 'audio', 'text', 'motion_blur'):
+            if k in c:
+                walk(c[k], [k])
+        if not n:
+            raise ToolError('kein Keyframe bei %.3f s' % tt)
+        return {'removed': n}
+
     @tool('Kurve (Graph) eines Keyframes ändern; t = Keyframe-Zeit, all = alle Keyframes des Werts')
     def set_curve(self, clip, path, curve, t=None, all=False):
         _, c = self._clip(clip)

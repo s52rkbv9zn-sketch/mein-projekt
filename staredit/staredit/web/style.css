@@ -96,3 +96,13 @@ progress { width: 100%; margin: 10px 0 4px; }
 .qr-dlg { max-width: 92vw; }
 .qr-imgs { display: flex; flex-wrap: wrap; gap: 8px; }
 .qr-imgs img { width: 220px; max-width: 80vw; background: #fff; border-radius: 8px; }
+
+.kfbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 0; }
+.kfbar button { padding: 3px 8px; }
+.kfstrip { position: relative; flex: 1; min-width: 120px; height: 18px; background: #ffffff10; border-radius: 9px; }
+.kfstrip .kd { position: absolute; top: 2px; width: 12px; height: 12px; margin-left: -6px; transform: rotate(45deg); background: var(--accent, #f5c400); border: 0; padding: 0; cursor: pointer; border-radius: 2px; }
+.kfstrip .kd.on { background: #fff; }
+.kfstrip .ph { position: absolute; top: 0; bottom: 0; width: 2px; background: #ff4d6d; pointer-events: none; }
+#frame.grab { cursor: grab; touch-action: none; }
+#frame.grabbing { cursor: grabbing; }
+#frame { outline: 1px solid #ffffff38; }

@@ -60,6 +60,16 @@
         <label class="small" title="Vorlage und Edit nebeneinander (Bild für Bild)"><input id="cmp" type="checkbox"> Vergleich</label>
         <label class="small"><input id="use-video" type="checkbox"> Video</label>
       </div>
+      <div class="kfbar" id="kfbar">
+        <label class="small" title="An: jedes Ziehen/Zoomen/Drehen im Bild setzt einen Keyframe an der Abspielposition (wie der Keyframe-Modus in Video Star)"><input id="autokey" type="checkbox"> Keyframe-Modus</label>
+        <button id="kf-prev" title="vorheriger Keyframe">⟨◆</button>
+        <button id="kf-add" title="Keyframe hier setzen (Position, Größe, Drehung)">◆ +</button>
+        <button id="kf-del" title="Keyframes hier löschen">◆ −</button>
+        <button id="kf-next" title="nächster Keyframe">◆⟩</button>
+        <button id="kf-reset" title="Bewegung an dieser Stelle zurücksetzen (Mitte, Größe 1, gerade)">⟲</button>
+        <div class="kfstrip" id="kfstrip"></div>
+        <span class="muted small" id="kfhint">Clip wählen · im Bild ziehen = bewegen · Mausrad/2 Finger = Größe · Shift+ziehen = drehen</span>
+      </div>
       <section class="ai card">
         <div class="ai-head"><b>KI-Editor</b><span class="muted">beschreibe dein Edit oder eine Änderung</span></div>
         <textarea id="ai-text" rows="3" placeholder="z. B. „Mach ein smoothes Edit, am Anfang langsam, ab dem Drop dynamisch, kleine Shakes, dunkles scharfes Coloring“ – oder danach: „Weniger Shakes“, „Ändere nur Clip 3“, „Mach den Drop stärker“"></textarea>
