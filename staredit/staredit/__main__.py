@@ -6,6 +6,7 @@
   auto PID "WUNSCH" [--song MEDIA] [--ref MEDIA] [--duration S] [--no-check] [--ki]
                                                      KI baut ein komplettes Edit (Version, Prüfbericht)
   ask PID "ÄNDERUNG" [--no-check]                    KI ändert das Edit gezielt (neue Version)
+  calibrate PID [--rounds 1]                         Edit gegen die Vorlage abgleichen (lernt für den nächsten Nachbau)
   render PID AUSGABE [--res 1080p] [--fps 30] [--codec h264|hevc] [--bitrate 12M]
   versions PID | diff PID A B | restore PID V | undo PID | redo PID | summary PID
   tool PID WERKZEUG '{"arg": ...}'                   beliebiges Werkzeug der API aufrufen
@@ -59,6 +60,10 @@ def main(argv=None):
     a.add_argument('--no-check', action='store_true')
     a.add_argument('--ki', action='store_true', help='KI-Zwischenbilder (RIFE) im Export')
     a.add_argument('--no-compare', action='store_true', help='keinen Vergleich mit der Vorlage am Ende')
+    a.add_argument('--no-calibrate', action='store_true', help='ohne Abgleich-Runde (Helligkeit/Unschärfe gegen die Vorlage)')
+    a = sub.add_parser('calibrate', help='Edit gegen die Vorlage abgleichen und nachstellen (lernt für den nächsten Nachbau)')
+    a.add_argument('pid')
+    a.add_argument('--rounds', type=int, default=1)
     a = sub.add_parser('compare', help='Vorlage und Edit vergleichen (Bewegung, Flackern, Wackler, Timing, Ton)')
     a.add_argument('ref')
     a.add_argument('edit')
@@ -119,6 +124,11 @@ def main(argv=None):
             out([{'name': t['name'], 'desc': t['desc']} for t in tools_catalog()])
         elif args.cmd == 'make':
             out(make(lib, args))
+        elif args.cmd == 'calibrate':
+            s = Session.open(lib, args.pid)
+            res = s.call('calibrate', rounds=args.rounds)
+            s.save()
+            out(res)
         elif args.cmd == 'compare':
             from .ai.compare import compare, summary_de
             bounds, dur = None, None
@@ -190,23 +200,13 @@ def main(argv=None):
     return 0
 
 
-def _ref_size(info):
-    """Projektgröße nach dem Seitenverhältnis der Vorlage (kurze Seite 1080)"""
-    w, h = info.get('width') or 1080, info.get('height') or 1920          # probe hat die Drehung schon berücksichtigt
-    r = w / float(h)
-    for name, (W, H) in (('9:16', (1080, 1920)), ('3:4', (1080, 1440)), ('1:1', (1080, 1080)), ('4:3', (1440, 1080)), ('16:9', (1920, 1080))):
-        if abs(r - W / float(H)) < 0.04:
-            return W, H
-    return (1080, int(round(1080 / r / 2)) * 2) if r < 1 else (int(round(1080 * r / 2)) * 2, 1080)
-
-
 def make(lib, args):
     """Ein Befehl: Projekt anlegen, Clips (mit Person) und Vorlage einlesen, Tonspur der Vorlage als Song, Schnitte und
     Stil aus der Vorlage, KI-Edit mit Prüfung, Export."""
     import subprocess
     import time
     from .ai.agent import EditAgent
-    from .media import probe
+    from .media import probe, ref_size, ref_fps, extract_audio
     from .render import export, export_settings
     t0 = time.time()
     log = lambda m: print('…', m, file=sys.stderr)
@@ -220,13 +220,12 @@ def make(lib, args):
     ref_info = probe(ref_path) if ref_path else None
     fps = args.fps
     if not fps:
-        rf = (ref_info or {}).get('fps') or 30
-        fps = float(min((24, 25, 30, 50, 60), key=lambda v: abs(v - rf)))
+        fps = ref_fps(ref_info)
     args.fps = fps
     if args.size:
         W, H = (int(v) for v in args.size.lower().split('x'))
     elif ref_info:
-        W, H = _ref_size(ref_info)
+        W, H = ref_size(ref_info)
     else:
         W, H = 1080, 1920
     s = Session.new(lib, args.name or os.path.splitext(os.path.basename(args.out))[0], W, H, args.fps)
@@ -237,12 +236,7 @@ def make(lib, args):
     if args.song:
         song = s.call('import_media', path=os.path.abspath(args.song))['media']
     elif ref_info and ref_info.get('has_audio'):
-        wav = os.path.join(s.dir, 'vorlage_ton.wav')
-        cut = ['-t', '%.3f' % duration] if duration else []            # z. B. ohne TikTok-Endkarte und Jingle
-        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', ref_path, '-vn', '-ac', '2', '-ar', '44100'] + cut + [wav],
-                           capture_output=True)
-        if r.returncode != 0:
-            raise ValueError('Tonspur der Vorlage nicht lesbar: ' + r.stderr.decode('utf-8', 'replace')[-200:])
+        wav = extract_audio(ref_path, os.path.join(s.dir, 'vorlage_ton.wav'), duration)   # Dauer: z. B. ohne TikTok-Endkarte
         song = s.call('import_media', path=wav)['media']
         duration = duration or ref_info.get('duration')
     else:
@@ -252,6 +246,11 @@ def make(lib, args):
     res = ag.create(args.prompt, song=song, reference=ref, duration=duration, seed=args.seed, check=not args.no_check,
                     quality='ki' if args.ki else None, ref_cuts=bool(ref and not args.song), transfer=bool(ref))
     s.save()
+    if ref and not getattr(args, 'no_calibrate', False):              # Abgleich: Helligkeit/Unschärfe je Szene nachstellen
+        from .calibrate import calibrate
+        cal = calibrate(s, rounds=1, verify=False, log=log)
+        log('Abgleich: %d Szenen Helligkeit, %d Szenen Unschärfe nachgestellt' % (len(cal['changes']['darken']), len(cal['changes']['blur'])))
+        s.save()
     es = export_settings(s.p, resolution=args.res, fps=args.fps, container='mov' if args.out.lower().endswith('.mov') else 'mp4')
     last = [0]
 

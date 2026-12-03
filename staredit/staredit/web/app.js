@@ -12,7 +12,7 @@ const el = (tag, attrs = {}, ...kids) => {
   for (const k of kids.flat()) if (k !== null && k !== undefined) e.append(k.nodeType ? k : document.createTextNode(k));
   return e;
 };
-const S = { pid: null, p: null, versions: [], sel: null, T: 0, pps: 90, catalog: null, playing: false, gPath: null, drag: null };
+const S = { pid: null, p: null, versions: [], sel: null, cut: null, T: 0, pps: 90, catalog: null, playing: false, gPath: null, drag: null };
 const CURVES = ['linear', 'hold', 'easeIn', 'easeOut', 'easeInOut', 'smooth', 'expoIn', 'expoOut', 'back', 'elastic', 'bounce', 'bezier'];
 
 function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), ms); }
@@ -195,14 +195,23 @@ $('#up-files').onchange = async (ev) => {
 
 // ------------------------------------------------------------------ Vorschau & Abspielen
 let frameTimer = null;
+const cmpOn = () => $('#cmp').checked && !!refTrack();
+function refTrack() { return S.p && S.p.tracks.find((t) => t.ref_part === 'source'); }
 function showFrame() {
   clearTimeout(frameTimer);
-  frameTimer = setTimeout(() => { $('#frame').src = `/api/p/${S.pid}/frame?t=${S.T.toFixed(3)}&w=360&r=${Date.now()}`; }, 60);
+  frameTimer = setTimeout(() => {
+    $('#frame').src = `/api/p/${S.pid}/frame?t=${S.T.toFixed(3)}&w=360&r=${Date.now()}`;
+    if (cmpOn()) $('#frame-ref').src = `/api/p/${S.pid}/frame?t=${S.T.toFixed(3)}&w=360&ref=1`;
+  }, 60);
   $('#time').textContent = S.T.toFixed(2) + ' s';
   $('#scrub').max = dur().toFixed(2); $('#scrub').value = S.T;
 }
 function setT(t) { S.T = Math.max(0, Math.min(dur(), t)); showFrame(); drawTimeline(); drawGraph(); }
 $('#scrub').oninput = (e) => setT(Number(e.target.value));
+$('#cmp').onchange = () => {
+  if ($('#cmp').checked && !refTrack()) { $('#cmp').checked = false; return toast('Dieses Projekt hat keine Vorlage zum Vergleichen.'); }
+  const on = cmpOn(); $('#fig-ref').classList.toggle('hidden', !on); $('#cap-edit').classList.toggle('hidden', !on); $('#stage').classList.toggle('cmp', on); showFrame();
+};
 $('#step-b').onclick = () => setT(S.T - 1 / S.p.settings.fps);
 $('#step-f').onclick = () => setT(S.T + 1 / S.p.settings.fps);
 $('#use-video').onchange = () => {
@@ -214,7 +223,9 @@ $('#play').onclick = async () => {
   S.playing = !S.playing; $('#play').textContent = S.playing ? '❚❚' : '▶';
   while (S.playing) {
     const t0 = performance.now();
-    await new Promise((res) => { const img = new Image(); img.onload = img.onerror = res; img.src = `/api/p/${S.pid}/frame?t=${S.T.toFixed(3)}&w=270`; $('#frame').src = img.src; });
+    const loads = [new Promise((res) => { const img = new Image(); img.onload = img.onerror = res; img.src = `/api/p/${S.pid}/frame?t=${S.T.toFixed(3)}&w=270`; $('#frame').src = img.src; })];
+    if (cmpOn()) loads.push(new Promise((res) => { const img = new Image(); img.onload = img.onerror = res; img.src = `/api/p/${S.pid}/frame?t=${S.T.toFixed(3)}&w=270&ref=1`; $('#frame-ref').src = img.src; }));
+    await Promise.all(loads);
     const step = Math.max(1 / 12, (performance.now() - t0) / 1000);
     S.T += step; if (S.T >= dur()) { S.T = 0; }
     $('#time').textContent = S.T.toFixed(2) + ' s'; $('#scrub').value = S.T; drawTimeline();
@@ -222,7 +233,18 @@ $('#play').onclick = async () => {
 };
 
 // ------------------------------------------------------------------ Timeline
-const TL = { head: 92, row: 38, ruler: 18 };
+const TL = { head: 138, row: 38, ruler: 20 };
+// alle Keyframe-Zeiten eines Clips (Transformation, Tempo, Effekte, Masken, Ton)
+function clipKeyTimes(c) {
+  const ts = new Set(), add = (v) => { if (isAnim(v)) for (const k of v.keys) ts.add(Math.round(k.t * 1000) / 1000); };
+  for (const v of Object.values(c.transform || {})) add(v);
+  add((c.time || {}).speed); add((c.time || {}).map);
+  for (const e of c.effects || []) { add(e.mix); for (const v of Object.values(e.params || {})) add(v); }
+  for (const m of c.masks || []) for (const v of Object.values(m)) add(v);
+  add((c.audio || {}).volume);
+  return [...ts].sort((a, b) => a - b);
+}
+const cutList = () => ((S.p && S.p.reference && S.p.reference.cuts) || []);
 function drawTimeline() {
   if (!S.p) return;
   const cv = $('#tl'), ctx = cv.getContext('2d');
@@ -237,14 +259,18 @@ function drawTimeline() {
     const x = TL.head + m.t * S.pps; ctx.fillStyle = m.kind === 'drop' ? '#ff5fa2' : m.kind === 'downbeat' ? '#7a8cff' : '#3a3f55';
     ctx.fillRect(x, TL.ruler - (m.kind === 'beat' ? 5 : 9), m.kind === 'drop' ? 3 : 1, m.kind === 'beat' ? 5 : 9);
   }
+  for (const ct of cutList()) { // Schnitte der Vorlage: antippen = Übergang ansehen, speichern, ersetzen
+    const x = TL.head + ct * S.pps; ctx.fillStyle = S.cut !== null && Math.abs(S.cut - ct) < 1e-3 ? '#ff5fa2' : '#ffb347';
+    ctx.beginPath(); ctx.moveTo(x - 5, TL.ruler - 9); ctx.lineTo(x + 5, TL.ruler - 9); ctx.lineTo(x, TL.ruler - 1); ctx.fill();
+  }
   // Spuren: oben = oberste Ebene
   const order = [...S.p.tracks].reverse();
   order.forEach((tr, r) => {
     const y = TL.ruler + r * TL.row;
     ctx.fillStyle = r % 2 ? '#12141a' : '#101117'; ctx.fillRect(0, y, W, TL.row);
     ctx.fillStyle = '#171920'; ctx.fillRect(0, y, TL.head, TL.row);
-    ctx.fillStyle = tr.visible ? '#e9eaf0' : '#555'; ctx.fillText((tr.locked ? '🔒' : '') + tr.name.slice(0, 11), 6, y + 15);
-    ctx.fillStyle = '#8d93a5'; ctx.fillText((tr.visible ? '👁' : '—') + ' ' + tr.kind, 6, y + 30);
+    ctx.fillStyle = tr.visible ? (tr.ref_part ? '#ffb347' : '#e9eaf0') : '#555'; ctx.fillText((tr.locked ? '🔒' : '') + tr.name.slice(0, 21), 6, y + 15);
+    ctx.fillStyle = '#8d93a5'; ctx.fillText((tr.visible ? '👁' : '—') + ' ' + ({ video: 'Video', audio: 'Ton', text: 'Text', adjust: 'Effekt-Ebene' }[tr.kind] || tr.kind), 6, y + 30);
     for (const c of tr.clips) {
       const x = TL.head + c.start * S.pps, w = Math.max(3, c.dur * S.pps);
       const col = { video: '#3a4a8f', audio: '#2f7a6b', text: '#7a5a2b', adjust: '#5b3f8f' }[tr.kind] || '#3a4a8f';
@@ -255,6 +281,15 @@ function drawTimeline() {
       ctx.fillStyle = '#fff'; const m = S.p.media[c.media];
       ctx.fillText((c.name || (m ? m.name : c.kind)) + (c.effects.length ? ' ✦' + c.effects.length : ''), x + 6, y + 17);
       if (isAnim((c.time || {}).speed)) ctx.fillText('⏩ Velocity', x + 6, y + 30);
+      // Keyframes: Rauten (wenige) oder feine Striche (dichte Bild-für-Bild-Kurven aus der Vorlage)
+      const kts = clipKeyTimes(c); c._kts = kts;
+      ctx.fillStyle = c.id === S.sel ? '#fff' : '#ffd27a';
+      const dense = kts.length * 7 > w;
+      for (const kt of kts) {
+        const kx = x + kt * S.pps, ky = y + TL.row - 9;
+        if (dense) ctx.fillRect(kx, ky - 2, 1, 5);
+        else { ctx.beginPath(); ctx.moveTo(kx, ky - 4); ctx.lineTo(kx + 4, ky); ctx.lineTo(kx, ky + 4); ctx.lineTo(kx - 4, ky); ctx.fill(); }
+      }
       ctx.restore();
     }
   });
@@ -280,11 +315,20 @@ cvTl.addEventListener('pointerdown', (e) => {
     if (x < 46) tool('set_track', { track: h.track.id, visible: !h.track.visible }); else tool('set_track', { track: h.track.id, locked: !h.track.locked });
     return;
   }
+  if (y < TL.ruler && x > TL.head) { // Schnitt-Marke der Vorlage?
+    const tt = (x - TL.head) / S.pps, near = cutList().find((ct) => Math.abs(ct - tt) * S.pps < 7);
+    if (near !== undefined) { S.cut = near; S.sel = null; setT(near); renderInspector(); drawTimeline(); return; }
+  }
   if (h.clip) {
-    S.sel = h.clip.id; renderInspector();
+    const rowBottom = TL.ruler + (Math.floor((y - TL.ruler) / TL.row) + 1) * TL.row;
+    if (rowBottom - y < 14 && h.clip._kts) { // Keyframe antippen: Abspielkopf dorthin
+      const kt = h.clip._kts.find((k) => Math.abs(TL.head + (h.clip.start + k) * S.pps - x) < 5);
+      if (kt !== undefined) { S.sel = h.clip.id; S.cut = null; setT(h.clip.start + kt); renderInspector(); return; }
+    }
+    S.sel = h.clip.id; S.cut = null; renderInspector();
     S.drag = { clip: h.clip, edge: h.edge, x0: x, start0: h.clip.start, dur0: h.clip.dur };
     cvTl.setPointerCapture(e.pointerId);
-  } else if (y < TL.ruler + 2 || !h.clip) { setT((x - TL.head) / S.pps); S.sel = null; renderInspector(); }
+  } else if (y < TL.ruler + 2 || !h.clip) { setT((x - TL.head) / S.pps); S.sel = null; S.cut = null; renderInspector(); }
   drawTimeline();
 });
 cvTl.addEventListener('pointermove', (e) => {
@@ -338,10 +382,49 @@ function paramRow(label, spec, def, lo, hi, step, onSet, path, c) {
   } } }, '◆');
   return el('div', { class: 'prm' }, el('span', { title: path }, label), rng, num, kf);
 }
+async function renderTransition(box) {
+  const cut = S.cut;
+  box.append(el('h3', {}, `Übergang bei ${cut.toFixed(2)} s`));
+  const info = await post(`/api/p/${S.pid}/tool`, { name: 'transition_info', args: { t: cut } }).then((r) => r.result).catch((e) => { toast('⚠ ' + e.message); return null; });
+  if (!info || S.cut !== cut) return;
+  box.append(el('div', {}, ...(info.labels.length ? info.labels : ['harter Schnitt']).map((l) => el('span', { class: 'tag' }, l))));
+  box.append(el('div', { class: 'muted small' }, `${info.frames.length} Bilder (${info.frames[0].d} … +${info.frames[info.frames.length - 1].d}) · Werte Bild für Bild aus den Vorlage-Ebenen`));
+  const grid = el('div', { class: 'tr-frames' });
+  for (const f of info.frames) {
+    const cam = f.cam, mv = Math.hypot(cam[0], cam[1]) * 100, zm = (cam[2] - 1) * 100;
+    const bits = [];
+    if (mv > 0.3) bits.push(`↔ ${mv.toFixed(1)}%`); if (Math.abs(zm) > 0.3) bits.push(`⊕ ${zm > 0 ? '+' : ''}${zm.toFixed(1)}%`);
+    if (Math.abs(cam[3]) > 0.2) bits.push(`⟳ ${cam[3].toFixed(1)}°`);
+    if (Math.min(...f.rel) < 0.9) bits.push(`◌ ${Math.min(...f.rel).toFixed(2)}`);
+    if (f.glitch) bits.push('⚡ ' + (f.glitch.kind || 'Glitch')); if (f.dark) bits.push('■ schwarz'); if (f.dL > 15) bits.push('☀ Blitz');
+    if (f.flat) bits.push('≋ auflösen'); if (f.bars) bits.push('▤ Balken');
+    grid.append(el('div', { class: f.d === 0 ? 'cut' : '', title: 'Bild ' + f.d, on: { click: () => setT(cut + f.d / info.fps) } }, el('b', {}, (f.d > 0 ? '+' : '') + f.d), el('br'), bits.join(' ') || '–'));
+  }
+  box.append(grid);
+  box.append(el('div', { class: 'row' },
+    el('button', { class: 'primary', on: { click: async () => { const n = prompt('Name des Übergangs-Presets', 'Mein Übergang'); if (!n) return;
+      const r = await post(`/api/p/${S.pid}/tool`, { name: 'save_transition', args: { t: cut, name: n } }).catch((e) => toast('⚠ ' + e.message));
+      if (r) { toast(`„${n}“ gespeichert (${r.result.labels.join(', ')})`); S.catalog = await api('/api/catalog'); buildLibs(); } } } }, '★ Als Preset speichern'),
+    el('button', { on: { click: () => { $('#cmp').checked = true; $('#cmp').onchange(); setT(cut - 3 / (info.fps || 30)); } } }, 'Mit Vorlage vergleichen')));
+  const sel = el('select', {}, ...(S.catalog.transition_presets || []).map((t) => el('option', { value: t.name }, t.name)));
+  const st = el('input', { type: 'number', value: 1, step: 0.1, min: 0, max: 2, style: 'width:4.5em', title: 'Stärke' });
+  box.append(el('div', { class: 'sec' }, el('b', {}, 'Anderen Übergang einsetzen'),
+    el('div', { class: 'row small' }, sel, 'Stärke', st,
+      el('button', { on: { click: () => sel.value && tool('apply_transition', { t: cut, preset: sel.value, strength: Number(st.value) }).then(() => toast('eingesetzt – als Keyframes in den Vorlage-Ebenen')) } }, 'Einsetzen')),
+    el('div', { class: 'muted small' }, 'Danach ist alles normal änderbar: Blöcke und Keyframes in „Vorlage · …“ antippen.')));
+}
 function renderInspector() {
   const box = $('#inspector'); box.innerHTML = ''; box.className = 'insp';
   const [tr, c] = S.sel ? findClip(S.sel) : [null, null];
+  if (!c && S.cut !== null) { renderTransition(box); return; }
   if (!c) {
+    if (refTrack()) {
+      box.append(el('h3', {}, 'Vorlage'));
+      box.append(el('div', { class: 'muted small' }, `${cutList().length} Schnitte (orange Marken oben: antippen = Übergang ansehen, speichern, ersetzen) · Ebenen „Vorlage · …“ mit allen Keyframes`));
+      box.append(el('div', { class: 'row' },
+        el('button', { on: { click: () => { $('#cmp').checked = !$('#cmp').checked; $('#cmp').onchange(); } } }, 'Vergleich an/aus'),
+        el('button', { class: 'primary', title: 'Edit und Vorlage je Szene messen und Helligkeit/Unschärfe nachstellen; lernt für den nächsten Nachbau', on: { click: calibrateRun } }, 'Mit Vorlage abgleichen')));
+    }
     box.append(el('h3', {}, 'Ganzes Video (Farblook)'));
     box.append(effectStack('grade', S.p.grade || [], null));
     box.append(el('div', { class: 'muted small' }, 'Effekte aus der Bibliothek landen hier, wenn kein Clip ausgewählt ist.'));
@@ -357,12 +440,20 @@ function renderInspector() {
   general.append(el('div', { class: 'row small' }, 'Mischmodus', blend, 'Einpassen', fit,
     el('label', {}, el('input', { type: 'checkbox', ...(c.locked ? { checked: '' } : {}), on: { change: (e) => tool('set_clip', { clip: c.id, locked: e.target.checked }) } }), ' gesperrt')));
   box.append(general);
+  if (tr && tr.ref_part) { // Block aus der Vorlage: zuerst die gemessenen Effekte zeigen
+    box.append(el('div', { class: 'muted small' }, 'Aus der Vorlage gemessen. Alle Werte und Keyframes sind änderbar; Graph zeigt die Kurven.'));
+    box.append(el('div', { class: 'sec' }, el('b', {}, 'Effekte (Reihenfolge = Wirkung)'), effectStack(c.id, c.effects, c)));
+  }
   const tsec = el('div', { class: 'sec' }, el('b', {}, 'Transformation'));
   for (const [k, lo, hi, st] of TF) tsec.append(paramRow(k, (c.transform || {})[k], TF_DEF[k], lo, hi, st, (v) => tool('set_value', { clip: c.id, path: 'transform.' + k, value: v }), 'transform.' + k, c));
   tsec.append(el('div', { class: 'row small' }, el('button', { on: { click: () => tool('set_value', { clip: c.id, path: 'transform.flip_h', value: !(c.transform || {}).flip_h }) } }, '↔ Spiegeln'),
     el('button', { on: { click: () => tool('set_value', { clip: c.id, path: 'transform.flip_v', value: !(c.transform || {}).flip_v }) } }, '↕ Spiegeln')));
   box.append(tsec);
   if (c.kind === 'media') {
+    const swap = el('select', { class: 'swap', on: { change: (e) => e.target.value && tool('replace_media', { clip: c.id, media: e.target.value }).then(() => toast('Clip getauscht – Keyframes, Effekte und Tempo bleiben')) } },
+      el('option', { value: '' }, 'Clip tauschen gegen …'),
+      ...Object.entries(S.p.media).filter(([id, mm]) => id !== c.media && (mm.kind === 'video' || mm.kind === 'image') && mm.role !== 'reference').map(([id, mm]) => el('option', { value: id }, mm.name)));
+    box.append(el('div', { class: 'sec' }, el('b', {}, 'Clip'), el('div', { class: 'row small' }, swap)));
     const tm = c.time || {};
     const sp = el('div', { class: 'sec' }, el('b', {}, 'Tempo / Velocity'));
     sp.append(paramRow('Tempo', tm.speed, 1, 0, 4, 0.01, (v) => tool('set_speed', { clip: c.id, speed: v }), 'time.speed', c));
@@ -400,7 +491,7 @@ function renderInspector() {
         'Animation', anim,
         el('label', {}, el('input', { type: 'checkbox', ...((tx.glow || {}).on ? { checked: '' } : {}), on: { change: (e) => tool('set_text', { clip: c.id, props: { glow: { on: e.target.checked } } }) } }), ' Leuchten'))));
   }
-  box.append(el('div', { class: 'sec' }, el('b', {}, 'Effekte (Reihenfolge = Wirkung)'), effectStack(c.id, c.effects, c)));
+  if (!(tr && tr.ref_part)) box.append(el('div', { class: 'sec' }, el('b', {}, 'Effekte (Reihenfolge = Wirkung)'), effectStack(c.id, c.effects, c)));
   const ms = el('div', { class: 'sec' }, el('b', {}, 'Masken'));
   ms.append(el('div', { class: 'chips' }, ...[['circle', 'Kreis'], ['rect', 'Rechteck'], ['shape', 'Form'], ['linear', 'Verlauf'], ['radial', 'Radial'], ['freehand', 'Freihand'], ['subject', 'Person (KI)']].map(([t, l]) =>
     el('button', { on: { click: () => tool('add_mask', { clip: c.id, type: t, props: t === 'shape' ? { shape: 'heart' } : {} }) } }, '+ ' + l))));
@@ -442,6 +533,9 @@ function effectStack(target, effs, c) {
         card.append(el('label', { class: 'small' }, el('input', { type: 'checkbox', ...(spec ? { checked: '' } : {}), on: { change: (ev) => tool('set_effect', { target, effect: e.id, params: { [p.name]: ev.target.checked } }) } }), ' ' + p.label));
       } else if (p.kind === 'color') {
         card.append(el('div', { class: 'row small' }, p.label, el('input', { type: 'color', value: rgbHex(spec), on: { change: (ev) => tool('set_effect', { target, effect: e.id, params: { [p.name]: hexRgb(ev.target.value) } }) } })));
+      } else if (p.kind === 'data') {
+        const n = isAnim(spec) ? spec.keys.filter((k) => k.v).length : (spec ? 1 : 0);
+        card.append(el('div', { class: 'data' }, `${p.label}: ${n ? n + ' Bild' + (n > 1 ? 'er' : '') + ' (aus der Vorlage gemessen)' : 'leer'}`));
       } else {
         card.append(el('div', { class: 'row small' }, p.label, el('input', { value: JSON.stringify(spec), style: 'flex:1', on: { change: (ev) => { try { tool('set_effect', { target, effect: e.id, params: { [p.name]: JSON.parse(ev.target.value) } }); } catch (x) { toast('Ungültiger Wert'); } } } })));
       }
@@ -559,7 +653,7 @@ async function runJob(path, body) {
 async function ai(kind) {
   const text = $('#ai-text').value.trim(); if (!text) return toast('Bitte beschreiben, was die KI machen soll.');
   $('#ai-log').innerHTML = ''; logLine(kind === 'create' ? 'KI baut das Edit …' : 'KI ändert das Edit …');
-  const body = kind === 'create' ? { prompt: text, song: $('#ai-song').value, reference: $('#ai-ref').value, duration: $('#ai-dur').value } : { text };
+  const body = kind === 'create' ? { prompt: text, song: $('#ai-song').value, reference: $('#ai-ref').value, duration: $('#ai-dur').value, rebuild: $('#ai-rebuild').checked } : { text };
   const j = await runJob(`/api/p/${S.pid}/ai/${kind === 'create' ? 'create' : 'instruct'}`, body);
   if (j.status !== 'fertig') { logLine('⚠ ' + (j.error || j.status), 'err'); return; }
   const r = j.result;
@@ -567,7 +661,17 @@ async function ai(kind) {
   for (const n of r.notes) logLine('• ' + n);
   if (r.qa) { logLine(`Prüfung: ${r.qa.score}/100`, r.qa.score >= 85 ? 'ok' : 'warn'); for (const f of r.qa.findings) logLine('  – ' + f.message, f.severity === 'error' ? 'err' : 'warn'); }
   logLine(`Version ${r.version} gespeichert (${r.seconds} s).`, 'ok');
-  const p = await api(`/api/p/${S.pid}`); S.p = p.project; S.versions = p.versions; redraw(); showFrame();
+  const p = await api(`/api/p/${S.pid}`); S.p = p.project; S.versions = p.versions; S.catalog = await api('/api/catalog'); buildLibs(); redraw(); showFrame();
+}
+async function calibrateRun() {
+  $('#ai-log').innerHTML = ''; logLine('Abgleich mit der Vorlage: Edit und Vorlage werden Bild für Bild gemessen …');
+  const j = await runJob(`/api/p/${S.pid}/calibrate`, { rounds: 2 });
+  if (j.status !== 'fertig') { logLine('⚠ ' + (j.error || j.status), 'err'); return; }
+  const r = j.result, f = (v) => (v === null || v === undefined ? '–' : v);
+  logLine(`Helligkeit je Szene: ±${f(r.before.brightness_err)} → ±${f((r.after || r.before).brightness_err)} L · Unschärfe-Abweichung ${f(r.before.blur_err)} → ${f((r.after || r.before).blur_err)}`, 'ok');
+  logLine(`${r.changes.darken.length} Szenen Helligkeit, ${r.changes.blur.length} Szenen Unschärfe nachgestellt (Rückgängig möglich)`);
+  if (r.learned) logLine(`Gelernt für den nächsten Nachbau (${r.learned.n} ${r.learned.n === 1 ? 'Abgleich' : 'Abgleiche'} bisher)`);
+  const p = await api(`/api/p/${S.pid}`); S.p = p.project; redraw(); showFrame();
 }
 $('#ai-create').onclick = () => ai('create');
 $('#ai-change').onclick = () => ai('change');

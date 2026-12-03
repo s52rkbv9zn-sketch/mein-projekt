@@ -245,10 +245,24 @@ class EditAgent:
             d = Director(self.s, analyses, music, opts)
             plan = d.plan(seed=seed)
             d.build(plan, text=parsed['text'])
+            from .. import reconstruct
             if xfer:
-                p['transfer'] = dict(xfer)
+                # Vorlage als bearbeitbare Spuren: Kamera, Balken, Unschärfe, Glitch, Licht & Farbe mit Keyframes
+                from ..calibrate import learned_defaults
+                learned = learned_defaults(self.s.lib.root)            # was frühere Abgleiche gelernt haben
+                info = reconstruct.build_tracks(p, prof, reference=reference, learned=learned)
+                if learned:
+                    d.log.append('Gelernte Startwerte aus %d Abgleichen genutzt' % learned['n'])
+                d.log.append('Vorlage als Spuren angelegt: %d Szenen, %d Keyframes (alles in der Timeline änderbar)' % (
+                    info['scenes'], info['keyframes']))
             else:
                 p.pop('transfer', None)
+                p.pop('reference', None)
+                reconstruct.remove_tracks(p)
+                if parsed.get('library_transitions'):                # gelernte Übergänge aus früheren Vorlagen
+                    used = reconstruct.apply_library(p, self.s.lib.root)
+                    d.log.append('%d Übergänge aus der Effektbibliothek eingesetzt (%s)' % (
+                        len(used), ', '.join(sorted({u['preset'] for u in used})) or 'Bibliothek leer'))
             p['ai'] = {'plan': plan, 'prompt': prompt, 'opts': {k: v for k, v in opts.items() if k != 'style'}, 'reference': reference,
                        'ref_style': ref_prof['style'] if ref_prof else None, 'history': [{'type': 'create', 'text': prompt}]}
             return d.log

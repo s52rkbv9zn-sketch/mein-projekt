@@ -79,6 +79,26 @@ def smooth_path(d):
     return [(float(x), float(y), float(np.exp(lz)), float(r * 50.0)) for x, y, lz, r in p]
 
 
+def scene_camera(cam, h):
+    """Kamerabahn einer Szene wie im Nachbau: geglättet (smooth_path), wenn nötig abgeschwächt (nie Ränder bei höchstens
+    MAX_PREZOOM) und der feste Randschutz-Zoom k. Gibt ([(x, y, Zoom, Drehung) je Bild], k) zurück."""
+    path = smooth_path(cam)
+    if not path:
+        return [], 1.0
+    mats = [_sim(*v, h) for v in path]
+    if max(_cover(m, h) for m in mats) > MAX_PREZOOM:
+        lo, hi = 0.0, 1.0
+        for _ in range(14):
+            mid = (lo + hi) / 2
+            ms = [_sim(x * mid, y * mid, z ** mid, r * mid, h) for x, y, z, r in path]
+            lo, hi = (mid, hi) if max(_cover(m, h) for m in ms) <= MAX_PREZOOM else (lo, mid)
+        alpha = lo
+        path = [(x * alpha, y * alpha, z ** alpha, r * alpha) for x, y, z, r in path]
+        mats = [_sim(*v, h) for v in path]
+    k = min(MAX_PREZOOM, max(_cover(m, h) for m in mats))
+    return path, k
+
+
 class RefTransfer:
     def __init__(self, prof, W, H, strength=1.0, parts=('motion', 'bars', 'blur', 'color'), shutter=0.75):
         self.p, self.W, self.H, self.s, self.parts, self.shutter = prof, W, H, float(strength), set(parts), shutter
@@ -90,20 +110,11 @@ class RefTransfer:
         self.Mprev = [None] * n
         b = prof['bounds']
         for a0, a1 in zip(b[:-1], b[1:]):
-            path = smooth_path(cam[a0:a1])
+            # nie Ränder zeigen: braucht die Bewegung mehr Vergrößerung als erlaubt, wird sie abgeschwächt
+            path, k = scene_camera(cam[a0:a1], h)
             if not path:
                 continue
-            # nie Ränder zeigen: braucht die Bewegung mehr Vergrößerung als erlaubt, wird sie abgeschwächt
-            alpha, mats = 1.0, [_sim(*v, h) for v in path]
-            if max(_cover(m, h) for m in mats) > MAX_PREZOOM:
-                lo, hi = 0.0, 1.0
-                for _ in range(14):
-                    mid = (lo + hi) / 2
-                    ms = [_sim(x * mid, y * mid, z ** mid, r * mid, h) for x, y, z, r in path]
-                    lo, hi = (mid, hi) if max(_cover(m, h) for m in ms) <= MAX_PREZOOM else (lo, mid)
-                alpha = lo
-                mats = [_sim(x * alpha, y * alpha, z ** alpha, r * alpha, h) for x, y, z, r in path]
-            k = min(MAX_PREZOOM, max(_cover(m, h) for m in mats))
+            mats = [_sim(*v, h) for v in path]
             Z = _sim(0, 0, k, 0, h)
             for j, i in enumerate(range(a0, a1)):
                 self.M[i] = mats[j] @ Z

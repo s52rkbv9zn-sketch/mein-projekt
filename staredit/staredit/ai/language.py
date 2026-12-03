@@ -138,6 +138,12 @@ def parse_scope(c, n_shots=None):
     return {'type': 'all'}
 
 
+LIBRARY_WORDS = ['gelernte ubergange', 'gelernten ubergange', 'gelernten ubergangen', 'ubergange aus der bibliothek',
+                 'ubergange aus der effektbibliothek', 'meine ubergange', 'meinen ubergangen', 'gespeicherte ubergange',
+                 'gespeicherten ubergange', 'gespeicherten ubergangen', 'ubergange aus den vorlagen', 'ubergange aus meinen vorlagen',
+                 'ubergange der vorlagen', 'wie in meinen vorlagen', 'learned transitions', 'saved transitions', 'my transitions']
+
+
 def parse_prompt(text, known_persons=()):
     """Wunsch für ein neues Edit -> Stil-Gewichte, Einstellungen, Personen, Dauer, Format, Abschnitts-Hinweise"""
     t = norm(text)
@@ -164,6 +170,9 @@ def parse_prompt(text, known_persons=()):
         res['size'] = (1080, 1080)
     elif _has(t, ['querformat', '16:9', 'youtube', 'landscape']):
         res['size'] = (1920, 1080)
+    if _has(t, LIBRARY_WORDS):
+        res['library_transitions'] = True
+        res['understood'].append('Übergänge aus der Effektbibliothek')
     ov = res['overrides']
     for c in _clauses(t):
         d, amt = _direction(c), _amount(c)

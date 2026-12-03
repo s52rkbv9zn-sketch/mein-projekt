@@ -30,7 +30,14 @@ python3 -m staredit make "smooth, dunkel, kleine Shakes" --ref vorlage.mp4 --cli
 python3 -m staredit make "…" --ref teil1.mp4 teil2.mp4 teil3.mp4 --clips …   # lange Vorlage in Teilen (werden verbunden)
 python3 -m staredit compare vorlage.mp4 fertig.mp4 --project PID --image vergleich.jpg   # Vorlage und Edit vergleichen
 python3 -m staredit join gesamt.mp4 teil1.mp4 teil2.mp4                      # Videoteile verbinden
+python3 -m staredit calibrate PID --rounds 2                                 # Edit gegen die Vorlage abgleichen (lernt mit)
 ```
+
+Der Nachbau ist ein normales Projekt: In der Timeline liegen die Ebenen „Vorlage · Kamera / Balken / Unschärfe / Glitch /
+Licht & Farbe“ mit allen Keyframes über deinen Clips. Orange Marken oben sind die Schnitte der Vorlage: antippen zeigt den
+Übergang Bild für Bild, speichert ihn als Preset oder setzt einen anderen ein. „Vergleich“ zeigt Vorlage und Edit
+nebeneinander, „Mit Vorlage abgleichen“ stellt Helligkeit und Unschärfe nach. Clips tauschst du im Clip-Bereich
+(„Clip tauschen gegen …“), der Rest bleibt.
 
 Einzelschritte:
 

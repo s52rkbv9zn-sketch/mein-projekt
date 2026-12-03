@@ -490,3 +490,29 @@ def open_reader(info, size, crop=None, dedupe=True):
     if info['kind'] == 'video':
         return VideoReader(info['path'], size, crop=crop, info=info, dedupe=dedupe)
     raise MediaError('%s hat kein Bild' % info.get('name'))
+
+
+def ref_size(info):
+    """Projektgröße nach dem Seitenverhältnis einer Vorlage (kurze Seite 1080)"""
+    w, h = info.get('width') or 1080, info.get('height') or 1920          # probe hat die Drehung schon berücksichtigt
+    r = w / float(h)
+    for name, (W, H) in (('9:16', (1080, 1920)), ('3:4', (1080, 1440)), ('1:1', (1080, 1080)), ('4:3', (1440, 1080)), ('16:9', (1920, 1080))):
+        if abs(r - W / float(H)) < 0.04:
+            return W, H
+    return (1080, int(round(1080 / r / 2)) * 2) if r < 1 else (int(round(1080 * r / 2)) * 2, 1080)
+
+
+def ref_fps(info):
+    """übliche Bildrate, die der Vorlage am nächsten liegt"""
+    rf = (info or {}).get('fps') or 30
+    return float(min((24, 25, 30, 50, 60), key=lambda v: abs(v - rf)))
+
+
+def extract_audio(src, dst, duration=None):
+    """Tonspur (z. B. der Vorlage) als WAV speichern"""
+    import subprocess
+    cut = ['-t', '%.3f' % duration] if duration else []
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', src, '-vn', '-ac', '2', '-ar', '44100'] + cut + [dst], capture_output=True)
+    if r.returncode != 0:
+        raise ValueError('Tonspur nicht lesbar: ' + r.stderr.decode('utf-8', 'replace')[-200:])
+    return dst

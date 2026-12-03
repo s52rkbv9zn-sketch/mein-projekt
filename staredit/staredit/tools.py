@@ -760,11 +760,11 @@ class Session:
             return {'transition': None}
         if type == 'vorlage':                                          # Übergang aus der Effektbibliothek (aus Vorlagen)
             from .transfer_presets import load
+            from . import reconstruct
             pre = load(self.lib.root, (params or {}).get('preset', ''))
-            t = {'type': 'vorlage', 'dur': round(len(pre['frames']) / float(pre.get('fps', 30)), 4), 'align': 0.5,
-                 'params': {'preset': pre['name']}, 'preset_data': pre}
-            c['transition_in'] = t
-            return {'transition': {k: v for k, v in t.items() if k != 'preset_data'}}
+            res = reconstruct.apply_transition(self.p, c['start'], pre, float((params or {}).get('strength', 1.0)))
+            c['transition_in'] = None                                  # steht jetzt als Keyframes in den Vorlagen-Ebenen
+            return {'transition': {'type': 'vorlage', 'preset': pre['name'], 'labels': res.get('labels', [])}}
         if type not in tr_mod.REGISTRY:
             raise ToolError('Übergang %r unbekannt (%s)' % (type, ', '.join(tr_mod.REGISTRY)))
         t = {'type': type, 'dur': float(dur), 'align': float(align), 'params': params or {}}
@@ -778,6 +778,101 @@ class Session:
         from .transfer_presets import list_presets
         out = list_presets(self.lib.root)
         return [p for p in out if not label or label in p['labels']]
+
+    # ------------------------------------------------------------------ Vorlagen-Nachbau & Übergänge als Objekte
+    @tool('Überblick über den Vorlagen-Nachbau: Ebenen, Szenen, Schnitte und die Übergänge an jedem Schnitt (mit Art)', mutates=False)
+    def reference_overview(self):
+        from . import reconstruct
+        tr = reconstruct.ref_tracks(self.p)
+        out = {'layers': {k: {'track': t['id'], 'name': t['name'], 'blocks': len(t['clips']), 'visible': t.get('visible', True),
+                              'keyframes': sum(reconstruct.count_keys(c) for c in t['clips'])} for k, t in tr.items()},
+               'reference': self.p.get('reference'), 'cuts': []}
+        for c in reconstruct.cut_list(self.p):
+            tr_ = reconstruct.transition_at(self.p, c)
+            out['cuts'].append({'t': round(c, 4), 'labels': tr_['labels'], 'frames': [tr_['frames'][0]['d'], tr_['frames'][-1]['d']]
+                                if tr_['frames'] else []})
+        return out
+
+    @tool('Übergang an einem Schnitt ansehen (Zeit in s, nächster Schnitt): Bilder davor/danach mit Kamera, Unschärfe, Glitch, Blitz', mutates=False)
+    def transition_info(self, t):
+        from . import reconstruct
+        try:
+            cut = reconstruct.nearest_cut(self.p, float(t))
+        except ValueError as e:
+            raise ToolError(str(e))
+        return reconstruct.transition_at(self.p, cut)
+
+    @tool('Übergang an einem Schnitt als Preset in die Effektbibliothek speichern (danach an jedem Schnitt einsetzbar)', mutates=False)
+    def save_transition(self, t, name):
+        from . import reconstruct
+        try:
+            cut = reconstruct.nearest_cut(self.p, float(t))
+        except ValueError as e:
+            raise ToolError(str(e))
+        if not str(name).strip():
+            raise ToolError('Name fehlt')
+        return reconstruct.save_transition(self.lib.root, self.p, cut, str(name).strip())
+
+    @tool('Übergangs-Preset aus der Effektbibliothek an einem Schnitt einsetzen (schreibt Keyframes und Blöcke in die Vorlagen-Ebenen); strength 0..2')
+    def apply_transition(self, t, preset, strength=1.0):
+        from . import reconstruct
+        from .transfer_presets import load
+        try:
+            cut = reconstruct.nearest_cut(self.p, float(t))
+            pre = load(self.lib.root, preset)
+        except (ValueError, KeyError) as e:
+            raise ToolError(str(e))
+        res = reconstruct.apply_transition(self.p, cut, pre, float(strength))
+        res['cut'] = cut
+        return res
+
+    @tool('Medium eines Clips austauschen; Länge, Keyframes, Effekte, Masken, Tempo und Übergänge bleiben (src_in: Startstelle im neuen Medium)')
+    def replace_media(self, clip, media, src_in=None):
+        _, c = self._clip(clip)
+        if c['kind'] != 'media':
+            raise ToolError('nur Medien-Clips lassen sich austauschen')
+        m = self.p['media'].get(media)
+        if m is None:
+            raise ToolError('Medium %s nicht gefunden' % media)
+        old = self.p['media'].get(c['media']) or {}
+        if (m['kind'] == 'audio') != (old.get('kind') == 'audio'):
+            raise ToolError('Bild/Video und Ton lassen sich nicht gegeneinander tauschen')
+        s0 = float(src_in) if src_in is not None else float(c.get('src_in', 0.0))
+        if m['kind'] == 'video':
+            lo, hi = timemap.source_span(c)
+            need = hi - lo
+            dur_m = float(m.get('duration') or 0.0)
+            if s0 + hi > dur_m:
+                s0 = max(0.0, dur_m - hi - 0.02)
+            s0 = min(max(0.0, s0), max(0.0, dur_m - 0.05))
+        else:
+            s0 = 0.0
+        c['media'] = media
+        c['src_in'] = round(s0, 4)
+        c.pop('ai_shot_media', None)
+        return {'clip': c['id'], 'media': media, 'src_in': c['src_in']}
+
+    @tool('Abgleich mit der Vorlage: Edit und Vorlage je Szene messen, Helligkeit und Unschärfe der Vorlage-Ebenen '
+          'nachstellen (ein Undo-Schritt je Runde) und daraus für den nächsten Nachbau lernen; rounds 1..3', mutates=False)
+    def calibrate(self, rounds=1, scale=0.25):
+        from . import calibrate as cal
+        try:
+            return cal.calibrate(self, rounds=max(1, min(3, int(rounds))), scale=float(scale))
+        except ValueError as e:
+            raise ToolError(str(e))
+
+    @tool('Älteres Projekt mit verstecktem Vorlagen-Filter in bearbeitbare Vorlagen-Ebenen umwandeln')
+    def reference_to_tracks(self):
+        from . import reconstruct
+        cfg = self.p.get('transfer') or {}
+        if not cfg.get('file'):
+            raise ToolError('Projekt hat keinen Vorlagen-Nachbau')
+        path = cfg['file'] if os.path.isabs(cfg['file']) else os.path.join(self.dir, cfg['file'])
+        with open(path, encoding='utf-8') as fh:
+            prof = json.load(fh)
+        ref = (self.p.get('ai') or {}).get('reference') or next((k for k, v in self.p['media'].items() if v.get('role') == 'reference'), None)
+        from .calibrate import learned_defaults
+        return reconstruct.build_tracks(self.p, prof, reference=ref, learned=learned_defaults(self.lib.root))
 
     @tool('Text ändern (text, font, size, bold, italic, tracking, line_spacing, align, color, gradient, stroke, stroke_color, shadow, glow, anim_in, anim_out)')
     def set_text(self, clip, props):

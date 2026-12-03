@@ -133,10 +133,27 @@ einmal, wer in einem Clip ist (`tags.person`), danach wählt der Regisseur danac
   Lab-Farbe, Schärfe je Richtung, Kamerabewegung, schwarze Balken, RGB-Versatz, kleine Graubilder; danach versteckte
   Schnitte, Effekt-Bilder (Schwarzbild, Blitz, S/W, Helligkeitsstoß), Szenenfarbe, Tempo je Szene, Überblendungen.
   Ergebnis: `transfer.json` im Projekt.
-* `reftransfer.py`: wendet das Profil im Compositor nach allen Ebenen an (Kamera mit Bewegungsunschärfe und Abdeckung,
-  Balken, Unschärfe, Glitch, Farbe). Die Kamerabahn wird je Szene geglättet (`smooth_path`).
+* `reconstruct.py`: macht aus dem Profil **bearbeitbare Ebenen** (Effekt-Ebenen über den eigenen Clips, von unten nach oben):
+  `Vorlage · Kamera` (je Szene ein Block, x/y/Zoom/Drehung als lineare Keyframes, ausgedünnt), `Vorlage · Balken`,
+  `Vorlage · Unschärfe` (rel_x/rel_y je Bild als Halte-Keys), `Vorlage · Glitch` (Streifen/Welle/Teilung, RGB, Auflösen je
+  Effekt-Strecke), `Vorlage · Licht & Farbe` (Tonkurve, Lab-Farbe, Blitz/Schwarzbild je Bild) und die versteckte, gesperrte
+  Spur `Vorlage (Original)` für den Vergleich. Alles ist normal änderbar (Keyframes, Graph, Ebenen aus/an); eigene Clips
+  lassen sich tauschen (`replace_media`), die Clip-Farbe wird je Szene neu gemessen (`ctx['render_base']`).
+  Gleiches Bild wie der frühere feste Filter (`reftransfer.py`, bleibt für alte Projekte): Test `test_tracks_render_like_the_fixed_filter`.
+  Übergänge als Objekte: `transition_at` (Bilder um einen Schnitt mit Kamera, Unschärfe, Glitch, Blitz),
+  `save_transition` (→ Effektbibliothek), `apply_transition` (schreibt Keyframes/Blöcke an einem anderen Schnitt, die
+  Bewegung wird auf die vorhandene gerechnet), `apply_library` (gelernte Übergänge in Edits ohne Vorlage).
+* `effects/reference.py`: die Effekte dieser Ebenen (`ref_camera` mit Bewegungsunschärfe zwischen zwei Bildern über
+  `ctx['params_at']`, `ref_bars`, `ref_blur`, `ref_glitch`, `ref_rgb`, `ref_flat`, `ref_flash`, `ref_tone`). Sie teilen sich
+  Werte je Bild über `ctx['frame_shared']` (Schärfe vor der Kamera-Unschärfe, Balken-Raster).
+* `calibrate.py`: Abgleich-Schleife – Edit und Vorlage (Spur „Vorlage (Original)“, `Renderer.frame(T, only=…)`) mit
+  derselben Messung je Szene vergleichen und Helligkeit (`ref_tone.darken`) und Unschärfe (`ref_blur.rel_*`) nachstellen.
+  Jede Runde ist ein Undo-Schritt. Lernen: Korrekturen fließen als gleitendes Mittel in `<Bibliothek>/learn/calibration.json`;
+  der nächste Nachbau startet damit (`learned_defaults`, vorsichtig: bei n Abgleichen mit n/(n+1) Gewicht).
+* `reftransfer.py`: früherer fester Filter nach allen Ebenen (für ältere Projekte; `reference_to_tracks` wandelt sie um).
+  Die Kamerabahn wird je Szene geglättet (`smooth_path`, `scene_camera`).
 * `transfer_presets.py`: Effektbibliothek – Übergänge einer Vorlage als Presets (`<Bibliothek>/presets/transitions`),
-  anwendbar als Übergang `vorlage` an jedem Schnitt (`PresetTransfer`).
+  einsetzbar an jedem Schnitt (`apply_transition`, Oberfläche: Schnitt-Marke antippen).
 * `ai/compare.py`: Vergleich Vorlage/Edit mit denselben Messungen (auch für lange Videos Bild für Bild).
 * `uploads.py`: Upload großer Dateien in Stücken (start / PUT mit Versatz / Stand / finish), fortsetzbar.
 

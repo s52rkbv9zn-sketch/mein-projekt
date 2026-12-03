@@ -272,7 +272,7 @@ def test_transition_presets_from_reference_library(session):
     rr = Renderer(session.p, scale=0.5, project_dir=session.dir)
     at_cut = rr.frame(2.0)
     before = rr.frame(2.0 - 1 / 30.0)                                      # letztes Bild vor dem Schnitt: Zoom aufgebaut
-    plain = rr.frame(2.0 - 1 / 30.0, transfer=False)
+    plain = rr.frame(2.0 - 1 / 30.0, skip_ref=True)                      # ohne die Ebenen des Übergangs
     rr.close()
     assert at_cut.mean() < 0.06                                             # Schwarzbild der Vorlage am Schnitt
     assert np.abs(before - plain).mean() > 0.01                             # Zoom-Stoß vor dem Schnitt verändert das Bild

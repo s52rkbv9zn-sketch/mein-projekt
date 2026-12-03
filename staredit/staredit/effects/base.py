@@ -172,6 +172,7 @@ def apply_stack(effects, rgba, t, ctx, mask_fn=None):
             continue
         p = eval_params(e, t)
         ctx['effect_id'] = e.get('id', '')
+        ctx['params_at'] = lambda tt, _e=e: eval_params(_e, tt)      # Werte zu anderen Zeiten (Bewegungsunschärfe)
         before = rgba
         if eff.kind == 'color':
             opaque = ctx.get('opaque', False)

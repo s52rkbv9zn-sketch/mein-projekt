@@ -38,6 +38,7 @@ class Renderer:
         self.interp = cv2.INTER_LINEAR if preview else cv2.INTER_CUBIC
         self.stats = collections.Counter()
         self._ctx_shared = {}
+        self._frame = {}                                               # Zustand des gerade entstehenden Bildes
 
     def close(self):
         for r in self.readers.values():
@@ -394,14 +395,34 @@ class Renderer:
     def _ctx(self, clip, t):
         return {'t': t, 'T': clip['start'] + t, 'px': self.px, 'fps': self.fps, 'frame': int(round((clip['start'] + t) * self.fps)),
                 'W': self.W, 'H': self.H, 'W_out': self.p['settings']['width'], 'H_out': self.p['settings']['height'],
-                'project_dir': self.project_dir, 'clip': clip['id']}
+                'project_dir': self.project_dir, 'clip': clip['id'], 'frame_shared': self._frame, 'cache': self._ctx_shared,
+                'render_base': self.render_base}
+
+    def render_base(self, T):
+        """Bild nur aus den eigenen Ebenen (ohne die Ebenen des Vorlagen-Nachbaus) – zum Messen der Clip-Farbe"""
+        return self.frame(T, transfer=False, skip_ref=True)
 
     # ------------------------------------------------------------------ Bild zusammensetzen
-    def frame(self, T, transfer=True):
+    def frame(self, T, transfer=True, skip_ref=False, only=None):
+        """Ausgabebild zur Zeit T. skip_ref: ohne die Ebenen des Vorlagen-Nachbaus; only: nur diese Spur (auch wenn
+        sie ausgeblendet ist, z. B. die Vorlage selbst für den Vergleich)"""
+        prev = self._frame
+        self._frame = {}
+        try:
+            return self._frame_impl(T, transfer and only is None, skip_ref, only)
+        finally:
+            self._frame = prev
+
+    def _frame_impl(self, T, transfer, skip_ref, only):
         canvas = np.empty((self.H, self.W, 3), np.float32)
         canvas[...] = self.bg
         for tr in self.p['tracks']:
-            if not tr.get('visible', True) or tr['kind'] == 'audio':
+            if tr['kind'] == 'audio':
+                continue
+            if only is not None:
+                if tr['id'] != only:
+                    continue
+            elif not tr.get('visible', True) or (skip_ref and tr.get('ref_part')):
                 continue
             if tr['kind'] == 'adjust':
                 for c in tr['clips']:
@@ -423,13 +444,13 @@ class Renderer:
                     ctx['_morph_cache'] = self._ctx_shared.setdefault('morph', {})
                     layer = tr_mod.apply(tdef, la, lb, pl, ctx)
                     blend_mod.composite(canvas, layer, b.get('blend', 'normal'))
-        if self.p.get('grade'):
+        if self.p.get('grade') and only is None:
             rgba = np.concatenate([canvas, np.ones((self.H, self.W, 1), np.float32)], axis=2)
             ctx = {'t': T, 'T': T, 'px': self.px, 'fps': self.fps, 'frame': int(round(T * self.fps)), 'W': self.W, 'H': self.H,
                    'opaque': True, 'project_dir': self.project_dir}
             rgba = fxb.apply_stack(self.p['grade'], rgba, T, ctx)
             canvas = rgba[..., :3]
-        if transfer and self.p.get('transfer'):                         # Vorlage Bild für Bild übertragen
+        if transfer and self.p.get('transfer') and self.p['transfer'].get('mode') != 'tracks':   # alter Weg (ältere Projekte)
             if getattr(self, '_xfer', None) is None:
                 from .reftransfer import RefTransfer
                 self._xfer = RefTransfer.load(self.p, self.project_dir, self.W, self.H) or False
@@ -509,8 +530,8 @@ class Renderer:
             out = canvas * (1 - op) + out * op
         return out
 
-    def frame_u8(self, T):
-        return (self.frame(T) * 255.0 + 0.5).astype(np.uint8)
+    def frame_u8(self, T, only=None):
+        return (self.frame(T, only=only) * 255.0 + 0.5).astype(np.uint8)
 
     def n_frames(self, start=0.0, end=None):
         end = project_duration(self.p) if end is None else end

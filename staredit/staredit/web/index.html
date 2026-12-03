@@ -52,11 +52,12 @@
       <div id="t-pre" class="tab"><div id="pre-lib"></div></div>
     </aside>
     <section class="center">
-      <div class="stage"><img id="frame" alt=""><video id="vid" class="hidden" playsinline controls></video></div>
+      <div class="stage" id="stage"><figure id="fig-ref" class="hidden"><img id="frame-ref" alt=""><figcaption>Vorlage</figcaption></figure><figure id="fig-edit"><img id="frame" alt=""><figcaption id="cap-edit" class="hidden">Dein Edit</figcaption></figure><video id="vid" class="hidden" playsinline controls></video></div>
       <div class="transport">
         <button id="play">▶</button><button id="step-b">⟨</button><button id="step-f">⟩</button>
         <span id="time" class="mono">0.00 s</span>
         <input id="scrub" type="range" min="0" max="10" step="0.0333" value="0">
+        <label class="small" title="Vorlage und Edit nebeneinander (Bild für Bild)"><input id="cmp" type="checkbox"> Vergleich</label>
         <label class="small"><input id="use-video" type="checkbox"> Video</label>
       </div>
       <section class="ai card">
@@ -65,6 +66,7 @@
         <div class="row">
           <select id="ai-song" title="Song"></select><select id="ai-ref" title="Vorlage"></select>
           <input id="ai-dur" type="number" min="3" max="120" step="1" placeholder="Länge s" style="width:6em">
+          <label class="small" title="Schnitte, Kamera, Unschärfe, Glitch, Licht und Farbe der Vorlage Bild für Bild übernehmen – als Ebenen mit Keyframes"><input id="ai-rebuild" type="checkbox" checked> Vorlage 1:1 nachbauen</label>
           <button id="ai-create" class="primary">Edit erstellen</button><button id="ai-change">Ändern</button>
         </div>
         <div id="ai-log" class="log"></div>

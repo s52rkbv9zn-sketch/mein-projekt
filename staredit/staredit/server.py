@@ -59,7 +59,8 @@ class App:
         threading.Thread(target=run, daemon=True).start()
         return jid
 
-    def preview_frame(self, pid, t, width):
+    def preview_frame(self, pid, t, width, ref=False):
+        """Vorschaubild; ref=True: dasselbe Bild der Vorlage (versteckte Spur „Vorlage (Original)“) zum Vergleichen"""
         from .compositor import Renderer
         s = self.session(pid)
         key = (pid, width)
@@ -72,7 +73,12 @@ class App:
                 scale = width / float(s.p['settings']['width'])
                 ent = (rev, Renderer(json.loads(rev), scale=scale, preview=True, project_dir=s.dir))
                 self.renderers[key] = ent
-            img = ent[1].frame_u8(float(t))
+            only = None
+            if ref:
+                only = next((tr['id'] for tr in s.p['tracks'] if tr.get('ref_part') == 'source'), None)
+                if only is None:
+                    raise ValueError('Dieses Projekt hat keine Vorlage zum Vergleichen')
+            img = ent[1].frame_u8(float(t), only=only)
         ok, buf = cv2.imencode('.jpg', cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
         return buf.tobytes()
 
@@ -176,7 +182,8 @@ def make_handler(app):
                         return self.send_json({'project': s.p, 'versions': app.lib.versions(pid), 'history': s.hist.labels(),
                                                'recovered': s.recovered})
                     if rest == '/frame':
-                        return self.send_bytes(app.preview_frame(pid, float(q.get('t', 0)), int(q.get('w', 360))), 'image/jpeg')
+                        return self.send_bytes(app.preview_frame(pid, float(q.get('t', 0)), int(q.get('w', 360)), ref=q.get('ref') == '1'),
+                                               'image/jpeg')
                     mm = re.match(r'^/thumb/(\w+)$', rest)
                     if mm:
                         med = s.p['media'][mm.group(1)]
@@ -270,13 +277,36 @@ def make_handler(app):
                     def run(job):
                         ag = EditAgent(s, log=lambda msg: job['log'].append(msg))
                         if act == 'ai/create':
-                            r = ag.create(b.get('prompt', ''), song=b.get('song') or None, reference=b.get('reference') or None,
-                                          duration=float(b['duration']) if b.get('duration') else None, check=b.get('check', True))
+                            ref, song = b.get('reference') or None, b.get('song') or None
+                            dur = float(b['duration']) if b.get('duration') else None
+                            kw = {}
+                            if ref and b.get('rebuild'):                   # Vorlage 1:1 nachbauen (wie „make“ im Terminal)
+                                from .media import ref_size, ref_fps, extract_audio
+                                info = s.p['media'][ref]
+                                kw = dict(transfer=True, size=ref_size(info), fps=ref_fps(info), ref_cuts=not song)
+                                if not song:                               # Tonspur der Vorlage als Song: Schnitte passen genau
+                                    if not info.get('has_audio'):
+                                        raise ValueError('Die Vorlage hat keinen Ton: bitte einen Song wählen')
+                                    job['log'].append('Ton der Vorlage wird als Song genommen')
+                                    wav = extract_audio(info['path'], os.path.join(s.dir, 'vorlage_ton_%s.wav' % ref), dur)
+                                    with app.lock:
+                                        song = next((k for k, m in s.p['media'].items() if m.get('path') == wav), None) or \
+                                            s.call('import_media', path=wav, name='Ton der Vorlage')['media']
+                                    dur = dur or info.get('duration')
+                            r = ag.create(b.get('prompt', ''), song=song, reference=ref, duration=dur, check=b.get('check', True), **kw)
                         else:
                             r = ag.instruct(b.get('text', ''), check=b.get('check', True))
                         s.save()
                         return r
                     return self.send_json({'job': app.job(act, run)})
+                if act == 'calibrate':                                # Abgleich mit der Vorlage (läuft im Hintergrund)
+                    b = self.body()
+
+                    def run(job):
+                        r = s.call('calibrate', rounds=int(b.get('rounds', 1)))
+                        s.save()
+                        return r
+                    return self.send_json({'job': app.job('calibrate', run)})
                 if act == 'export':
                     b = self.body()
                     from .render import export, export_settings
