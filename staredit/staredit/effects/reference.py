@@ -110,6 +110,28 @@ def circle_alpha(c, W, H, soft=1.0):
     return np.clip((-d if int(c[3]) else d) / s + 0.5, 0.0, 1.0).astype(np.float32)
 
 
+def black_mask(g, c, W, H, soft=1.0):
+    """schwarze Flächen aus Balken-Raster g und Kreisblende c: (weiche Maske H x W mit 1 = schwarz, Raster für die
+    Schärfemessung im Bildinhalt mit 1 = schwarz). Auch vom festen Vorlagen-Filter (reftransfer) benutzt."""
+    a = np.zeros((H, W), np.float32)
+    grid = None
+    if g is not None:
+        grid = np.asarray(g, np.uint8)
+        m = cv2.resize(grid.astype(np.float32), (W, H), interpolation=cv2.INTER_NEAREST)
+        a = (np.abs(m - 1.0) < 0.5).astype(np.float32)            # 1 = schwarz (auch nach Interpolation)
+        sg = max(1.0, W / 400.0) * float(soft)
+        if sg > 0 and a.max() > 0:
+            a = cv2.GaussianBlur(a, (0, 0), sg)
+    ca = circle_alpha(c, W, H, float(soft)) if c else None
+    if ca is not None:
+        a = np.maximum(a, ca)
+        cg = (cv2.resize(ca, (64, 64), interpolation=cv2.INTER_AREA) > 0.5).astype(np.uint8)
+        if grid is not None:
+            cg = np.maximum(cg, cv2.resize(grid, (64, 64), interpolation=cv2.INTER_NEAREST))
+        grid = cg
+    return a, grid
+
+
 @register('ref_bars', 'Vorlage-Balken', 'overlay', 'spatial', params=[
     P('grid', None, label='Balken-Raster (aus der Vorlage)', kind='data'),
     P('circle', None, label='Kreisblende [x, y, Radius, innen schwarz] (aus der Vorlage)', kind='data'),
@@ -120,22 +142,7 @@ def ref_bars(rgba, p, ctx):
     if g is None and not c:
         return rgba
     H, W = rgba.shape[:2]
-    a = np.zeros((H, W), np.float32)
-    grid = None
-    if g is not None:
-        grid = np.asarray(g, np.uint8)
-        m = cv2.resize(grid.astype(np.float32), (W, H), interpolation=cv2.INTER_NEAREST)
-        a = (np.abs(m - 1.0) < 0.5).astype(np.float32)            # 1 = schwarz (auch nach Interpolation)
-        sg = max(1.0, W / 400.0) * float(p['soft'])
-        if sg > 0 and a.max() > 0:
-            a = cv2.GaussianBlur(a, (0, 0), sg)
-    ca = circle_alpha(c, W, H, float(p['soft'])) if c else None
-    if ca is not None:
-        a = np.maximum(a, ca)
-        cg = (cv2.resize(ca, (64, 64), interpolation=cv2.INTER_AREA) > 0.5).astype(np.uint8)
-        if grid is not None:
-            cg = np.maximum(cg, cv2.resize(grid, (64, 64), interpolation=cv2.INTER_NEAREST))
-        grid = cg
+    a, grid = black_mask(g, c, W, H, float(p['soft']))
     fs = ctx.get('frame_shared')
     if fs is not None:
         fs['ref_grid'] = grid                                     # Unschärfe misst nur im Bildinhalt

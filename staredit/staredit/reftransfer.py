@@ -205,17 +205,17 @@ class RefTransfer:
             elif not np.allclose(M, np.eye(3), atol=1e-5):
                 out = self._warp(img, M)
         sharp0 = self._sharp(out if 'motion' not in self.parts else self._warp(img, self.M[i]))
-        if 'bars' in self.parts and i in self.bars:
-            out = self._bars(out, self.bars[i])
-        cmask = None
-        if 'bars' in self.parts and i in self.circles:
-            from .effects.reference import circle_alpha
-            cmask = circle_alpha(self.circles[i], self.W, self.H)
+        cmask, cgrid = None, self.bars.get(i)
+        if 'bars' in self.parts and (i in self.bars or i in self.circles):
+            # wie die Ebene 'Vorlage · Balken': Balken und Kreisblende schwarz, Unschärfe nur im Bildinhalt
+            from .effects.reference import black_mask
+            cmask, cgrid = black_mask(self.bars.get(i), self.circles.get(i), self.W, self.H)
             out = out * (1.0 - cmask)[..., None]
         if 'blur' in self.parts:
             rx, ry = self.rel[i]
             if min(rx, ry) < 0.9 and not self.p['dark'][i]:
-                out = self._blur(out, rx, ry, sharp0, self.bars.get(i))
+                from .effects.reference import blur_to
+                out = blur_to(out, rx, ry, sharp0, cgrid, cmask)
         if ('bars' in self.parts or 'glitch' in self.parts) and i in self.glitch:
             out = glitch_mod.apply(out, self.glitch[i])                # Streifen-Versatz, Welle, schwarze Teilung
         if 'rgb' in self.parts or 'color' in self.parts:
