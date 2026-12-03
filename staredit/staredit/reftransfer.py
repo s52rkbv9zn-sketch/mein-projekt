@@ -140,6 +140,7 @@ class RefTransfer:
         self.flat = prof.get('flat') or [False] * n
         self.ref_w = float((prof.get('size') or [256, 256])[0])
         self.glitch = {int(k): v for k, v in (prof.get('glitch') or {}).items()}
+        self.circles = {int(k): v for k, v in (prof.get('circles') or {}).items()}
 
     @classmethod
     def load(cls, project, project_dir, W, H):
@@ -206,6 +207,11 @@ class RefTransfer:
         sharp0 = self._sharp(out if 'motion' not in self.parts else self._warp(img, self.M[i]))
         if 'bars' in self.parts and i in self.bars:
             out = self._bars(out, self.bars[i])
+        cmask = None
+        if 'bars' in self.parts and i in self.circles:
+            from .effects.reference import circle_alpha
+            cmask = circle_alpha(self.circles[i], self.W, self.H)
+            out = out * (1.0 - cmask)[..., None]
         if 'blur' in self.parts:
             rx, ry = self.rel[i]
             if min(rx, ry) < 0.9 and not self.p['dark'][i]:
@@ -222,6 +228,8 @@ class RefTransfer:
                 sm = cv2.resize(out, (max(8, self.W // d), max(8, self.H // d)), interpolation=cv2.INTER_AREA)
                 out = cv2.resize(cv2.GaussianBlur(sm, (0, 0), 3.0), (self.W, self.H), interpolation=cv2.INTER_LINEAR)
             out = self._color(out, self.tone[i], self.fx[i], self.p['dark'][i], self._scene_own(i))
+        if cmask is not None:
+            out = out * (1.0 - cmask)[..., None]                    # Kreisblende bleibt rein schwarz
         if self.s < 1.0:
             out = img * (1 - self.s) + out * self.s
         return np.clip(out, 0.0, 1.0)
@@ -351,10 +359,13 @@ class RefTransfer:
         # fast farblose Vorlage (entsättigter Look, z. B. grau mit leichtem Stich): Farbstich ganz übernehmen,
         # sonst bleibt die Farbe der eigenen Clips (lila Bühne, orange Zimmer) sichtbar; bunte Vorlagen: zur Hälfte
         muted = float(np.hypot(ref[5], ref[7])) < 6.0 and max(ref[6], ref[8]) < 6.0
+        from .effects.reference import bw_amount
+        bw = bw_amount(ref)
         for ch, (mo, so, mr, sr) in ((1, (own[5], own[6], ref[5], ref[6])), (2, (own[7], own[8], ref[7], ref[8]))):
             if not dark and fx < 0.5:
                 g = float(np.clip(sr / max(so, 0.5), 0.35, 1.15))   # Sättigung der Vorlage (auch fast farblos), Haut bleibt natürlich
                 target = mr if muted else mo + 0.5 * (mr - mo)
+                g, target = (1.0 - bw) * g, (1.0 - bw) * target + bw * mr   # Schwarz-Weiß-Vorlage: Farbe ganz heraus
             else:
                 g = float(np.clip(sr / max(so, 0.5), 0.0, 2.0))
                 target = mr

@@ -316,6 +316,9 @@ class Director:
                     for s0 in starts:
                         sc = 1.0 * seg['quality']
                         sc += 0.6 * seg['face_ratio'] * (1.0 if self.opts.get('persons') else 0.6)
+                        wf = self._window_face(mid, s0, s0 + need)
+                        if wf is not None:                         # Gesicht in genau diesem Ausschnitt, nahe der Mitte
+                            sc += 0.9 * (wf - 0.5)                 # (Hauptperson; Nebenleute stehen meist am Rand)
                         mot = min(1.0, seg['motion'] / 0.015)
                         sc += 0.5 * (1.0 - abs(mot - I))
                         if is_drop and 'drop_ok' in seg['tags']:
@@ -381,6 +384,18 @@ class Director:
     def _accents(self, plan, sh):
         t0 = plan['song_in']
         return [t - t0 for t, w in beat_grid(self.music, t0 + sh['start'] + 0.08, t0 + sh['end'] - 0.08) if w >= 1.0]
+
+    def _window_face(self, mid, a, b, central=0.22):
+        """Anteil der Messbilder im Quellbereich [a, b], in denen ein Gesicht nahe der waagerechten Bildmitte ist.
+        Ein Abschnitt kann insgesamt viele Gesichter haben, im gewählten Moment aber nur Rücken oder Nebenleute zeigen."""
+        smp = (self.an.get(mid) or {}).get('samples') or {}
+        t, cx = smp.get('t') or [], smp.get('face_cx') or []
+        if not t or len(cx) != len(t):
+            return None
+        sel = [i for i, x in enumerate(t) if a - 0.09 <= x <= b + 0.09]
+        if not sel:
+            return None
+        return float(np.mean([1.0 if (cx[i] is not None and abs(cx[i] - 0.5) < central) else 0.0 for i in sel]))
 
     def _face_track(self, sh):
         from ..analysis.video import face_track

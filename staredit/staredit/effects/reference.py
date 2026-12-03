@@ -99,35 +99,86 @@ def ref_camera(rgba, p, ctx):
 
 
 # ------------------------------------------------------------------------------------------ Balken / geteilte Bilder
+def circle_alpha(c, W, H, soft=1.0):
+    """Kreisblende als weiche Maske (1 = schwarz): c = [cx/Breite, cy/Höhe, r/Breite, inside]
+    (inside 1: schwarze Scheibe, 0: Kreisfenster mit schwarzem Umfeld)"""
+    if not c or len(c) < 4:
+        return None
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    d = np.hypot(xx - float(c[0]) * W, yy - float(c[1]) * H) - float(c[2]) * W
+    s = max(0.5, W / 400.0 * float(soft))
+    return np.clip((-d if int(c[3]) else d) / s + 0.5, 0.0, 1.0).astype(np.float32)
+
+
 @register('ref_bars', 'Vorlage-Balken', 'overlay', 'spatial', params=[
     P('grid', None, label='Balken-Raster (aus der Vorlage)', kind='data'),
+    P('circle', None, label='Kreisblende [x, y, Radius, innen schwarz] (aus der Vorlage)', kind='data'),
     P('soft', 1.0, 0.0, 6.0, 'Weichheit der Kante')],
-    desc='schwarze Balken und geteilte Bilder: Raster aus der Vorlage (1 = schwarz)')
+    desc='schwarze Balken, geteilte Bilder und Kreisblenden: Raster bzw. Kreis aus der Vorlage (1 = schwarz)')
 def ref_bars(rgba, p, ctx):
-    g = p['grid']
-    if g is None:
+    g, c = p['grid'], p.get('circle')
+    if g is None and not c:
         return rgba
-    grid = np.asarray(g, np.uint8)
+    H, W = rgba.shape[:2]
+    a = np.zeros((H, W), np.float32)
+    grid = None
+    if g is not None:
+        grid = np.asarray(g, np.uint8)
+        m = cv2.resize(grid.astype(np.float32), (W, H), interpolation=cv2.INTER_NEAREST)
+        a = (np.abs(m - 1.0) < 0.5).astype(np.float32)            # 1 = schwarz (auch nach Interpolation)
+        sg = max(1.0, W / 400.0) * float(p['soft'])
+        if sg > 0 and a.max() > 0:
+            a = cv2.GaussianBlur(a, (0, 0), sg)
+    ca = circle_alpha(c, W, H, float(p['soft'])) if c else None
+    if ca is not None:
+        a = np.maximum(a, ca)
+        cg = (cv2.resize(ca, (64, 64), interpolation=cv2.INTER_AREA) > 0.5).astype(np.uint8)
+        if grid is not None:
+            cg = np.maximum(cg, cv2.resize(grid, (64, 64), interpolation=cv2.INTER_NEAREST))
+        grid = cg
     fs = ctx.get('frame_shared')
     if fs is not None:
-        fs['ref_grid'] = grid
-    H, W = rgba.shape[:2]
-    m = cv2.resize(grid.astype(np.float32), (W, H), interpolation=cv2.INTER_NEAREST)
-    a = (np.abs(m - 1.0) < 0.5).astype(np.float32)                # 1 = schwarz (auch nach Interpolation)
+        fs['ref_grid'] = grid                                     # Unschärfe misst nur im Bildinhalt
+        fs['ref_mask'] = a                                        # Unschärfe/Licht halten das Schwarz sauber
     if a.max() <= 0:
         return rgba
-    sg = max(1.0, W / 400.0) * float(p['soft'])
-    if sg > 0:
-        a = cv2.GaussianBlur(a, (0, 0), sg)
     out = rgba.copy()
     out[..., :3] *= (1.0 - a)[..., None]
     return out
 
 
 # ------------------------------------------------------------------------------------------ Unschärfe
-def blur_to(img, rx, ry, s0, grid=None):
+def blur_to(img, rx, ry, s0, grid=None, mask=None):
     """img so weichzeichnen, dass seine Schärfe je Richtung rx/ry mal s0 beträgt (s0 = Schärfe des unverwischten
-    Bildes). Was schon unscharf genug ist (Bewegungsunschärfe), bleibt."""
+    Bildes). Was schon unscharf genug ist (Bewegungsunschärfe), bleibt. mask (1 = schwarz, Balken/Kreisblende):
+    nur der Bildinhalt wird weichgezeichnet, die schwarze Fläche färbt nicht ein und ihre Kante bleibt hart."""
+    sx, sy = blur_sigmas(img, rx, ry, s0, grid)
+    if sx < 0.3 and sy < 0.3:
+        return img
+    if mask is None or float(mask.max()) <= 0:
+        return gauss_blur(img, sx, sy)
+    keep = (1.0 - mask).astype(np.float32)
+    num = gauss_blur(img * keep[..., None], sx, sy)
+    den = gauss_blur(keep, sx, sy)
+    out = num / np.maximum(den, 1e-3)[..., None]
+    if out.shape[2] == 4:
+        out[..., 3] = img[..., 3]
+    return out * keep[..., None] if out.shape[2] == 3 else np.concatenate([out[..., :3] * keep[..., None], out[..., 3:]], 2)
+
+
+def gauss_blur(img, sx, sy):
+    H, W = img.shape[:2]
+    d = max(1.0, min(sx, sy) / 3.0) if min(sx, sy) > 6 else 1.0
+    if d > 1.0:
+        w2, h2 = max(8, int(W / d)), max(8, int(H / d))
+        sm = cv2.resize(img, (w2, h2), interpolation=cv2.INTER_AREA)
+        sm = cv2.GaussianBlur(sm, (0, 0), sigmaX=max(0.01, sx / d), sigmaY=max(0.01, sy / d))
+        return cv2.resize(sm, (W, H), interpolation=cv2.INTER_LINEAR)
+    return cv2.GaussianBlur(img, (0, 0), sigmaX=max(0.01, sx), sigmaY=max(0.01, sy))
+
+
+def blur_sigmas(img, rx, ry, s0, grid=None):
+    """Gauß-Stärke je Richtung (Pixel), mit der img die Schärfe rx/ry mal s0 erreicht"""
     H, W = img.shape[:2]
     small = _small_gray(np.ascontiguousarray(img[..., :3]))
     content = None if grid is None else (grid == 0)
@@ -147,16 +198,7 @@ def blur_to(img, rx, ry, s0, grid=None):
                 hi = mid
         return (lo + hi) / 2
     f = W / float(SW)
-    sx, sy = solve(0, rx) * f, solve(1, ry) * f
-    if sx < 0.3 and sy < 0.3:
-        return img
-    d = max(1.0, min(sx, sy) / 3.0) if min(sx, sy) > 6 else 1.0
-    if d > 1.0:
-        w2, h2 = max(8, int(W / d)), max(8, int(H / d))
-        sm = cv2.resize(img, (w2, h2), interpolation=cv2.INTER_AREA)
-        sm = cv2.GaussianBlur(sm, (0, 0), sigmaX=max(0.01, sx / d), sigmaY=max(0.01, sy / d))
-        return cv2.resize(sm, (W, H), interpolation=cv2.INTER_LINEAR)
-    return cv2.GaussianBlur(img, (0, 0), sigmaX=max(0.01, sx), sigmaY=max(0.01, sy))
+    return solve(0, rx) * f, solve(1, ry) * f
 
 
 @register('ref_blur', 'Vorlage-Unschärfe', 'blur', 'spatial', params=[
@@ -173,7 +215,7 @@ def ref_blur(rgba, p, ctx):
     s0 = s0() if callable(s0) else s0
     if s0 is None:
         s0 = _sharp(rgba)
-    return blur_to(rgba, rx, ry, s0, fs.get('ref_grid'))
+    return blur_to(rgba, rx, ry, s0, fs.get('ref_grid'), fs.get('ref_mask'))
 
 
 # ------------------------------------------------------------------------------------------ Glitch
@@ -314,15 +356,23 @@ def map_tone(img, ref, fx, dark, own, darken=2.0, white=92.0, flash_max=88.0, sp
     # fast farblose Vorlage: Farbstich ganz übernehmen, sonst bleibt die Farbe der eigenen Clips sichtbar;
     # bunte Vorlagen: zur Hälfte
     muted = float(np.hypot(ref[5], ref[7])) < 6.0 and max(ref[6], ref[8]) < 6.0
+    bw = bw_amount(ref)
     for ch, (mo, so, mr, sr) in ((1, (own[5], own[6], ref[5], ref[6])), (2, (own[7], own[8], ref[7], ref[8]))):
         if not dark and fx < 0.5:
             g = float(np.clip(sr / max(so, 0.5), 0.35, 1.15))   # Sättigung der Vorlage, Haut bleibt natürlich
             target = mr if muted else mo + 0.5 * (mr - mo)
+            g, target = (1.0 - bw) * g, (1.0 - bw) * target + bw * mr   # Schwarz-Weiß-Vorlage: Farbe ganz heraus
         else:
             g = float(np.clip(sr / max(so, 0.5), 0.0, 2.0))
             target = mr
         lab[..., ch] = (lab[..., ch] - mo) * g + target
     return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+
+
+def bw_amount(ref):
+    """wie sehr ein Vorlagenbild Schwarz-Weiß ist (0..1) aus der Farbstreuung a+b: unter 3 ganz, ab 5 gar nicht
+    (Kompressionsrauschen lässt auch in S/W-Bildern etwas Streuung)"""
+    return float(np.clip((5.0 - (float(ref[6]) + float(ref[8]))) / 2.0, 0.0, 1.0))
 
 
 TONE_KEYS = ('L_black', 'L_shadow', 'L_mid', 'L_light', 'L_white', 'a', 'a_spread', 'b', 'b_spread')
@@ -350,7 +400,11 @@ def ref_tone(rgb, p, ctx):
     own = None
     if fx < 0.5 and not dark:
         own = p['own'] or _own_at(p, ctx)
-    return map_tone(rgb, ref, fx, dark, own, float(p['darken']), float(p['white_max']), float(p['flash_max']), bool(p['spot']))
+    out = map_tone(rgb, ref, fx, dark, own, float(p['darken']), float(p['white_max']), float(p['flash_max']), bool(p['spot']))
+    m = (ctx.get('frame_shared') or {}).get('ref_mask')
+    if m is not None and m.shape == out.shape[:2] and float(m.max()) > 0:
+        out = out * (1.0 - m)[..., None]                       # Balken/Kreisblende bleiben rein schwarz
+    return out
 
 
 def _own_at(p, ctx):

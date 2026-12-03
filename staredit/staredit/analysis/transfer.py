@@ -129,6 +129,140 @@ def bars(L):
     return grid
 
 
+CIRCLE_BLACK = 5.0          # reines Schwarz (L) einer Kreis-Blende
+
+
+_RAD = {}
+
+
+def _radius_map(H, W, cx, cy):
+    key = (H, W, cx, cy)
+    r = _RAD.get(key)
+    if r is None:
+        if len(_RAD) > 16:
+            _RAD.clear()
+        yy, xx = np.mgrid[0:H, 0:W]
+        r = _RAD[key] = np.hypot(xx - cx, yy - cy).astype(np.int32).ravel()
+    return r
+
+
+def _circle_at(blk, content, cx, cy):
+    """Kreisblende um (cx, cy) über das Radialprofil: Anteil Schwarz und Bildinhalt je Abstand (1 Pixel breite Ringe).
+    Scheibe: innen alles schwarz, dicht außerhalb Bildinhalt. Fenster: außen (im Bild) schwarz, dicht innerhalb Inhalt."""
+    H, W = blk.shape
+    rad = _radius_map(H, W, round(cx, 1), round(cy, 1))
+    m = int(rad.max()) + 2
+    nb = np.bincount(rad, minlength=m).astype(np.float64)
+    bb = np.bincount(rad, weights=blk.ravel().astype(np.float64), minlength=m)
+    cc = np.bincount(rad, weights=content.ravel().astype(np.float64), minlength=m)
+    cn, cb = np.cumsum(nb), np.cumsum(bb)
+    tot_n, tot_b = cn[-1], cb[-1]
+
+    def frac(arr, a, z):
+        a, z = max(0, a), min(m, z)
+        n = nb[a:z].sum()
+        return float(arr[a:z].sum() / n) if n > 0 else 0.0
+    rmin = max(4, int(0.03 * W))
+    best = None
+    for R in range(rmin, m - 6):                      # Scheibe: größter Radius mit ganz schwarzer Fläche innen
+        inner = cb[R - 2] / max(cn[R - 2], 1.0)
+        if inner < 0.97:
+            break
+        if frac(cc, R + 2, R + 6) >= 0.5 and nb[R + 2:R + 6].sum() > 0:
+            best = [R, 1]
+    if best is None:
+        for R in range(rmin, m - 3):                  # Fenster: kleinster Radius, ab dem außen (im Bild) alles schwarz ist
+            out_n = tot_n - cn[R + 1]
+            if out_n < 0.004 * H * W:
+                break
+            outer = (tot_b - cb[R + 1]) / out_n
+            if (outer >= 0.85 and frac(cc, R - 5, R - 1) >= 0.5 and frac(bb, 0, max(1, R - 6)) < 0.35
+                    and frac(cc, 0, max(1, R - 2)) >= 0.6):   # im Fenster echtes Bild (kein Logo auf Schwarz)
+                best = [R, 0]
+                break
+    if best is None:
+        return None
+    R, inside = best
+    # Kante genau: erster Ring (vom gefundenen Radius aus), der zur Hälfte schwarz (Fenster) bzw. nicht mehr
+    # schwarz (Scheibe) ist; die Toleranz für Logos im schwarzen Umfeld macht den ersten Treffer sonst zu klein
+    fb = bb / np.maximum(nb, 1.0)
+    r = max(1, R - 2)
+    while r < m - 1 and nb[r] > 0 and ((fb[r] < 0.5) if inside == 0 else (fb[r] >= 0.5)):
+        r += 1
+    return [round(float(cx / W), 4), round(float(cy / H), 4), round(float(r / W), 4), inside]
+
+
+def find_circle(L):
+    """Kreis-Übergang in einem Bild: schwarze Scheibe (inside=1) oder Kreisfenster mit schwarzem Umfeld (inside=0).
+    Rückgabe [cx/Breite, cy/Höhe, r/Breite, inside] oder None. Zählt nur bei reinem Schwarz in der ganzen Kreisfläche
+    (bzw. rundum im Bild) und harter Kante zum Bildinhalt; dunkle Haare oder Hintergründe laufen weich aus.
+    Mittelpunkt: Bildmitte (Video-Star-Standard), sonst Schwerpunkt der schwarzen Fläche bzw. des Bildinhalts."""
+    H, W = L.shape
+    blk = L < CIRCLE_BLACK
+    frac = float(blk.mean())
+    if frac < 0.004 or frac > 0.96:
+        return None
+    blk = cv2.morphologyEx(blk.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
+    content = L > CIRCLE_BLACK + 7
+    cands = [((W - 1) / 2.0, (H - 1) / 2.0)]
+    for m in (blk, ~blk):
+        n, lab, st, cen = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+        if n >= 2:
+            k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+            cands.append((float(cen[k][0]), float(cen[k][1])))
+    for cx, cy in cands:
+        c = _circle_at(blk, content, cx, cy)
+        if c is not None:
+            return c
+    return None
+
+
+def circle_black(c, W, H):
+    """schwarze Fläche eines Kreis-Übergangs als Maske (H, W): True = schwarz"""
+    yy, xx = np.mgrid[0:H, 0:W]
+    d = np.hypot(xx - c[0] * W, yy - c[1] * H)
+    return d <= c[2] * W if c[3] else d > c[2] * W
+
+
+def keep_circle_runs(circles, min_change=0.12, min_peak=0.2):
+    """Kreis-Übergänge sind kurze Bewegungen: mindestens 2 Bilder hintereinander (gleiche Art), der Kreis wächst oder
+    schrumpft gleichmäßig und deutlich und wird groß (mind. 0,2 Bildbreiten). Stehende oder kleine runde schwarze
+    Flächen (Schilder, Kleidung) und pulsierende Logos fallen weg."""
+    out = [None] * len(circles)
+    i, n = 0, len(circles)
+    while i < n:
+        if circles[i] is None:
+            i += 1
+            continue
+        j = i + 1
+        while j < n and circles[j] is not None and circles[j][3] == circles[i][3]:
+            j += 1
+        rs = [circles[k][2] for k in range(i, j)]
+        d = np.diff(rs)
+        mono = bool((d >= -0.01).all() or (d <= 0.01).all())
+        if j - i >= 2 and mono and max(rs) >= min_peak and max(rs) - min(rs) > min_change * max(rs):
+            out[i:j] = circles[i:j]
+        i = j
+    return out
+
+
+BW_SPREAD = 3.6            # Farbstreuung a+b darunter: Schwarz-Weiß (Kompressionsrauschen lässt etwas Rest)
+
+
+def color_ramp(tone, idx, min_bw=3):
+    """Szene mit Schwarz-Weiß-Teil (mind. min_bw Bilder), der in Farbe übergeht oder umgekehrt: Werte je Bild
+    (leicht geglättet) statt der ruhigen Szenenfarbe, damit der Verlauf (S/W -> Farbe, oft mit Aufhellen) bleibt.
+    Gibt {Bild: Tonwerte} oder None zurück."""
+    if len(idx) < min_bw + 2:
+        return None
+    spread = np.array([tone[i][6] + tone[i][8] for i in idx])
+    if int((spread < BW_SPREAD).sum()) < min_bw or float(spread.max()) < BW_SPREAD + 4.0:
+        return None
+    from scipy.ndimage import median_filter
+    vals = median_filter(np.array([tone[i] for i in idx], np.float64), size=(3, 1), mode='nearest')
+    return {i: vals[k] for k, i in enumerate(idx)}
+
+
 def _thumb(f):
     g = cv2.resize(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY), (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
     g -= g.mean()
@@ -336,6 +470,7 @@ def cut_dissolves(small, bounds):
 def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progress=None, glitch_scan=True):
     """Ein Durchlauf über die Vorlage (Bild für Bild gelesen, auch für mehrminütige Videos mit wenig Speicher)."""
     tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small, blacks, raws, eqs, flw = [], [], [], [], [], [], [], [], [], [], [], [], [], []
+    circles = []
     prev, prev_special = None, True
     size = None
     for i, t, f in iter_frames(path, fps, max_side):
@@ -352,7 +487,15 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         raws.append(raw)
         grids.append(gr)
         g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY)
-        sxy.append(sharp_xy(g.astype(np.float32), None if gr is None else (gr == 0)))
+        circ = find_circle(L)
+        circles.append(circ)
+        content = None if gr is None else (gr == 0)
+        if circ is not None:                                    # Kreisblende: Schärfe nur im Bildinhalt messen
+            cm = ~circle_black(circ, L.shape[1], L.shape[0])
+            if content is not None:
+                cm &= cv2.resize(content.astype(np.uint8), (L.shape[1], L.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+            content = cm
+        sxy.append(sharp_xy(g.astype(np.float32), content))
         dk = float(np.percentile(L, 98)) < 10 or float(L.std()) < 1.5
         dark.append(dk)
         bright.append(float(np.percentile(g, 5)) > 200)
@@ -360,7 +503,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         eqs.append(_eq_thumb(g))
         small.append(cv2.resize(g, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32))
         rgb.append(rgb_shift(f) if not dk else (0.0, 0.0))
-        special = dk or gr is not None
+        special = dk or gr is not None or (circ is not None and circ[2] >= 0.1)
         row = [0.0, 0.0, 1.0, 0.0, 0.0]
         a_i = None
         flows_i = None
@@ -381,6 +524,10 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     if n < 2:
         raise ValueError('Vorlage zu kurz')
     tone, sxy, cam = np.array(tone), np.array(sxy), np.array(cam)
+    circles = keep_circle_runs(circles)
+    for i, c in enumerate(circles):
+        if c is not None:
+            grids[i] = None                                     # die Kreisblende erklärt das Schwarz
     cut_idx = refine_cuts(thumbs, bright, dark, grids, sorted({int(round(c * fps)) for c in (cuts or []) if 0 < round(c * fps) < n}))
     med_sx = float(np.median([np.mean(sxy[i]) for i in range(n) if not dark[i]] or [0.4]))
     special = [bool(dark[i] or raws[i] is not None or bright[i]) for i in range(n)]
@@ -402,6 +549,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
                     raw_rel[i] = sxy[i] / np.maximum(ref, 1e-4)
         bad = [i for i in range(n) if dark[i] or raw_rel[i].min() < 0.8]
         glitches = glitch_mod.scan(((i, f) for i, t, f in iter_frames(path, fps, max_side)), bounds, n, bad=bad)
+        glitches = {k: g for k, g in glitches.items() if circles[k] is None}   # Kreisblende ist kein Glitch
         cutset = set(cut_idx)
         for k, g in glitches.items():
             if g.get('sxy') is not None:
@@ -457,7 +605,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     rel = np.where(rel > 0.75, 1.0, rel)
     # Farbe: normale Bilder = ruhige Szenenfarbe; nur echte Effekte bekommen eigene Werte:
     # Schwarzbild, weißer Blitz, kurzer Helligkeitsstoß bei gleichem Bildinhalt, Schwarz-Weiß-Bild
-    normal = [i for i in range(n) if not dark[i] and grids[i] is None]
+    normal = [i for i in range(n) if not dark[i] and grids[i] is None and circles[i] is None]
     glob = np.median(tone[normal], axis=0) if normal else np.median(tone, axis=0)
     target = tone.copy()
     fxw = np.zeros(n)
@@ -468,8 +616,18 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         med = np.median(tone[idx], axis=0)
         base = med.copy()
         base[5:] = 0.5 * med[5:] + 0.5 * glob[5:]
+        ramp = color_ramp(tone, idx)
         for i in range(a0, a1):
             w = 0.0
+            if circles[i] is not None:
+                target[i] = base                                    # Kreisblende: Schwarz kommt aus der Maske
+                continue
+            if ramp is not None and i in ramp:
+                # Schwarz-Weiß, das in Farbe übergeht (oder umgekehrt): Licht und Farbstärke Bild für Bild
+                target[i] = ramp[i]
+                target[i][5] = 0.5 * ramp[i][5] + 0.5 * glob[5]
+                target[i][7] = 0.5 * ramp[i][7] + 0.5 * glob[7]
+                continue
             if dark[i]:
                 w = 1.0
             elif tone[i][0] > 70:                                   # ganzes Bild hell: weißer Blitz
@@ -477,7 +635,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
             elif tone[i][4] - tone[i][0] < 25 and float(np.mean(sxy[i])) < 0.6 * med_sharp:
                 w = 1.0                                             # ohne Inhalt (Ausblende, Verlauf, Farbfläche)
                 flat[i] = True
-            elif tone[i][6] + tone[i][8] < 2.5 and med[6] + med[8] > 6:
+            elif tone[i][6] + tone[i][8] < BW_SPREAD and med[6] + med[8] > 6:
                 w = 1.0                                             # Schwarz-Weiß-Moment
             else:
                 dq = abs(tone[i][2] - med[2])
@@ -506,5 +664,6 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
             'rgb': [[round(float(a), 2), round(float(b), 2)] for a, b in rgb], 'speed': speed, 'dissolves': diss, 'flat': flat,
             'effect_cuts': effect_cuts, 'flow_scene': flow_scene,
             'glitch': {str(k): v for k, v in sorted(glitches.items())},
+            'circles': {str(i): c for i, c in enumerate(circles) if c is not None},
             'measured': ['tone', 'fx', 'rel', 'cam', 'dark', 'bars', 'rgb', 'speed (geschätzt aus der Bewegung)', 'dissolves',
-                         'glitch (Streifen, Welle, Teilung)']}
+                         'glitch (Streifen, Welle, Teilung)', 'circles (Kreisblende)', 'Farbverlauf S/W <-> Farbe']}

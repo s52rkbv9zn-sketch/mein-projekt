@@ -152,6 +152,7 @@ def build_tracks(p, prof, reference=None, parts=PARTS, shutter=0.75, learned=Non
     dark = prof['dark']
     fx = prof.get('fx') or [0.0] * n
     bars = {int(k): v for k, v in (prof.get('bars') or {}).items()}
+    circles = {int(k): v for k, v in (prof.get('circles') or {}).items()}
     glitch = {int(k): v for k, v in (prof.get('glitch') or {}).items()}
     rgb = prof.get('rgb') or [[0.0, 0.0]] * n
     flat = prof.get('flat') or [False] * n
@@ -186,10 +187,13 @@ def build_tracks(p, prof, reference=None, parts=PARTS, shutter=0.75, learned=Non
 
     if 'bars' in parts:
         clips = []
-        for a, z in _runs([i in bars for i in range(n)]):
+        for a, z in _runs([i in bars or i in circles for i in range(n)]):
             ts = (np.arange(a, z) - a) / fps
-            e = fxb.new_effect('ref_bars', grid=hold_keys(ts, [bars[i] for i in range(a, z)]))
-            clips.append(_adjust_clip(a / fps, (z - a) / fps, 'Balken', [e]))
+            prm = {'grid': hold_keys(ts, [bars.get(i) for i in range(a, z)])}
+            if any(i in circles for i in range(a, z)):
+                prm['circle'] = hold_keys(ts, [circles.get(i) for i in range(a, z)])
+            name = 'Kreis' if not any(i in bars for i in range(a, z)) else 'Balken'
+            clips.append(_adjust_clip(a / fps, (z - a) / fps, name, [fxb.new_effect('ref_bars', **prm)]))
         new_tracks.append(_track('bars', clips))
         made['bars'] = len(clips)
 
@@ -233,7 +237,8 @@ def build_tracks(p, prof, reference=None, parts=PARTS, shutter=0.75, learned=Non
         tol = [0.2] * 5 + [0.1] * 4
         for k, (a0, a1) in enumerate(scenes):
             ts = (np.arange(a0, a1) - a0) / fps
-            ok = [i for i in range(a0, a1) if not dark[i] and fx[i] < 0.5 and i not in bars and i not in glitch]
+            ok = [i for i in range(a0, a1) if not dark[i] and fx[i] < 0.5 and i not in bars and i not in glitch
+                  and i not in circles]
             mid = (a0 + a1 - 1) / 2.0
             rep = min(ok, key=lambda i: abs(i - mid)) if ok else None
             prm = {name: hold_keys(ts, tone[a0:a1, j], tol[j], 3) for j, name in enumerate(TONE_KEYS)}
@@ -356,7 +361,7 @@ def frame_state(p, T):
     """Werte aller Vorlagen-Ebenen zur Zeit T"""
     tr = ref_tracks(p)
     st = {'cam': IDENT, 'cover': 1.0, 'rel': [1.0, 1.0], 'glitch': None, 'rgb': [0.0, 0.0], 'flat': False, 'bars': None,
-          'dark': False, 'fx': 0.0, 'L': None, 'dL': 0.0}
+          'circle': None, 'dark': False, 'fx': 0.0, 'L': None, 'dL': 0.0}
     if 'camera' in tr:
         c = _active_clip(tr['camera'], T)
         e = _eff(c, 'ref_camera')
@@ -386,6 +391,9 @@ def frame_state(p, T):
         c = _active_clip(tr['bars'], T)
         if c:
             st['bars'] = _pv(_eff(c, 'ref_bars'), 'grid', T - c['start'])
+            e = _eff(c, 'ref_bars')
+            if e and 'circle' in e['params']:
+                st['circle'] = _pv(e, 'circle', T - c['start'])
     if 'tone' in tr:
         c = _active_clip(tr['tone'], T)
         e = _eff(c, 'ref_tone')
@@ -413,6 +421,8 @@ def _labels(frames):
         lab.append('Schwarzbild')
     if any(f.get('bars') for f in frames):
         lab.append('geteilt')
+    if any(f.get('circle') for f in frames):
+        lab.append('Kreis')
     if min([min(f['rel']) for f in frames] or [1]) < 0.6:
         lab.append('Unschärfe')
     if any(abs(f['rgb'][0]) + abs(f['rgb'][1]) > 0 for f in frames):
@@ -428,7 +438,7 @@ def _active(st, prev_cam):
          st['cam'][3] - prev_cam[3]]
     move = abs(d[0]) + abs(d[1]) + abs(d[2]) + abs(d[3]) / 50.0
     return (move > 0.006 or min(st['rel']) < 0.85 or st['dark'] or st['fx'] >= 0.5 or abs(st['dL']) > 15 or st['bars']
-            or abs(st['rgb'][0]) + abs(st['rgb'][1]) > 0 or st['glitch'] or st['flat'])
+            or abs(st['rgb'][0]) + abs(st['rgb'][1]) > 0 or st['glitch'] or st['flat'] or st.get('circle'))
 
 
 def transition_at(p, cut, max_side=8):
@@ -473,7 +483,7 @@ def transition_at(p, cut, max_side=8):
         if st['fx'] >= 0.5 and st['L'] is not None and b0 is not None:
             dL = st['L'] - b0
         frames.append({'d': d, 'cam': [round(float(v), 5) for v in inc], 'rel': [round(float(v), 3) for v in st['rel']],
-                       'dark': bool(st['dark']), 'dL': round(float(dL), 2), 'bars': st['bars'],
+                       'dark': bool(st['dark']), 'dL': round(float(dL), 2), 'bars': st['bars'], 'circle': st.get('circle'),
                        'rgb': [round(float(st['rgb'][0]) * 256.0, 2), round(float(st['rgb'][1]) * 256.0, 2)],
                        'glitch': st['glitch'], 'flat': bool(st['flat'])})
     return {'cut': cut, 'fps': fps, 'size': [256, 256], 'frames': frames, 'labels': _labels(frames)}
@@ -639,14 +649,17 @@ def apply_transition(p, cut, preset, strength=1.0):
         gl_tr['clips'].append(_adjust_clip(a, b - a, preset.get('name', 'Übergang')[:40], effs))
         gl_tr['clips'].sort(key=lambda c: c['start'])
     # ---- Balken
-    bf = [f for f in fr if f.get('bars')]
+    bf = [f for f in fr if f.get('bars') or f.get('circle')]
     if bf:
         ba_tr = _ensure_track(p, 'bars')
         a, b = cut + bf[0]['d'] / fps, cut + (bf[-1]['d'] + 1) / fps
         rng_ = [f for f in fr if bf[0]['d'] <= f['d'] <= bf[-1]['d']]
         ts = np.array([(f['d'] - bf[0]['d']) / fps for f in rng_])
         ba_tr['clips'] = [c for c in ba_tr['clips'] if not (a - model.EDGE <= c['start'] and model.clip_end(c) <= b + model.EDGE)]
-        ba_tr['clips'].append(_adjust_clip(a, b - a, 'Balken', [fxb.new_effect('ref_bars', grid=hold_keys(ts, [f.get('bars') for f in rng_]))]))
+        prm = {'grid': hold_keys(ts, [f.get('bars') for f in rng_])}
+        if any(f.get('circle') for f in rng_):
+            prm['circle'] = hold_keys(ts, [f.get('circle') for f in rng_])
+        ba_tr['clips'].append(_adjust_clip(a, b - a, 'Balken', [fxb.new_effect('ref_bars', **prm)]))
         ba_tr['clips'].sort(key=lambda c: c['start'])
     out['labels'] = preset.get('labels', [])
     return out
