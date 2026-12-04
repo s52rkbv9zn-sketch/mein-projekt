@@ -30,7 +30,7 @@ SLOTS = [(H03, 0.30, 'mittelnah, Bühne'),
          (H03, 4.70, 'Blick nach unten'),
          (H06, 11.15, 'Totale, Person klein'),
          (H05, 4.55, 'Nah, Geste (winkt)'),
-         (H03, 2.55, 'Bewegung auf der Bühne'),
+         (H03, 2.40, 'Bewegung auf der Bühne'),
          (H05, 7.30, 'Herz-Geste')]
 # zu ruhig in v4 (Runde 1) – dort stärkere Stöße
 WEAK = [(1.55, 2.05), (2.85, 3.2), (4.15, 4.5), (4.9, 5.3), (5.55, 5.9)]
@@ -155,7 +155,7 @@ def camera_r1(p, args):
             env = np.where(m, (1 - np.clip(u, 0, 0.55) / 0.55) ** 3, 0.0)
             pz *= 1 + A * env
             ph1 = rng.uniform(0, 2 * np.pi)
-            tau = 0.12 * float(np.clip(gb, 1.0, 2.5))                                     # ruhige Stellen: Shake klingt langsamer ab
+            tau = 0.12 * (float(np.clip(gb, 1.0, 2.5)) if args.push_after else 1.0)                                     # ruhige Stellen: Shake klingt langsamer ab
             sh = np.where(m, np.exp(-np.clip(u, 0, None) / tau), 0.0)
             x += a_sh * sh * np.sin(2 * np.pi * 9 * u + ph1)
             y += a_sh * sh * np.cos(2 * np.pi * 7 * u + ph1)
@@ -264,7 +264,8 @@ def build(args):
         t['clips'] = [c for c in t['clips'] if c['start'] < T_OUT - 1e-3]
         split_at(t, ft(162))
     for c in track(p, 'Vorlage · Licht & Farbe')['clips']:
-        keys_of(c, 'ref_tone')['params'].update(darken=args.darken, spot=False, lift=args.lift, spread=args.spread)
+        keys_of(c, 'ref_tone')['params'].update(darken=args.darken, spot=False, lift=args.lift, spread=args.spread,
+                                                follow=args.follow)
     fix_measure(track(p, 'Vorlage · Licht & Farbe'))
 
     # ---- Helligkeit je Fenster an die Vorlage (nur Luma-Gamma: Schwarz/Weiß und Sättigung bleiben), Runde 1, wird mitkopiert
@@ -283,8 +284,11 @@ def build(args):
 
     # ---- Kamera der Vorlage + Stöße in die Clips, Ausschnitt mit Kopf im Bild (Slot 1 ungeteilt: kein Sprung bei 0,9 s)
     cam, pz = camera_r1(p, args)
+    if not args.push_after:                       # wie Lauf 2 (v5): Stöße vor dem Randschutz
+        cam = cam[:3] + (cam[3] * pz,) + cam[4:]
     B.frame_clips(p, lib, cam)
-    apply_push(p, cam[0], pz)
+    if args.push_after:
+        apply_push(p, cam[0], pz)
 
     # ---- an der Loop-Naht 0,9 s teilen und das Fenster 0,9–6,033 s um 154 Bilder versetzt kopieren
     for t in [vt] + [track(p, n) for n in ref_tracks]:
@@ -352,6 +356,17 @@ def build(args):
     for t in p['tracks']:
         t['clips'].sort(key=lambda c: c['start'])
     print('Video:', ' '.join('%d:%s' % (round(c['start'] * FPS), c['name'].split()[0]) for c in vt['clips']))
+    if args.detail:
+        # Schärfe/Klarheit je Szene gegen die Vorlage messen (StarEdit-Abgleich), Runde 2 = Kopie von Runde 1
+        from staredit.calibrate import calibrate_detail
+        g = calibrate_detail(p, pdir, vt, log=print)
+        r1 = {round(c['start'] * FPS): c for c in vt['clips'] if c['start'] < T_OUT - 1e-4}
+        for c in vt['clips']:
+            f = round(c['start'] * FPS)
+            if f >= F_OUT and (f - LOOP) in r1:
+                tw = next((x for x in r1[f - LOOP].get('effects', []) if x['type'] == 'ref_detail'), None)
+                c['effects'] = [x for x in c.get('effects', []) if x['type'] != 'ref_detail'] + ([copy.deepcopy(tw)] if tw else [])
+        print('Klarheit je Clip (fein, mittel):', {k: v for k, v in g.items()})
     lib.save(p)
     return lib, pid, p
 
@@ -364,6 +379,10 @@ if __name__ == '__main__':
     ap.add_argument('--lift', type=float, default=25.0)
     ap.add_argument('--darken', type=float, default=-2.0)
     ap.add_argument('--spread', type=float, default=1.6)
+    ap.add_argument('--follow', type=float, default=0.5, help='Farb-Look der Vorlage übernehmen (0,5 = v5, 1 = einheitlich)')
+    ap.add_argument('--bright-exp', type=float, default=1.0)
+    ap.add_argument('--push-after', action='store_true', help='Stöße/Zoom nach dem Randschutz (stärker)')
+    ap.add_argument('--detail', action='store_true', help='Schärfe/Klarheit je Szene an die Vorlage angleichen')
     ap.add_argument('--drift', type=float, default=0.003)
     ap.add_argument('--no-render', action='store_true')
     ap.add_argument('--gain-fix', action='store_true', help='Stoß-Gewinn aus gain_used_v5.json unverändert übernehmen')
@@ -404,7 +423,8 @@ if __name__ == '__main__':
             return np.where(tt >= T_IN, 0.5 * (np.interp(tt, t, v) + np.interp(tt + T_LOOP, t, v)), np.interp(tt, t, v))
         m = np.clip(both(bl['yavg_edit']) / 255.0, 0.03, 0.97)
         r = both(bl['yavg_ref']) / np.maximum(both(bl['yavg_edit']), 1.0)
-        g = np.clip((np.log(m) / np.log(np.clip(r * m, 0.02, 0.98))) ** 1.6, 0.7, 1.6)   # Gamma wirkt schwächer als im Mittelwert-Modell
+        ex = a.bright_exp                         # 1 = wie Lauf 2 (v5); > 1: stärker (Gamma wirkt schwächer als im Mittelwert-Modell)
+        g = np.clip((np.log(m) / np.log(np.clip(r * m, 0.02, 0.98))) ** ex, 0.75 if ex == 1 else 0.7, 1.4 if ex == 1 else 1.6)
         bu = os.path.join(os.path.dirname(os.path.abspath(a.out)), 'bright_used_v5.json')
         old = np.array(json.load(open(bu))) if os.path.exists(bu) else np.ones(len(g))
         BRIGHT = np.clip(g * old[:len(g)], 0.5, 2.2)

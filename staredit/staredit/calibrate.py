@@ -221,6 +221,81 @@ def estimate(p, rep):
             'scenes': len(offs), 'blocks': len(gains)}
 
 
+# ------------------------------------------------------------------------------------------ Klarheit (Detail)
+DETAIL_SIDE = 540
+
+
+def _detail(img):
+    """(Feinzeichnung, mittlere Details) relativ zum Kontrast, auf DETAIL_SIDE Pixel Breite gemessen"""
+    from .effects.reference import detail_bands
+    h, w = img.shape[:2]
+    im = cv2.resize(np.clip(img, 0, 1).astype(np.float32), (DETAIL_SIDE, max(8, int(round(DETAIL_SIDE * h / w)))),
+                    interpolation=cv2.INTER_AREA)
+    L = cv2.cvtColor(im, cv2.COLOR_RGB2LAB)[..., 0]
+    f, m, b4 = detail_bands(L, DETAIL_SIDE)
+    c = max(float(L.std()), 1.0)
+    return float(np.abs(f).mean()) / c, float(np.abs(m).mean()) / c
+
+
+def calibrate_detail(p, project_dir, video_track=None, step=4, rounds=2, strength=0.6, max_gain=(1.8, 2.0), log=None):
+    """Schärfe/Klarheit je Szene der Vorlage angleichen: ruhige Bilder von Edit und Vorlage messen, Verhältnis der
+    Feinzeichnung (relativ zum Kontrast) -> Effekt ref_detail auf den Clips der Szene. Nur schärfen, nie weicher
+    machen (Unschärfe ist Sache von ref_blur). strength < 1: der Bildinhalt unterscheidet sich (eigene Clips), deshalb
+    nur teilweise angleichen. Ändert p, gibt die Gewinne je Szene zurück."""
+    from .compositor import Renderer
+    log = log or (lambda m: None)
+    src = next((tr['id'] for tr in p['tracks'] if tr.get('ref_part') == 'source'), None)
+    if src is None:
+        raise ValueError('Projekt hat keine Vorlage zum Abgleichen')
+    fps, n = _fps_n(p)
+    st = _states(p, fps, n)
+    vt = video_track or next(tr for tr in p['tracks'] if tr.get('kind', 'video') == 'video' and not tr.get('ref_part')
+                             and any(c.get('kind') == 'media' for c in tr['clips']))
+    blocks = _blocks(p, 'tone', fps)
+    gains = {}
+    ref_cache = {}
+    for r in range(max(1, int(rounds))):
+        rr = Renderer(copy.deepcopy(p), scale=DETAIL_SIDE / float(p['settings']['width']), preview=False, project_dir=project_dir)
+        res = []
+        try:
+            for c, a0, a1 in blocks:
+                calm = [i for i in range(a0, a1) if i < n and _calm(st[i])][::max(1, int(step))]
+                if len(calm) < 2:
+                    continue
+                e = np.array([_detail(rr.frame(i / fps)) for i in calm])
+                if c['id'] not in ref_cache:
+                    ref_cache[c['id']] = np.array([_detail(rr.frame(i / fps, only=src)) for i in calm])
+                q = ref_cache[c['id']]
+                ratio = np.median(q, 0) / np.maximum(np.median(e, 0), 1e-4)
+                res.append((c, a0, a1, ratio))
+        finally:
+            rr.close()
+        changed = False
+        for c, a0, a1, ratio in res:
+            T0, T1 = a0 / fps, a1 / fps
+            for cl in vt['clips']:
+                s0, s1 = cl['start'], cl['start'] + cl['dur']
+                if min(s1, T1) - max(s0, T0) < 0.5 * min(cl['dur'], T1 - T0):
+                    continue
+                fx = next((x for x in cl.setdefault('effects', []) if x['type'] == 'ref_detail'), None)
+                if fx is None:
+                    fx = {'id': 'fx' + cl['id'][-6:] + 'dt', 'type': 'ref_detail', 'on': True,
+                          'params': {'fine': 1.0, 'mid': 1.0, 'limit': 10.0}}
+                    cl['effects'].append(fx)
+                for k, j, gmax in (('fine', 0, max_gain[0]), ('mid', 1, max_gain[1])):
+                    g = float(np.clip(ratio[j], 0.7, 2.5)) ** strength
+                    old = float(fx['params'].get(k, 1.0))
+                    new = float(np.clip(old * g, 1.0, gmax))
+                    if abs(new - old) > 0.03:
+                        changed = True
+                    fx['params'][k] = round(new, 3)
+                gains[cl['id']] = (fx['params']['fine'], fx['params']['mid'])
+            log('Klarheit %s: Vorlage/Edit fein %.2f, mittel %.2f' % (c.get('name'), ratio[0], ratio[1]))
+        if not changed:
+            break
+    return gains
+
+
 # ------------------------------------------------------------------------------------------ Lernen
 def load_learned(lib_root):
     path = os.path.join(lib_root, LEARN_FILE)

@@ -494,7 +494,7 @@ def tone_of(rgb):
     return frame_tone(cv2.resize(np.ascontiguousarray(rgb), (SW, max(8, int(round(SW * H / W)))), interpolation=cv2.INTER_AREA))
 
 
-def map_tone(img, ref, fx, dark, own, darken=2.0, white=92.0, flash_max=88.0, spot=True, lift=2.0, spread=1.35):
+def map_tone(img, ref, fx, dark, own, darken=2.0, white=92.0, flash_max=88.0, spot=True, lift=2.0, spread=1.35, follow=0.5):
     """Licht und Farbe eines eigenen Bildes auf die Werte der Vorlage bringen (ref/own: 5 L-Quantile, a/b Mittel+Streuung)"""
     H, W = img.shape[:2]
     if own is None:
@@ -538,10 +538,13 @@ def map_tone(img, ref, fx, dark, own, darken=2.0, white=92.0, flash_max=88.0, sp
     # bunte Vorlagen: zur Hälfte
     muted = float(np.hypot(ref[5], ref[7])) < 6.0 and max(ref[6], ref[8]) < 6.0
     bw = bw_amount(ref)
+    if follow > 0.5 and not dark and fx < 0.5 and bw < 0.99:
+        lab = look_chroma(lab, ref, follow, bw)
+        return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
     for ch, (mo, so, mr, sr) in ((1, (own[5], own[6], ref[5], ref[6])), (2, (own[7], own[8], ref[7], ref[8]))):
         if not dark and fx < 0.5:
             g = float(np.clip(sr / max(so, 0.5), 0.35, 1.15))   # Sättigung der Vorlage, Haut bleibt natürlich
-            target = mr if muted else mo + 0.5 * (mr - mo)
+            target = mr if muted else mo + follow * (mr - mo)   # follow: wie weit die Farbe der Vorlage folgt
             g, target = (1.0 - bw) * g, (1.0 - bw) * target + bw * mr   # Schwarz-Weiß-Vorlage: Farbe ganz heraus
         else:
             g = float(np.clip(sr / max(so, 0.5), 0.0, 2.0))
@@ -550,10 +553,82 @@ def map_tone(img, ref, fx, dark, own, darken=2.0, white=92.0, flash_max=88.0, sp
     return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
 
 
+def skin_weight(a, b):
+    """0..1: wie sehr ein Lab-Farbwert nach Haut aussieht (Farbwinkel 25–75° in der a/b-Ebene, nicht grau, nicht grell)"""
+    h = np.degrees(np.arctan2(b, a))
+    C = np.hypot(a, b)
+    w = np.exp(-0.5 * ((h - 50.0) / 18.0) ** 2)
+    w *= np.clip((C - 5.0) / 7.0, 0.0, 1.0) * np.clip((60.0 - C) / 20.0, 0.0, 1.0)
+    return w.astype(np.float32)
+
+
+def look_chroma(lab, ref, follow=1.0, bw=0.0):
+    """Farb-Look der Vorlage auf ein Bild übertragen, ohne Hautfarben zu verbiegen: Farbstich und Sättigung der
+    Nicht-Haut-Flächen (Hintergrund, Licht, Kleidung) auf Mittelwert und Streuung der Vorlage bringen (Farbwinkel
+    bleibt, nur Stich und Stärke ändern sich), Haut nur in der Sättigung leicht angleichen. follow 0.5..1: Anteil."""
+    a, b = lab[..., 1], lab[..., 2]
+    ws = skin_weight(a, b)
+    small = cv2.resize(np.dstack([a, b, ws]), (96, 96), interpolation=cv2.INTER_AREA).reshape(-1, 3)
+    wn = np.clip(1.0 - small[:, 2], 0.05, 1.0)
+    ma, mb = float(np.average(small[:, 0], weights=wn)), float(np.average(small[:, 1], weights=wn))
+    sa = float(np.sqrt(np.average((small[:, 0] - ma) ** 2, weights=wn)))
+    sb = float(np.sqrt(np.average((small[:, 1] - mb) ** 2, weights=wn)))
+    k = float(np.clip((follow - 0.5) * 2.0, 0.0, 1.0))           # 0.5 → wie bisher (halb), 1 → ganz
+    t = 0.5 + 0.5 * k
+    # 1) Farbstich entfernen/übernehmen, nur wo Farbe ist (fast graue und dunkle Flächen wie Haare bleiben neutral)
+    wc = np.clip(np.hypot(a, b) / 12.0, 0.0, 1.0) * np.clip((lab[..., 0] - 8.0) / 20.0, 0.0, 1.0)
+    da, db = t * (ref[5] - ma), t * (ref[7] - mb)
+    na, nb = a + da * wc, b + db * wc
+    # 2) Sättigung um Grau (nicht um den Stich) auf die der Vorlage
+    c_own = float(np.sqrt((ma + da) ** 2 + (mb + db) ** 2 + sa ** 2 + sb ** 2))
+    c_ref = float(np.sqrt(ref[5] ** 2 + ref[7] ** 2 + ref[6] ** 2 + ref[8] ** 2))
+    g = 1.0 + t * (float(np.clip(c_ref / max(c_own, 1.0), 0.3, 1.1)) - 1.0)
+    na, nb = na * g, nb * g
+    # 3) grelle Farben weich begrenzen auf das, was in der Vorlage vorkommt (etwa Mittel + 2 Streuungen)
+    cmax = 1.15 * float(np.hypot(abs(ref[5]) + 2.0 * ref[6], abs(ref[7]) + 2.0 * ref[8]))
+    cmax = max(cmax, 8.0) * (1.0 + (1.0 - t) * 2.0)
+    C = np.maximum(np.hypot(na, nb), 1e-3)
+    f = cmax * np.tanh(C / cmax) / C
+    na, nb = na * f, nb * f
+    gs = float(np.clip((ref[6] + ref[8]) / max(sa + sb, 1.0), 0.7, 1.0))     # Haut: höchstens etwas entsättigen
+    w = cv2.GaussianBlur(ws, (0, 0), 3.0)
+    lab[..., 1] = (1.0 - bw) * (w * a * gs + (1.0 - w) * na)
+    lab[..., 2] = (1.0 - bw) * (w * b * gs + (1.0 - w) * nb)
+    return lab
+
+
 def bw_amount(ref):
     """wie sehr ein Vorlagenbild Schwarz-Weiß ist (0..1) aus der Farbstreuung a+b: unter 3 ganz, ab 5 gar nicht
     (Kompressionsrauschen lässt auch in S/W-Bildern etwas Streuung)"""
     return float(np.clip((5.0 - (float(ref[6]) + float(ref[8]))) / 2.0, 0.0, 1.0))
+
+
+def detail_bands(L, W):
+    """Feinzeichnung eines L-Bildes (0..100) in zwei Bändern; Radien relativ zur Bildbreite (wie bei 1080 px: 1,5 / 6)"""
+    k = W / 1080.0
+    b1 = cv2.GaussianBlur(L, (0, 0), max(0.4, 1.5 * k))
+    b4 = cv2.GaussianBlur(L, (0, 0), max(1.0, 6.0 * k))
+    return L - b1, b1 - b4, b4
+
+
+@register('ref_detail', 'Klarheit wie die Vorlage', 'image', params=[
+    P('fine', 1.0, 0.5, 3.0, 'Feinzeichnung (Schärfe)'),
+    P('mid', 1.0, 0.5, 3.0, 'Klarheit (mittlere Details)'),
+    P('limit', 10.0, 2.0, 30.0, 'höchstens so viel heller/dunkler je Pixel (L), gegen Säume')],
+    desc='Schärfe und Klarheit je Szene so, wie die Vorlage aussieht (vom Abgleich gemessen): zwei Bänder auf der '
+         'Helligkeit, Farbe bleibt, Säume an harten Kanten begrenzt')
+def ref_detail(rgb, p, ctx):
+    gf, gm = float(p['fine']), float(p['mid'])
+    if abs(gf - 1.0) < 1e-3 and abs(gm - 1.0) < 1e-3:
+        return rgb
+    H, W = rgb.shape[:2]
+    lab = cv2.cvtColor(np.ascontiguousarray(np.clip(rgb, 0, 1).astype(np.float32)), cv2.COLOR_RGB2LAB)
+    L = lab[..., 0]
+    f, m, _ = detail_bands(L, W)
+    lim = float(p.get('limit', 10.0))
+    add = np.clip((gf - 1.0) * f + (gm - 1.0) * m, -lim, lim)
+    lab[..., 0] = np.clip(L + add, 0, 100)
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
 
 
 TONE_KEYS = ('L_black', 'L_shadow', 'L_mid', 'L_light', 'L_white', 'a', 'a_spread', 'b', 'b_spread')
@@ -573,6 +648,7 @@ TONE_KEYS = ('L_black', 'L_shadow', 'L_mid', 'L_light', 'L_white', 'a', 'a_sprea
     P('spot', True, label='Lichtkegel ums Gesicht, wenn die Vorlage viel dunkler ist'),
     P('lift', 2.0, 0.0, 30.0, 'höchstens so viel heller als der Clip (L), wenn die Vorlage heller ist'),
     P('spread', 1.35, 1.0, 2.5, 'Tonwerte höchstens so stark spreizen (dunkle Clips aufhellen)'),
+    P('follow', 0.5, 0.0, 1.0, 'Farbe der Vorlage übernehmen (1 = einheitlicher Look über alle Clips)'),
     P('measure_t', -1.0, -1.0, 3600.0, 'Messbild der Clip-Farbe (s ab Blockanfang, -1 = jedes Bild)', anim=False),
     P('own', None, label='Clip-Farbe fest (leer = automatisch messen)', kind='data', anim=False)],
     desc='Licht und Farbe der Vorlage Bild für Bild: Tonkurve in 5 Stufen und Farbe (Lab); die Farbe der Clips wird je '
@@ -584,7 +660,7 @@ def ref_tone(rgb, p, ctx):
     if fx < 0.5 and not dark:
         own = p['own'] or _own_at(p, ctx)
     out = map_tone(rgb, ref, fx, dark, own, float(p['darken']), float(p['white_max']), float(p['flash_max']), bool(p['spot']), float(p.get('lift', 2.0)),
-                   float(p.get('spread', 1.35)))
+                   float(p.get('spread', 1.35)), float(p.get('follow', 0.5)))
     m = (ctx.get('frame_shared') or {}).get('ref_mask')
     if m is not None and m.shape == out.shape[:2] and float(m.max()) > 0:
         out = out * (1.0 - m)[..., None]                       # Balken/Kreisblende bleiben rein schwarz
