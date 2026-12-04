@@ -1,0 +1,14 @@
+S00 B  216 len 47  Gesicht_Quelle x   289 y   310 h  173  Qualitaet 0.73
+S01 C   64 len 20  Gesicht_Quelle x   302 y   288 h  250  Qualitaet 0.10
+S02 M   72 len 19  Gesicht_Quelle x   264 y   190 h   95  Qualitaet 0.30
+S03 C  280 len 19  Gesicht_Quelle x   266 y   244 h  246  Qualitaet 0.04
+S04 B   72 len 20  Gesicht_Quelle x   288 y   258 h  161  Qualitaet 0.26
+S05 D  109 len 20  Gesicht_Quelle x   288 y   216 h  218  Qualitaet 0.39
+S06 B  167 len 38  Gesicht_Quelle x   256 y   311 h  163  Qualitaet 0.49
+S07 D   81 len 18  Gesicht_Quelle x   275 y   196 h  206  Qualitaet 0.48
+S08 M  211 len 20  Gesicht_Quelle x   392 y   194 h  121  Qualitaet 0.19
+S09 D   10 len 19  Gesicht_Quelle x   289 y   278 h  195  Qualitaet 0.21
+S10 M  167 len 19  Gesicht_Quelle x   283 y   177 h  115  Qualitaet 0.28
+S11 C  150 len 20  Gesicht_Quelle x   284 y   255 h  228  Qualitaet 0.09
+S12 B  102 len 20  Gesicht_Quelle x   274 y   253 h  167  Qualitaet 0.89
+S13 D  330 len 36  Gesicht_Quelle x   288 y   404 h  274  Qualitaet 0.25

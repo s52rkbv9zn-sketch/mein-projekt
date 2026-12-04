@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>StarEdit</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="library" class="view">
+  <header class="bar"><div class="brand">✦ StarEdit</div><div class="grow"></div><span class="muted">KI-Videoeditor</span></header>
+  <main class="lib">
+    <section class="card">
+      <h2>Neues Projekt</h2>
+      <div class="row">
+        <input id="np-name" placeholder="Name" value="Mein Edit">
+        <select id="np-size">
+          <option value="1080x1920">TikTok / Reels 9:16</option><option value="1080x1080">Quadrat 1:1</option>
+          <option value="1920x1080">Querformat 16:9</option><option value="1080x1350">Hochformat 4:5</option>
+        </select>
+        <select id="np-fps"><option>30</option><option>60</option><option>24</option><option>25</option><option>50</option></select>
+        <button id="np-go" class="primary">Anlegen</button>
+      </div>
+    </section>
+    <section class="card"><h2>Projekte</h2><div id="proj-list"></div></section>
+    <section class="card"><h2>Papierkorb</h2><div id="trash-list" class="muted">leer</div></section>
+  </main>
+</div>
+
+<div id="editor" class="view hidden">
+  <header class="bar">
+    <button id="back" title="Bibliothek">◀</button>
+    <div class="brand">✦</div><div id="p-name" class="pname"></div>
+    <div class="grow"></div>
+    <button id="undo" title="Rückgängig">↶</button><button id="redo" title="Wiederholen">↷</button>
+    <button id="save-version">Version speichern</button>
+    <button id="export-open" class="primary">Export</button>
+  </header>
+  <div class="work">
+    <aside class="left">
+      <nav class="tabs" data-for="left">
+        <button data-tab="t-media" class="on">Medien</button><button data-tab="t-fx">Effekte</button>
+        <button data-tab="t-tr">Übergänge</button><button data-tab="t-pre">Presets</button>
+      </nav>
+      <div id="t-media" class="tab on">
+        <div class="row"><input id="up-person" placeholder="Wer ist zu sehen? (optional)"><label class="file">Dateien…<input id="up-files" type="file" multiple accept="video/*,image/*,audio/*"></label></div>
+        <div id="up-status" class="muted"></div>
+        <div id="media-list" class="grid"></div>
+      </div>
+      <div id="t-fx" class="tab"><div class="muted">Ziel: ausgewählter Clip – sonst ganzes Video (Farblook).</div><div id="fx-lib"></div></div>
+      <div id="t-tr" class="tab"><div class="muted">Übergang in den ausgewählten Clip.</div><div id="tr-lib" class="chips"></div></div>
+      <div id="t-pre" class="tab"><div id="pre-lib"></div></div>
+    </aside>
+    <section class="center">
+      <div class="stage" id="stage"><figure id="fig-ref" class="hidden"><img id="frame-ref" alt=""><figcaption>Vorlage</figcaption></figure><figure id="fig-edit"><img id="frame" alt=""><figcaption id="cap-edit" class="hidden">Dein Edit</figcaption></figure><video id="vid" class="hidden" playsinline controls></video></div>
+      <div class="transport">
+        <button id="play">▶</button><button id="step-b">⟨</button><button id="step-f">⟩</button>
+        <span id="time" class="mono">0.00 s</span>
+        <input id="scrub" type="range" min="0" max="10" step="0.0333" value="0">
+        <label class="small" title="Vorlage und Edit nebeneinander (Bild für Bild)"><input id="cmp" type="checkbox"> Vergleich</label>
+        <button id="smooth" class="small" title="kleines Vorschau-Video berechnen und flüssig abspielen (mit Ton)">⚡ flüssig</button>
+        <label class="small"><input id="use-video" type="checkbox"> Video</label>
+      </div>
+      <div class="kfbar" id="kfbar">
+        <label class="small" title="An: jedes Ziehen/Zoomen/Drehen im Bild setzt einen Keyframe an der Abspielposition (wie der Keyframe-Modus in Video Star)"><input id="autokey" type="checkbox"> Keyframe-Modus</label>
+        <button id="kf-prev" title="vorheriger Keyframe">⟨◆</button>
+        <button id="kf-add" title="Keyframe hier setzen (Position, Größe, Drehung)">◆ +</button>
+        <button id="kf-del" title="Keyframes hier löschen">◆ −</button>
+        <button id="kf-next" title="nächster Keyframe">◆⟩</button>
+        <button id="kf-reset" title="Bewegung an dieser Stelle zurücksetzen (Mitte, Größe 1, gerade)">⟲</button>
+        <div class="kfstrip" id="kfstrip"></div>
+        <span class="muted small" id="kfhint">Clip wählen · im Bild ziehen = bewegen · Mausrad/2 Finger = Größe · Shift+ziehen = drehen</span>
+      </div>
+      <section class="ai card">
+        <div class="ai-head"><b>KI-Editor</b><span class="muted">beschreibe dein Edit oder eine Änderung</span></div>
+        <textarea id="ai-text" rows="3" placeholder="z. B. „Mach ein smoothes Edit, am Anfang langsam, ab dem Drop dynamisch, kleine Shakes, dunkles scharfes Coloring“ – oder danach: „Weniger Shakes“, „Ändere nur Clip 3“, „Mach den Drop stärker“"></textarea>
+        <div class="row">
+          <select id="ai-song" title="Song"></select><select id="ai-ref" title="Vorlage"></select>
+          <input id="ai-dur" type="number" min="3" max="120" step="1" placeholder="Länge s" style="width:6em">
+          <label class="small" title="Schnitte, Kamera, Unschärfe, Glitch, Licht und Farbe der Vorlage Bild für Bild übernehmen – als Ebenen mit Keyframes"><input id="ai-rebuild" type="checkbox" checked> Vorlage 1:1 nachbauen</label>
+          <button id="ai-create" class="primary">Edit erstellen</button><button id="ai-change">Ändern</button><button id="ai-plan" title="Bauplan der Vorlage: Sekunde → Übergang/Effekt → Keyframes mit Kurven">Bauplan</button>
+        </div>
+        <div id="ai-log" class="log"></div>
+        <div id="versions"></div>
+      </section>
+    </section>
+    <aside class="right"><div id="inspector" class="muted">Clip in der Timeline antippen.</div></aside>
+  </div>
+  <section class="bottom">
+    <div class="tl-tools">
+      <button id="split" title="Teilen am Abspielkopf">✂ Teilen</button><button id="dup">Duplizieren</button><button id="del">Löschen</button>
+      <button id="add-track">+ Spur</button><select id="add-track-kind"><option value="video">Video/Overlay</option><option value="text">Text</option>
+      <option value="audio">Audio</option><option value="adjust">Effekt-Ebene</option></select>
+      <button id="add-text">+ Text</button><button id="add-adjust">+ Effekt-Ebene</button>
+      <label class="small"><input id="snap" type="checkbox" checked> Einrasten</label>
+      <span class="grow"></span><label class="small">Zoom <input id="tl-zoom" type="range" min="20" max="400" value="90"></label>
+      <button id="graph-toggle">Graph</button>
+    </div>
+    <div class="tl-wrap"><canvas id="tl"></canvas></div>
+    <div id="graph" class="graph hidden">
+      <div class="row small"><b id="g-title">Graph-Editor</b><span class="grow"></span>
+        Kurve: <select id="g-curve"></select><button id="g-copy">Kopieren</button><button id="g-paste">Einfügen</button>
+        <button id="g-preset">Als Preset</button></div>
+      <canvas id="gc"></canvas>
+      <div class="muted small">Doppelklick: Keyframe setzen · ziehen: verschieben · Rechtsklick: löschen · Griffe ziehen: Bezier-Kurve</div>
+    </div>
+  </section>
+</div>
+
+<dialog id="export-dlg">
+  <h3>Exportieren</h3>
+  <div class="form">
+    <label>Auflösung <select id="ex-res"><option value="720p">720p</option><option value="1080p" selected>1080p</option><option value="1440p">1440p</option><option value="4k">4K</option></select></label>
+    <label>Bildrate <select id="ex-fps"><option>24</option><option>25</option><option selected>30</option><option>50</option><option>60</option></select></label>
+    <label>Codec <select id="ex-codec"><option value="h264">H.264</option><option value="hevc">HEVC (H.265)</option></select></label>
+    <label>Format <select id="ex-cont"><option value="mp4">MP4</option><option value="mov">MOV</option></select></label>
+    <label>Bitrate <input id="ex-br" placeholder="leer = hohe Qualität (CRF)" ></label>
+  </div>
+  <progress id="ex-prog" max="1" value="0"></progress><div id="ex-msg" class="muted"></div>
+  <div class="row"><button id="ex-go" class="primary">Start</button><button id="ex-cancel">Abbrechen</button><button id="ex-close">Schließen</button></div>
+</dialog>
+<div id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
