@@ -494,7 +494,7 @@ def tone_of(rgb):
     return frame_tone(cv2.resize(np.ascontiguousarray(rgb), (SW, max(8, int(round(SW * H / W)))), interpolation=cv2.INTER_AREA))
 
 
-def map_tone(img, ref, fx, dark, own, darken=2.0, white=92.0, flash_max=88.0, spot=True):
+def map_tone(img, ref, fx, dark, own, darken=2.0, white=92.0, flash_max=88.0, spot=True, lift=2.0, spread=1.35):
     """Licht und Farbe eines eigenen Bildes auf die Werte der Vorlage bringen (ref/own: 5 L-Quantile, a/b Mittel+Streuung)"""
     H, W = img.shape[:2]
     if own is None:
@@ -508,13 +508,13 @@ def map_tone(img, ref, fx, dark, own, darken=2.0, white=92.0, flash_max=88.0, sp
             low = np.full(5, -8.0)
         else:                                                   # sehr dunkle Vorlage-Szene (z. B. Ausblende): folgen
             low = -np.maximum(8.0, qo - qr - 8.0)
-        sh = np.clip(qr - qo, low, 2.0) - darken
+        sh = np.clip(qr - qo, low, lift) - darken                # lift: wie weit heller als der Clip (Vorlage heller)
         sh[0] = float(np.clip(qr[0] - qo[0], -6.0, 8.0))       # leichter Fade im Schwarz
         qr = qo + sh
         qr[4] = min(qr[4], white)
         qr = np.maximum.accumulate(np.clip(qr, 0, 100) + np.arange(5) * 1e-3)
         for j in range(4):                                   # Tonwerte nicht zu stark spreizen (sonst Blöcke/Stufen)
-            qr[j + 1] = min(qr[j + 1], qr[j] + 1.35 * (qo[j + 1] - qo[j]) + 0.5)
+            qr[j + 1] = min(qr[j + 1], qr[j] + spread * (qo[j + 1] - qo[j]) + 0.5)
     elif not dark:
         qr = qr.copy()
         qr[1:] = np.minimum(qr[1:], flash_max)              # Blitze weniger grell
@@ -571,6 +571,8 @@ TONE_KEYS = ('L_black', 'L_shadow', 'L_mid', 'L_light', 'L_white', 'a', 'a_sprea
     P('white_max', 92.0, 50.0, 100.0, 'Lichter höchstens (L)'),
     P('flash_max', 88.0, 50.0, 100.0, 'Blitze höchstens (L)'),
     P('spot', True, label='Lichtkegel ums Gesicht, wenn die Vorlage viel dunkler ist'),
+    P('lift', 2.0, 0.0, 30.0, 'höchstens so viel heller als der Clip (L), wenn die Vorlage heller ist'),
+    P('spread', 1.35, 1.0, 2.5, 'Tonwerte höchstens so stark spreizen (dunkle Clips aufhellen)'),
     P('measure_t', -1.0, -1.0, 3600.0, 'Messbild der Clip-Farbe (s ab Blockanfang, -1 = jedes Bild)', anim=False),
     P('own', None, label='Clip-Farbe fest (leer = automatisch messen)', kind='data', anim=False)],
     desc='Licht und Farbe der Vorlage Bild für Bild: Tonkurve in 5 Stufen und Farbe (Lab); die Farbe der Clips wird je '
@@ -581,7 +583,8 @@ def ref_tone(rgb, p, ctx):
     own = None
     if fx < 0.5 and not dark:
         own = p['own'] or _own_at(p, ctx)
-    out = map_tone(rgb, ref, fx, dark, own, float(p['darken']), float(p['white_max']), float(p['flash_max']), bool(p['spot']))
+    out = map_tone(rgb, ref, fx, dark, own, float(p['darken']), float(p['white_max']), float(p['flash_max']), bool(p['spot']), float(p.get('lift', 2.0)),
+                   float(p.get('spread', 1.35)))
     m = (ctx.get('frame_shared') or {}).get('ref_mask')
     if m is not None and m.shape == out.shape[:2] and float(m.max()) > 0:
         out = out * (1.0 - m)[..., None]                       # Balken/Kreisblende bleiben rein schwarz

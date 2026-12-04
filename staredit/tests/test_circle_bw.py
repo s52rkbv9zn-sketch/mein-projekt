@@ -79,3 +79,17 @@ def test_ref_bars_circle_mask_and_shared_state():
     assert fs['ref_mask'].shape == (H, W) and fs['ref_grid'] is not None
     a = circle_alpha([0.5, 0.5, 0.25, 1], W, H)
     assert a[64, 64] > 0.95 and a[0, 0] < 0.05
+
+
+def test_map_tone_lift_spread_hellt_dunkle_clips_auf():
+    """lift/spread: dunkler Clip, viel hellere Vorlage -> deutlich heller als mit den Standardwerten, Weiß gedeckelt"""
+    import numpy as np
+    from staredit.effects.reference import map_tone, tone_of
+    rng = np.random.RandomState(0)
+    img = np.clip(rng.gamma(2.0, 0.08, (64, 64, 3)), 0, 1).astype(np.float32)
+    own = tone_of(img)
+    ref = [5.0, 35.0, 60.0, 80.0, 95.0, 0.0, 6.0, 0.0, 6.0]
+    std = map_tone(img, ref, 0.0, False, own)
+    up = map_tone(img, ref, 0.0, False, own, darken=-2.0, lift=25.0, spread=1.6)
+    assert up.mean() > std.mean() + 0.03
+    assert tone_of(up)[4] <= 93.0
