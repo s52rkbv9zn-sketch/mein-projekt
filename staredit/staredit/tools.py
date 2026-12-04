@@ -1176,6 +1176,35 @@ class Session:
         c.pop('ai_shot_media', None)
         return {'clip': c['id'], 'media': media, 'src_in': c['src_in']}
 
+    @tool('Bauplan der Vorlage: Szenen mit Kamera-Keyframes (Kurven), jeder Übergang mit allen Bestandteilen in Reihenfolge, '
+          'Effekte in Szenen, Schnitte gegen die Schläge. Schreibt bauplan.json und bauplan.txt ins Projekt', mutates=False)
+    def blueprint(self, beats=True):
+        from . import blueprint as bpm
+        tf = os.path.join(self.dir, 'transfer.json')
+        if not os.path.exists(tf):
+            raise ToolError('Kein Vorlagen-Nachbau in diesem Projekt (erst make/Nachbau ausführen)')
+        with open(tf, encoding='utf-8') as fh:
+            prof = json.load(fh)
+        bt = None
+        if beats:
+            ref = (self.p.get('ai') or {}).get('reference') or next((k for k, v in self.p['media'].items() if v.get('role') == 'reference'), None)
+            m = self.p['media'].get(ref) if ref else None
+            if m and m.get('has_audio'):
+                try:
+                    from .analysis import cached
+                    from .analysis.audio import analyze_music
+                    bt = cached('music', m['path'], analyze_music, os.path.join(self.lib.root, '.analysis')).get('beats')
+                except Exception:
+                    bt = None
+        W, H = self.p['settings']['width'], self.p['settings']['height']
+        bp = bpm.blueprint(prof, beats=bt, w_over_h=W / float(H))
+        txt = bpm.text(bp)
+        with open(os.path.join(self.dir, 'bauplan.json'), 'w', encoding='utf-8') as fh:
+            json.dump(bp, fh, ensure_ascii=False, indent=1)
+        with open(os.path.join(self.dir, 'bauplan.txt'), 'w', encoding='utf-8') as fh:
+            fh.write(txt + '\n')
+        return {'text': txt, 'files': ['bauplan.json', 'bauplan.txt'], 'scenes': len(bp['szenen']), 'transitions': len(bp['übergänge'])}
+
     @tool('Abgleich mit der Vorlage: Edit und Vorlage je Szene messen, Helligkeit und Unschärfe der Vorlage-Ebenen '
           'nachstellen (ein Undo-Schritt je Runde) und daraus für den nächsten Nachbau lernen; rounds 1..3', mutates=False)
     def calibrate(self, rounds=1, scale=0.25):

@@ -107,3 +107,4 @@ progress { width: 100%; margin: 10px 0 4px; }
 #frame.grabbing { cursor: grabbing; }
 #frame { outline: 1px solid #ffffff38; }
 .mdraw { position: absolute; pointer-events: none; z-index: 2; }
+.log pre.plan { white-space: pre-wrap; font-size: 11px; line-height: 1.35; margin: 4px 0; }

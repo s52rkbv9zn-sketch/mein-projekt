@@ -897,4 +897,12 @@ $('#smooth').onclick = async () => {
 };
 $('#vid').addEventListener('timeupdate', () => { const v = $('#vid'); if (!v.dataset.prev || v.classList.contains('hidden')) return; S.T = v.currentTime; $('#time').textContent = S.T.toFixed(2) + ' s'; $('#scrub').value = S.T; drawTimeline(); });
 
+$('#ai-plan').onclick = async () => {
+  try {
+    const r = await tool('blueprint', {});
+    $('#ai-log').innerHTML = ''; logLine('Bauplan (auch als bauplan.txt im Projekt):');
+    $('#ai-log').append(el('pre', { class: 'plan' }, r.text));
+  } catch (e) { /* Meldung kommt von tool() */ }
+};
+
 loadLibrary();

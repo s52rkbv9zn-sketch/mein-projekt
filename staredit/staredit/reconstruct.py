@@ -80,6 +80,34 @@ def _rnd(v, nd):
     return v
 
 
+CAM_CHANNELS = (('x', 2e-4, 6), ('y', 2e-4, 6), ('zoom', 2e-4, 6), ('rotation', 0.01, 4))
+
+
+def curve_camera_keys(ts, P):
+    """Kamera einer Szene wie in Video Star: gemeinsame Keyframe-Zeiten für x, y, Zoom, Drehung mit Kurven
+    (curvefit). Nur wenn das weniger Keyframes braucht als die lineare Ausdünnung und genauso genau ist."""
+    from . import curvefit
+    if len(ts) < 4:
+        return {}
+    tols = [c[1] for c in CAM_CHANNELS]
+    try:
+        idx, cur = curvefit.fit_keys(ts, [P[:, j] for j in range(4)], tols)
+    except Exception:
+        return {}
+    out, n_lin = {}, 0
+    for j, (name, tol, nd) in enumerate(CAM_CHANNELS):
+        lin = linear_keys(ts, P[:, j], tol, nd)
+        n_lin += len(lin['keys']) if isinstance(lin, dict) else 1
+        spec = curvefit.to_keys(ts, P[:, j], idx, cur[j], nd)
+        if curvefit.max_error(ts, P[:, j], spec) > tol * 1.05:
+            return {}
+        if not isinstance(lin, dict):
+            spec = lin                                   # bleibt stehen: fester Wert
+        out[name] = spec
+    n_cur = sum(len(v['keys']) if isinstance(v, dict) else 1 for v in out.values())
+    return out if n_cur < n_lin else {}
+
+
 def hold_keys(ts, vs, tol=0.0, nd=4):
     """Werte je Bild (Licht, Unschärfe, Glitch): Halte-Keys – ein Wert gilt bis zum nächsten Key, Blitze und
     Schwarzbilder bleiben bildgenau. Gleiche Werte hintereinander werden zusammengefasst."""
@@ -136,7 +164,7 @@ def _runs(flags):
     return out
 
 
-def build_tracks(p, prof, reference=None, parts=PARTS, shutter=0.75, learned=None):
+def build_tracks(p, prof, reference=None, parts=PARTS, shutter=0.75, learned=None, curves=True):
     """Spuren des Vorlagen-Nachbaus aus einem Übertragungsprofil anlegen (vorhandene Vorlagen-Spuren werden ersetzt).
     reference: Medien-ID der Vorlage (für die Vergleichsspur). learned: Startwerte aus früheren Abgleichen
     (calibrate.learned_defaults: darken_offset, blur_gain). Gibt eine kurze Zusammenfassung zurück."""
@@ -176,9 +204,9 @@ def build_tracks(p, prof, reference=None, parts=PARTS, shutter=0.75, learned=Non
                 path, cov = [(0.0, 0.0, 1.0, 0.0)] * (a1 - a0), 1.0
             ts = np.arange(a1 - a0) / fps
             P = np.array(path, np.float64)
-            prm = {}
-            for j, (name, tol, nd) in enumerate((('x', 2e-4, 6), ('y', 2e-4, 6), ('zoom', 2e-4, 6), ('rotation', 0.01, 4))):
-                v = linear_keys(ts, P[:, j], tol, nd)
+            prm = curve_camera_keys(ts, P) if curves else {}
+            for j, (name, tol, nd) in enumerate(CAM_CHANNELS):
+                v = prm.get(name) or linear_keys(ts, P[:, j], tol, nd)
                 if isinstance(v, dict) and len(P) >= 2:
                     # über das letzte Bild hinaus weiterlaufen (60 fps: kein Stehenbleiben vor dem Schnitt)
                     v['keys'].append({'t': round((a1 - a0) / fps, 6), 'v': round(float(2 * P[-1, j] - P[-2, j]), nd), 'i': 'linear'})
