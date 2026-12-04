@@ -577,6 +577,11 @@ def look_chroma(lab, ref, follow=1.0, bw=0.0):
     t = 0.5 + 0.5 * k
     # 1) Farbstich entfernen/übernehmen, nur wo Farbe ist (fast graue und dunkle Flächen wie Haare bleiben neutral)
     wc = np.clip(np.hypot(a, b) / 12.0, 0.0, 1.0) * np.clip((lab[..., 0] - 8.0) / 20.0, 0.0, 1.0)
+    # nur Farben in Richtung des Stichs (z. B. lila Licht) – kräftige andere Töne (rote Haare, Kleidung) bleiben
+    cm = float(np.hypot(ma, mb))
+    if cm > 2.0:
+        cosd = (a * ma + b * mb) / (np.maximum(np.hypot(a, b), 1e-3) * cm)
+        wc = wc * np.clip(0.25 + 0.75 * cosd, 0.0, 1.0)
     da, db = t * (ref[5] - ma), t * (ref[7] - mb)
     na, nb = a + da * wc, b + db * wc
     # 2) Sättigung um Grau (nicht um den Stich) auf die der Vorlage
