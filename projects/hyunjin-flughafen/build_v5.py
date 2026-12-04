@@ -36,6 +36,7 @@ SLOTS = [(H03, 0.30, 'mittelnah, Bühne'),
 WEAK = [(1.55, 2.05), (2.85, 3.2), (4.15, 4.5), (4.9, 5.3), (5.55, 5.9)]
 GAIN = None
 BRIGHT = None
+VEL = None          # zusätzlicher Vorwärts-Zoom je Bild (Runde 1, Bild 0–180), aus der Bewegungs-Messung nachgeregelt
 
 
 def ft(f):
@@ -152,13 +153,41 @@ def camera_r1(p, args):
             env = np.where(m, (1 - np.clip(u, 0, 0.55) / 0.55) ** 3, 0.0)
             z *= 1 + A * env
             ph1 = rng.uniform(0, 2 * np.pi)
-            sh = np.where(m, np.exp(-np.clip(u, 0, None) / 0.12), 0.0)
+            tau = 0.12 * float(np.clip(gb, 1.0, 2.5))                                     # ruhige Stellen: Shake klingt langsamer ab
+            sh = np.where(m, np.exp(-np.clip(u, 0, None) / tau), 0.0)
             x += a_sh * sh * np.sin(2 * np.pi * 9 * u + ph1)
             y += a_sh * sh * np.cos(2 * np.pi * 7 * u + ph1)
             r += 0.5 * (a_sh / 0.006) * sh * np.sin(2 * np.pi * 6 * u + ph1)
+        # zu ruhige Bilder: Zoom nach vorn, der zum Schnitt hin schneller wird (Geschwindigkeit je Bild aus --vel)
+        if VEL is not None:
+            fi = np.clip(np.round(ta * FPS).astype(int), 0, len(VEL) - 1)
+            cp = np.cumprod(1.0 + VEL[fi])
+            z *= 1.0 + 0.25 * np.tanh((cp - 1.0) / 0.25)          # weich begrenzt, kein Hängenbleiben
         T += list(ta); X += list(x); Y += list(y); Z += list(z); R += list(r)
         e['on'] = False
     return np.array(T), np.array(X), np.array(Y), np.array(Z), np.array(R)
+
+
+def vel_update(edit, used, ref_stats=None, k=0.0012):
+    """Fehlbetrag der Bildänderung je Bild (Vorlage − Edit, beide Runden gemittelt) → Zoom-Geschwindigkeit, aufsummiert
+    über die Läufe (I-Regler). Schnittbilder zählen nicht (Inhaltssprung)."""
+    from messen import stats
+    rd = np.load(ref_stats)[1] if ref_stats else stats(REF)[1]
+    ed = stats(edit)[1]
+    n = F_OUT
+    def both(v):
+        o = v[:n].astype(float).copy()
+        o[F_IN:n] = 0.5 * (v[F_IN:n] + v[F_IN + LOOP:n + LOOP])
+        return o
+    dfc = both(rd) - both(ed)
+    for c in CUTS:
+        dfc[max(0, c - 1):c + 2] = 0.0
+    kg = np.exp(-0.5 * (np.arange(-4, 5) / 1.5) ** 2)
+    dfc = np.convolve(np.pad(dfc, 4, mode='edge'), kg / kg.sum(), mode='valid')
+    old = np.array(json.load(open(used))) if os.path.exists(used) else np.zeros(n)
+    v = np.clip(old + k * dfc, 0.0, 0.012)
+    json.dump(v.tolist(), open(used, 'w'))
+    return v
 
 
 # ------------------------------------------------------------------ Aufbau
@@ -316,6 +345,9 @@ if __name__ == '__main__':
     ap.add_argument('--spread', type=float, default=1.6)
     ap.add_argument('--drift', type=float, default=0.003)
     ap.add_argument('--no-render', action='store_true')
+    ap.add_argument('--gain-fix', action='store_true', help='Stoß-Gewinn aus gain_used_v5.json unverändert übernehmen')
+    ap.add_argument('--vel', help='letzter Edit (mp4): Vorwärts-Zoom je Bild aus dem Bewegungs-Fehlbetrag nachregeln')
+    ap.add_argument('--ref-stats', help='npy mit YAVG/YDIF der Vorlage je Bild (sonst neu gemessen)')
     ap.add_argument('--bright', help='bloecke.json einer Messung: Helligkeit je Fenster nachregeln')
     ap.add_argument('--gain', help='bloecke.json einer Messung: Stöße je Stelle nachregeln (beide Runden gemittelt)')
     a = ap.parse_args()
@@ -330,6 +362,10 @@ if __name__ == '__main__':
         old = np.array(json.load(open(gu))) if os.path.exists(gu) else np.array([1.35 if any(a0 <= x <= a1 for a0, a1 in WEAK) else 1.0 for x in tt - 1 / 6.0])
         GAIN = np.clip(rr * old[:len(rr)], 0.4, 3.0)
         json.dump(GAIN.tolist(), open(gu, 'w'))
+    if a.gain_fix:
+        GAIN = np.array(json.load(open(os.path.join(os.path.dirname(os.path.abspath(a.out)), 'gain_used_v5.json'))))
+    if a.vel:
+        VEL = vel_update(a.vel, os.path.join(os.path.dirname(os.path.abspath(a.out)), 'vel_used_v5.json'), a.ref_stats)
     if a.bright:
         bl = json.load(open(a.bright))
         t = np.array(bl['t']) + 1 / 6.0
@@ -340,10 +376,10 @@ if __name__ == '__main__':
             return np.where(tt >= T_IN, 0.5 * (np.interp(tt, t, v) + np.interp(tt + T_LOOP, t, v)), np.interp(tt, t, v))
         m = np.clip(both(bl['yavg_edit']) / 255.0, 0.03, 0.97)
         r = both(bl['yavg_ref']) / np.maximum(both(bl['yavg_edit']), 1.0)
-        g = np.clip(np.log(m) / np.log(np.clip(r * m, 0.02, 0.98)), 0.75, 1.4)
+        g = np.clip((np.log(m) / np.log(np.clip(r * m, 0.02, 0.98))) ** 1.6, 0.7, 1.6)   # Gamma wirkt schwächer als im Mittelwert-Modell
         bu = os.path.join(os.path.dirname(os.path.abspath(a.out)), 'bright_used_v5.json')
         old = np.array(json.load(open(bu))) if os.path.exists(bu) else np.ones(len(g))
-        BRIGHT = np.clip(g * old[:len(g)], 0.6, 1.8)
+        BRIGHT = np.clip(g * old[:len(g)], 0.5, 2.2)
         json.dump(BRIGHT.tolist(), open(bu, 'w'))
     lib, pid, p = build(a)
     print('Projekt', pid)
