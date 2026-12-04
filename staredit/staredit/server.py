@@ -1,14 +1,14 @@
 """Web-Oberfläche: kleiner HTTP-Server (nur Python-Standardbibliothek) mit JSON-API für Projekte, Werkzeuge, Vorschau,
 KI-Agent, Export und Dateien. Start:  python -m staredit serve  ->  http://127.0.0.1:8765"""
 import io
-from email.parser import BytesParser
-from email.policy import default as email_policy
 import json
 import glob
 import hashlib
 import mimetypes
+import queue
 import os
 import re
+import shutil
 import threading
 import time
 import traceback
@@ -35,6 +35,80 @@ class App:
         self.jobs = {}
         self.lock = threading.RLock()
         self.renderers = {}
+        self.prep_q = queue.Queue()                     # Verarbeitung nach dem Import: nacheinander, nie alles auf einmal
+        self.prep_jobs = {}                             # (pid, mid) -> Job-ID
+        for _ in range(2):
+            threading.Thread(target=self._prep_worker, daemon=True).start()
+
+    # ------------------------------------------------------------ Verarbeitung nach dem Import
+    def prepare(self, pid, mid):
+        """Vorschau-Kopie (große Videos) und Vorlagen-Analyse (Vorlagen) im Hintergrund; gibt Job-ID oder None"""
+        s = self.session(pid)
+        m = s.p['media'].get(mid) or {}
+        from .media import needs_proxy
+        todo = []
+        if needs_proxy(m) and not (m.get('proxy') and os.path.exists(m['proxy'].get('path', ''))):
+            todo.append('proxy')
+        if m.get('role') == 'reference' and m.get('kind') == 'video':
+            todo.append('reference')
+        if not todo:
+            return None
+        key = (pid, mid)
+        old = self.jobs.get(self.prep_jobs.get(key) or '')
+        if old and old['status'] in ('wartet', 'läuft'):
+            return old['id']
+        jid = uuid.uuid4().hex[:10]
+        job = {'id': jid, 'kind': 'prepare', 'status': 'wartet', 'log': [], 'progress': 0.0, 'result': None, 'error': None,
+               'cancel': threading.Event(), 'started': time.time(), 'media': mid, 'name': m.get('name'), 'steps': todo, 'pid': pid}
+        self.jobs[jid] = job
+        self.prep_jobs[key] = jid
+        self.prep_q.put(job)
+        return jid
+
+    def _prep_worker(self):
+        while True:
+            job = self.prep_q.get()
+            try:
+                self._prepare_run(job)
+                job['status'] = 'fertig'
+            except Exception as e:
+                job['status'] = 'abgebrochen' if job['cancel'].is_set() else 'fehler'
+                job['error'] = '%s: %s' % (type(e).__name__, e)
+                job['log'].append(traceback.format_exc()[-800:])
+            finally:
+                job['progress'] = 1.0 if job['status'] == 'fertig' else job['progress']
+
+    def _prepare_run(self, job):
+        if job['cancel'].is_set():
+            raise RuntimeError('abgebrochen')
+        job['status'] = 'läuft'
+        s = self.session(job['pid'])
+        m = dict(s.p['media'].get(job['media']) or {})
+        if not m:
+            raise KeyError('Medium entfernt')
+        steps, res = job['steps'], {}
+        for i, st in enumerate(steps):
+            def prog(f, i=i):
+                job['progress'] = (i + max(0.0, min(1.0, f))) / len(steps)
+            if st == 'proxy':
+                job['log'].append('Vorschau-Kopie (720p) wird erstellt')
+                from .media import make_proxy
+                os.makedirs(os.path.join(s.dir, 'cache'), exist_ok=True)
+                px = make_proxy(m, os.path.join(s.dir, 'cache', 'proxy_%s.mp4' % job['media']), progress=prog, cancel=job['cancel'])
+                with s.lock:
+                    if job['media'] in s.p['media']:
+                        s.p['media'][job['media']]['proxy'] = px
+                        s.dirty = True
+                        s.lib.autosave(s.p)
+                res['proxy'] = True
+            elif st == 'reference':
+                job['log'].append('Vorlage wird analysiert (Schnitte, Bewegung, Effekte)')
+                from .analysis import cached
+                from .analysis.reference import analyze_reference
+                prof = cached('reference', m['path'], analyze_reference, os.path.join(s.lib.root, '.analysis'),
+                              progress=lambda d, t=None: prog(d if t is None else d / max(t, 1)))
+                res['reference'] = {'cuts': len(prof.get('cuts') or []), 'duration': prof.get('duration')}
+        job['result'] = res
 
     def session(self, pid):
         with self.lock:
@@ -222,6 +296,10 @@ def make_handler(app):
                         if not str(q.get('v', '')).isdigit():
                             raise ValueError('Versionsnummer fehlt (?v=1)')
                         return self.send_json({'project': app.lib.load_version(pid, int(q['v']))})
+                m = re.match(r'^/api/p/(\w+)/prepare$', path)          # laufende Verarbeitung nach dem Import
+                if m:
+                    return self.send_json({'jobs': [{k: v for k, v in j.items() if k != 'cancel'} for j in list(app.jobs.values())
+                                                     if j.get('kind') == 'prepare' and j.get('pid') == m.group(1)]})
                 m = re.match(r'^/api/jobs/(\w+)$', path)
                 if m:
                     j = app.jobs.get(m.group(1))
@@ -308,13 +386,66 @@ def make_handler(app):
                     return self.upload(s)
                 if act == 'upload/start':
                     b = self.body()
-                    return self.send_json(uploads.start(s.dir, b.get('name'), b.get('size'), person=b.get('person') or None))
+                    fp, role, person = b.get('fp') or None, b.get('role') or None, b.get('person') or None
+                    if fp:                                   # schon vorhanden? dann gar nicht hochladen
+                        known = next((k for k, v in s.p['media'].items() if v.get('fp') == fp), None)
+                        path = s.p['media'][known]['path'] if known else app.lib.find_media(fp)
+                        if path:
+                            res = s.call('import_media', path=path, person=person, name=b.get('name'), role=role, fp=fp)
+                            res['skipped_upload'] = True
+                            res['prepare'] = app.prepare(s.p['id'], res['media'])
+                            return self.send_json({'exists': True, 'imported': [res], 'project': s.p}, lock=s.lock)
+                    return self.send_json(uploads.start(s.dir, b.get('name'), b.get('size'), fp=fp, person=person, role=role))
+                if act == 'uploads':                         # unfertige Uploads (zum Fortsetzen)
+                    return self.send_json({'pending': uploads.pending(s.dir)})
                 m2 = re.match(r'^upload/([0-9a-f]{16})/finish$', act)
                 if m2:
                     dst, info = uploads.finish(s.dir, m2.group(1))
-                    with app.lock:
-                        res = s.call('import_media', path=dst, person=info.get('person'), name=info['name'])
+                    res = self._import_file(s, dst, info)
                     return self.send_json({'imported': [res], 'project': s.p}, lock=s.lock)
+                if act == 'import_url':                      # Link (Dropbox, Google Drive, OneDrive, direkte Datei)
+                    b = self.body()
+                    urls = b.get('urls') or ([b['url']] if b.get('url') else [])
+                    if not urls or not all(isinstance(x, str) for x in urls):
+                        raise ValueError('url fehlt')
+                    for x in urls:
+                        uploads.direct_url(x)                # gesperrte/ungültige Links sofort melden
+                    meta = {'person': b.get('person') or None, 'role': b.get('role') or None}
+
+                    def run(job):
+                        out = []
+                        for i, x in enumerate(urls):
+                            job['log'].append('Lade %d/%d' % (i + 1, len(urls)))
+
+                            def prog(got, total, i=i):
+                                job['progress'] = (i + (got / total if total else 0)) / len(urls)
+                                job['bytes'] = got
+                            dst, info = uploads.download(s.dir, x, progress=prog, cancel=job['cancel'], **meta)
+                            out.append(self._import_file(s, dst, info))
+                        return {'imported': out}
+                    return self.send_json({'job': app.job('import_url', run)})
+                if act == 'import_dir':                      # Ordner/Datei auf dem Rechner, auf dem StarEdit läuft: ohne Kopie
+                    b = self.body()
+                    files = []
+                    for x in (b.get('paths') or [b.get('path')]):
+                        files += uploads.scan_dir(x or '', recursive=b.get('recursive', True))
+                    if not files:
+                        raise ValueError('keine Mediendateien gefunden')
+
+                    def run(job):
+                        out, errs = [], []
+                        for i, f in enumerate(files):
+                            job['progress'] = i / len(files)
+                            try:
+                                out.append(self._import_file(s, f, {'name': os.path.basename(f), 'person': b.get('person') or None,
+                                                                    'role': b.get('role') or None}, own=False))
+                            except ToolError as e:
+                                errs.append('%s: %s' % (os.path.basename(f), e))
+                        return {'imported': out, 'errors': errs}
+                    return self.send_json({'job': app.job('import_dir', run)})
+                if act == 'prepare':                         # Verarbeitung (neu) anstoßen
+                    b = self.body()
+                    return self.send_json({'jobs': {mid: app.prepare(s.p['id'], mid) for mid in (b.get('media') or list(s.p['media']))}})
                 if act in ('ai/create', 'ai/instruct'):
                     b = self.body()
                     from .ai.agent import EditAgent
@@ -439,33 +570,114 @@ def make_handler(app):
             except Exception as e:
                 return self.fail('%s: %s' % (type(e).__name__, e), 500)
 
+        def _import_file(self, s, path, info, own=True):
+            """Datei ins Projekt aufnehmen; gleicher Inhalt schon da: neue Datei wieder löschen (own=True). Danach
+            Vorschau-Kopie/Vorlagen-Analyse im Hintergrund."""
+            with app.lock:
+                res = s.call('import_media', path=path, person=info.get('person'), name=info.get('name'), role=info.get('role'),
+                             fp=info.get('fp'))
+            if res.get('duplicate') and own and os.path.abspath(res['path']) != os.path.abspath(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            res['prepare'] = app.prepare(s.p['id'], res['media'])
+            return res
+
         def upload(self, s):
+            """klassischer Formular-Upload (multipart), gestreamt: Dateien gehen in 1-MB-Portionen direkt auf die Platte"""
             ctype = self.headers.get('Content-Type', '')
-            if not ctype.startswith('multipart/form-data'):
+            m = re.search(r'boundary="?([^";]+)"?', ctype)
+            if not ctype.startswith('multipart/form-data') or not m:
                 return self.fail('Upload erwartet multipart/form-data')
             n = int(self.headers.get('Content-Length') or 0)
-            if n > 2 << 30:
-                return self.fail('Datei zu groß')
-            raw = self.rfile.read(n)
-            msg = BytesParser(policy=email_policy).parsebytes(b'Content-Type: ' + ctype.encode('latin-1') + b'\r\n\r\n' + raw)
-            person, files = None, []
-            for part in msg.iter_parts():
-                field = part.get_param('name', header='content-disposition')
-                if field == 'person':
-                    person = (part.get_payload(decode=True) or b'').decode('utf-8').strip() or None
-                elif field == 'file' and part.get_filename():
-                    files.append((part.get_filename(), part.get_payload(decode=True) or b''))
-            os.makedirs(os.path.join(s.dir, 'media'), exist_ok=True)
+            free = shutil.disk_usage(s.dir).free
+            if n > free - (256 << 20):
+                return self.fail('Zu wenig Speicherplatz: %.0f MB frei' % (free / 1e6))
+            fields, files = {}, []
+            for name, filename, dst, value in _multipart_stream(self.rfile, n, m.group(1).encode('latin-1'),
+                                                                lambda fn: uploads.media_name(s.dir, fn)):
+                if filename:
+                    files.append((filename, dst))
+                else:
+                    fields[name] = value
             res = []
-            for name, data in files:
-                name = os.path.basename(name)
-                dst = os.path.join(s.dir, 'media', '%s_%s' % (uuid.uuid4().hex[:6], re.sub(r'[^\w.\-]+', '_', name)))
-                with open(dst, 'wb') as f:
-                    f.write(data)
-                with app.lock:
-                    res.append(s.call('import_media', path=dst, person=person, name=name))
+            for filename, dst in files:
+                res.append(self._import_file(s, dst, {'name': os.path.basename(filename), 'person': fields.get('person') or None,
+                                                       'role': fields.get('role') or None}))
             return self.send_json({'imported': res, 'project': s.p}, lock=s.lock)
     return H
+
+
+def _multipart_stream(rfile, length, boundary, dest_for):
+    """multipart/form-data lesen, ohne den Körper im Speicher zu halten. Liefert (feld, dateiname, pfad, wert):
+    Dateien werden nach dest_for(dateiname) geschrieben, Textfelder (max. 64 KB) als wert zurückgegeben."""
+    delim = b'\r\n--' + boundary
+    buf, left = b'\r\n', length
+    BLK = 1 << 20
+
+    def fill():
+        nonlocal buf, left
+        if left <= 0:
+            return False
+        data = rfile.read(min(BLK, left))
+        if not data:
+            left = 0
+            return False
+        left -= len(data)
+        buf += data
+        return True
+    while delim not in buf and fill():                       # Anfang
+        pass
+    i = buf.find(delim)
+    if i < 0:
+        raise ValueError('Formular-Upload unvollständig')
+    buf = buf[i + len(delim):]
+    while True:
+        while len(buf) < 2 and fill():
+            pass
+        if buf.startswith(b'--'):
+            return
+        while b'\r\n\r\n' not in buf:
+            if not fill():
+                raise ValueError('Formular-Upload unvollständig')
+            if len(buf) > 65536:
+                raise ValueError('Formular-Kopf zu groß')
+        head, buf = buf.split(b'\r\n\r\n', 1)
+        hd = head.decode('utf-8', 'replace')
+        name = (re.search(r'name="([^"]*)"', hd) or [None, ''])[1]
+        fm = re.search(r'filename="([^"]*)"', hd)
+        filename = fm.group(1) if fm else None
+        out = open(dest_for(filename), 'wb') if filename else None
+        val = bytearray()
+        try:
+            while True:
+                j = buf.find(delim)
+                if j >= 0:
+                    part, buf = buf[:j], buf[j + len(delim):]
+                else:
+                    keep = len(delim) + 2
+                    part, buf = buf[:-keep] if len(buf) > keep else b'', buf[-keep:] if len(buf) > keep else buf
+                if out:
+                    out.write(part)
+                elif len(val) < 65536:
+                    val += part
+                if j >= 0:
+                    break
+                if not fill():
+                    raise ValueError('Formular-Upload unvollständig')
+        except Exception:
+            if out:
+                out.close()
+                os.remove(out.name)
+            raise
+        if out:
+            out.close()
+            yield name, filename, out.name, None
+        else:
+            yield name, None, None, bytes(val).decode('utf-8', 'replace')
+        if buf.startswith(b'\r\n'):
+            buf = buf[2:]
 
 
 def serve(lib=None, host='127.0.0.1', port=8765):

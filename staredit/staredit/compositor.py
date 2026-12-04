@@ -59,7 +59,7 @@ class Renderer:
         key = (clip['id'], clip['media'], dw, dh)
         r = self.readers.get(key)
         if r is None:
-            r = open_reader(media, (dw, dh), crop=crop, dedupe=media.get('dedupe', True))
+            r = open_reader(media, (dw, dh), crop=crop, dedupe=media.get('dedupe', True), preview=self.preview)
             self.readers[key] = r
             while len(self.readers) > self.max_readers:
                 _, old = self.readers.popitem(last=False)

@@ -390,7 +390,23 @@ class Session:
         return s
 
     @tool('Medium (Video, Bild, Audio) in das Projekt aufnehmen; person = wer darauf zu sehen ist (vom Nutzer benannt)')
-    def import_media(self, path, person=None, name=None):
+    def import_media(self, path, person=None, name=None, role=None, fp=None):
+        from .uploads import content_id
+        if role not in (None, 'reference', 'clip', 'song'):
+            raise ToolError('role: reference, clip oder song')
+        try:
+            fp = fp or content_id(path)
+        except OSError as e:
+            raise ToolError('Datei nicht lesbar: %s' % e)
+        same = next((k for k, m in self.p['media'].items() if m.get('fp') == fp), None)
+        if same:                                        # gleicher Inhalt schon im Projekt: nichts doppelt aufnehmen
+            m = self.p['media'][same]
+            if person and person not in m.setdefault('tags', {}).setdefault('person', []):
+                m['tags']['person'].append(person)
+            if role and not m.get('role'):
+                m['role'] = role
+            return {'media': same, 'kind': m['kind'], 'duration': m['duration'], 'width': m.get('width'), 'height': m.get('height'),
+                    'fps': m.get('fps'), 'has_audio': m.get('has_audio'), 'duplicate': True, 'path': m['path']}
         try:
             info = probe(path)
         except MediaError as e:
@@ -399,9 +415,12 @@ class Session:
         info['name'] = name or info['name']
         info['tags'] = {'person': [person] if isinstance(person, str) else (person or [])}
         info['imported'] = model.now()
+        info['fp'] = fp
+        if role:
+            info['role'] = role
         self.p['media'][mid] = info
         return {'media': mid, 'kind': info['kind'], 'duration': info['duration'], 'width': info.get('width'), 'height': info.get('height'),
-                'fps': info.get('fps'), 'has_audio': info.get('has_audio')}
+                'fps': info.get('fps'), 'has_audio': info.get('has_audio'), 'size_bytes': info.get('size_bytes')}
 
     @tool('Medium neu einlesen (Datei wurde ersetzt, z. B. Ton der Vorlage neu herausgezogen): Länge usw. aktualisieren')
     def refresh_media(self, media):

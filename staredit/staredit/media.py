@@ -484,10 +484,60 @@ def ai_interpolate(a, b, u):
     return rife.interpolate(a, b, float(u))
 
 
-def open_reader(info, size, crop=None, dedupe=True):
+PROXY_SIDE = 720                     # kürzere Seite der Vorschau-Kopie
+
+
+def needs_proxy(info):
+    """große oder schwer zu dekodierende Videos (4K, HEVC/ProRes, hohe Bitrate) bekommen eine kleine Vorschau-Kopie"""
+    if info.get('kind') != 'video':
+        return False
+    short = min(info.get('width') or 0, info.get('height') or 0)
+    br = 8 * (info.get('size_bytes') or 0) / max(info.get('duration') or 1, 1e-3)
+    return short > 1.25 * PROXY_SIDE or br > 25e6 or (info.get('codec') or '') in ('hevc', 'prores', 'vp9', 'av1')
+
+
+def make_proxy(info, out, progress=None, cancel=None):
+    """Vorschau-Kopie: kürzere Seite 720, gleiche Bildrate und Länge (Bildnummern bleiben gleich), Schlüsselbild alle
+    10 Bilder (schnelles Springen), ohne Ton. Streamt über ffmpeg, braucht kaum Speicher."""
+    w, h = info['width'], info['height']
+    k = min(1.0, PROXY_SIDE / float(min(w, h)))
+    pw, ph = max(2, int(round(w * k / 2)) * 2), max(2, int(round(h * k / 2)) * 2)
+    tmp = out + '.tmp.mp4'
+    cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', info['path'], '-an', '-sn', '-vf', 'scale=%d:%d:flags=bicubic' % (pw, ph),
+           '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-g', '10', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough',
+           '-progress', 'pipe:1', tmp]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    dur = max(info.get('duration') or 1.0, 1e-3)
+    try:
+        for line in proc.stdout:
+            if cancel is not None and cancel.is_set():
+                proc.kill()
+                raise MediaError('abgebrochen')
+            if line.startswith('out_time_us=') and progress:
+                try:
+                    progress(min(1.0, int(line.split('=')[1]) / 1e6 / dur))
+                except ValueError:
+                    pass
+        proc.wait()
+        if proc.returncode != 0:
+            raise MediaError('Vorschau-Kopie fehlgeschlagen: %s' % proc.stderr.read()[-300:])
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    os.replace(tmp, out)
+    return {'path': out, 'width': pw, 'height': ph}
+
+
+def open_reader(info, size, crop=None, dedupe=True, preview=False):
     if info['kind'] == 'image':
         return ImageReader(info['path'], size, info)
     if info['kind'] == 'video':
+        px = info.get('proxy')
+        if preview and px and os.path.exists(px.get('path', '')) and max(size) <= max(px['width'], px['height']) * 1.05:
+            k = px['width'] / float(info['width'])           # Bildbereich in Kopie-Pixeln
+            pcrop = [v * k for v in crop] if crop else None
+            pinfo = dict(info, path=px['path'], width=px['width'], height=px['height'])
+            return VideoReader(px['path'], size, crop=pcrop, info=pinfo, dedupe=dedupe)
         return VideoReader(info['path'], size, crop=crop, info=info, dedupe=dedupe)
     raise MediaError('%s hat kein Bild' % info.get('name'))
 

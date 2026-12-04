@@ -19,6 +19,17 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+def _link_or_copy(src, dst):
+    """feste Verknüpfung statt Kopie (kein doppelter Speicher); nur Dateien, die sich nie ändern (Medien)"""
+    if os.sep + 'media' + os.sep in src:
+        try:
+            os.link(src, dst)
+            return dst
+        except OSError:
+            pass
+    return shutil.copy2(src, dst)
+
+
 def read_json(path):
     with open(path, encoding='utf-8') as f:
         return json.load(f)
@@ -126,11 +137,26 @@ class Library:
         q['id'] = model.new_id('p')
         q['name'] = name or (p['name'] + ' (Kopie)')
         q['created'] = model.now()
-        shutil.copytree(self.path(pid), self.path(q['id']), ignore=shutil.ignore_patterns('renders', 'cache', 'autosave.json'))
+        shutil.copytree(self.path(pid), self.path(q['id']), ignore=shutil.ignore_patterns('renders', 'cache', 'autosave.json', 'uploads'),
+                        copy_function=_link_or_copy)          # große Medien nicht kopieren, sondern verlinken
         os.makedirs(os.path.join(self.path(q['id']), 'renders'), exist_ok=True)
         os.makedirs(os.path.join(self.path(q['id']), 'cache'), exist_ok=True)
         self.save(q)
         return q['id']
+
+    def find_media(self, fp):
+        """Datei mit diesem Inhalts-Fingerabdruck in irgendeinem Projekt der Bibliothek (Pfad) oder None"""
+        if not fp:
+            return None
+        for e in self.list_projects():
+            try:
+                p = read_json(os.path.join(self.path(e['id']), 'project.json'))
+            except Exception:
+                continue
+            for m in (p.get('media') or {}).values():
+                if m.get('fp') == fp and os.path.exists(m.get('path', '')):
+                    return m['path']
+        return None
 
     def delete(self, pid):
         """in den Papierkorb (wiederherstellbar)"""
