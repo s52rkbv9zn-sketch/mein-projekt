@@ -60,6 +60,7 @@ def main(argv=None):
     a.add_argument('--no-check', action='store_true')
     a.add_argument('--ki', action='store_true', help='KI-Zwischenbilder (RIFE) im Export')
     a.add_argument('--no-compare', action='store_true', help='keinen Vergleich mit der Vorlage am Ende')
+    a.add_argument('--no-verify', action='store_true', help='ohne Render-Prüfung/Korrektur am Ende')
     a.add_argument('--no-calibrate', action='store_true', help='ohne Abgleich-Runde (Helligkeit/Unschärfe gegen die Vorlage)')
     a = sub.add_parser('calibrate', help='Edit gegen die Vorlage abgleichen und nachstellen (lernt für den nächsten Nachbau)')
     a.add_argument('pid')
@@ -71,6 +72,11 @@ def main(argv=None):
     a.add_argument('--image', help='Vergleichsbild speichern')
     a = sub.add_parser('bauplan', help='Bauplan der Vorlage (Sekunde -> Effekt -> Keyframes) eines Nachbau-Projekts')
     a.add_argument('pid')
+    a = sub.add_parser('pruefen', help='fertiges Video gegen die Vorlage prüfen (Effekte an der richtigen Stelle?), --fix korrigiert')
+    a.add_argument('pid')
+    a.add_argument('--fix', action='store_true')
+    a.add_argument('--rounds', type=int, default=1)
+    a.add_argument('--video', help='schon gerendertes Video prüfen')
     a = sub.add_parser('join', help='Teile eines Videos verbinden (z. B. lange Vorlage in mehreren Uploads)')
     a.add_argument('out')
     a.add_argument('parts', nargs='+')
@@ -146,6 +152,11 @@ def main(argv=None):
         elif args.cmd == 'bauplan':
             s = Session.open(lib, args.pid)
             print(s.call('blueprint')['text'])
+        elif args.cmd == 'pruefen':
+            s = Session.open(lib, args.pid)
+            res = s.call('verify_edit', fix=args.fix, rounds=args.rounds, path=args.video)
+            s.save()
+            print(res['text'])
         elif args.cmd == 'join':
             from .media import join_videos, probe
             p = join_videos(args.parts, args.out)
@@ -276,6 +287,20 @@ def make(lib, args):
                       image=os.path.splitext(rep['path'])[0] + '_vergleich.jpg')
         log('Vergleich mit der Vorlage: ' + summary_de(cmp))
         result['compare'] = {k: v for k, v in cmp.items() if k != 'cuts'}
+    if ref_path and os.path.exists(tf) and not getattr(args, 'no_verify', False):
+        try:                                           # Render-Prüfung: Effekte sichtbar und an der richtigen Stelle?
+            vr = s.call('verify_edit', fix=True, rounds=1, path=rep['path'])
+            log(vr['text'].split('\n')[0])
+            if vr['fixes']:
+                s.save()
+                log('Korrekturen übernommen (%d), Export neu' % len(vr['fixes']))
+                rep = export(s.p, args.out, es, progress=prog, project_dir=s.dir)
+            pfile = os.path.splitext(rep['path'])[0] + '_pruefung.txt'
+            with open(pfile, 'w', encoding='utf-8') as fh:
+                fh.write(vr['text'] + '\n')
+            result['pruefung'] = {'datei': pfile, 'score': vr['score'], 'fehler': vr['errors'], 'korrekturen': len(vr['fixes'])}
+        except Exception as e:
+            log('Render-Prüfung nicht möglich: %s' % e)
     if os.path.exists(tf):
         try:
             bp = s.call('blueprint')

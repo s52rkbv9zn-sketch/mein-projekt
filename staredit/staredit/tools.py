@@ -253,7 +253,7 @@ def _bake_time(c, t0, t1, media_dur, rate=30.0):
 
 
 # Werkzeuge, die lange laufen und ihre Änderungen selbst (über bulk) unter der Sperre machen
-UNLOCKED_TOOLS = {'calibrate'}
+UNLOCKED_TOOLS = {'calibrate', 'verify_edit'}
 
 
 class Session:
@@ -1204,6 +1204,23 @@ class Session:
         with open(os.path.join(self.dir, 'bauplan.txt'), 'w', encoding='utf-8') as fh:
             fh.write(txt + '\n')
         return {'text': txt, 'files': ['bauplan.json', 'bauplan.txt'], 'scenes': len(bp['szenen']), 'transitions': len(bp['übergänge'])}
+
+    @tool('Render-Prüfung gegen die Vorlage: fertiges Video mit derselben Analyse messen und je Übergang/Bestandteil melden, '
+          'ob er fehlt, zu früh/spät, zu kurz/lang, zu schwach/stark, falsche Art/Richtung ist oder der Clip falsch wechselt; '
+          'fix=true korrigiert die Vorlage-Ebenen und behält das nur, wenn das neue Render besser passt (rounds 1..3); '
+          'path = schon gerendertes Video (sonst wird klein gerendert)', mutates=False)
+    def verify_edit(self, fix=False, rounds=1, path=None):
+        from . import verify as vf
+        try:
+            rep = vf.verify_and_fix(self, rounds=max(1, min(3, int(rounds))), fix_errors=bool(fix), edit_path=path)
+        except ValueError as e:
+            raise ToolError(str(e))
+        txt = vf.text(rep)
+        with open(os.path.join(self.dir, 'pruefung.json'), 'w', encoding='utf-8') as fh:
+            json.dump(rep, fh, ensure_ascii=False, indent=1)
+        with open(os.path.join(self.dir, 'pruefung.txt'), 'w', encoding='utf-8') as fh:
+            fh.write(txt + '\n')
+        return {'text': txt, 'score': rep['score'], 'errors': rep['fehler'], 'fixes': rep['korrekturen'], 'history': rep['verlauf']}
 
     @tool('Abgleich mit der Vorlage: Edit und Vorlage je Szene messen, Helligkeit und Unschärfe der Vorlage-Ebenen '
           'nachstellen (ein Undo-Schritt je Runde) und daraus für den nächsten Nachbau lernen; rounds 1..3', mutates=False)
