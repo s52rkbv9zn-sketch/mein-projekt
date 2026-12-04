@@ -3,6 +3,7 @@ import collections
 import fractions
 import hashlib
 import json
+import math
 import os
 import subprocess
 import threading
@@ -556,6 +557,36 @@ def ref_fps(info):
     """übliche Bildrate, die der Vorlage am nächsten liegt"""
     rf = (info or {}).get('fps') or 30
     return float(min((24, 25, 30, 50, 60), key=lambda v: abs(v - rf)))
+
+
+def end_card(path, info=None, tail=4.0, fps=30):
+    """Endkarte am Schluss einer Vorlage finden (TikTok-Abspann, Logo des Erstellers auf Schwarz): ein harter Wechsel
+    in fast schwarze Bilder, die bis zum Ende bleiben. Rückgabe: Startzeit (s) oder None. Fremde Abspänne/Logos
+    gehören nicht in den Nachbau (nur Effekte und Rhythmus übernehmen)."""
+    info = info or probe(path)
+    dur = float(info.get('duration') or 0)
+    if dur < 3:
+        return None
+    t0 = max(0.0, dur - tail)
+    raw = _run(['ffmpeg', '-v', 'error', '-ss', '%.3f' % t0, '-i', path, '-vf', 'fps=%d,scale=64:64,format=gray' % fps,
+                '-f', 'rawvideo', '-'])
+    fr = np.frombuffer(raw, np.uint8)
+    if len(fr) < 64 * 64 * 4:
+        return None
+    fr = fr[:len(fr) // 4096 * 4096].reshape(-1, 64, 64)
+    med = np.array([float(np.median(x)) for x in fr])
+    darkf = np.array([float((x < 30).mean()) for x in fr])
+    dark = (med < 20) & (darkf > 0.6)
+    k = len(fr)
+    while k > 0 and dark[k - 1]:
+        k -= 1
+    run = len(fr) - k
+    if run < 0.5 * fps or k == 0:
+        return None
+    if med[max(0, k - 2):k].max() < 60:                       # langsames Ausblenden ist Teil des Edits, keine Endkarte
+        return None
+    start = math.floor((t0 + k / float(fps)) * fps + 0.25) / float(fps)     # auf das Bildraster der Vorlage
+    return round(start, 3) if start >= 0.6 * dur else None
 
 
 def extract_audio(src, dst, duration=None):

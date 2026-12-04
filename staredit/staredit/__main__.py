@@ -60,6 +60,7 @@ def main(argv=None):
     a.add_argument('--no-check', action='store_true')
     a.add_argument('--ki', action='store_true', help='KI-Zwischenbilder (RIFE) im Export')
     a.add_argument('--no-compare', action='store_true', help='keinen Vergleich mit der Vorlage am Ende')
+    a.add_argument('--keep-end', action='store_true', help='Endkarte der Vorlage nicht weglassen')
     a.add_argument('--no-verify', action='store_true', help='ohne Render-Prüfung/Korrektur am Ende')
     a.add_argument('--no-calibrate', action='store_true', help='ohne Abgleich-Runde (Helligkeit/Unschärfe gegen die Vorlage)')
     a = sub.add_parser('calibrate', help='Edit gegen die Vorlage abgleichen und nachstellen (lernt für den nächsten Nachbau)')
@@ -249,6 +250,12 @@ def make(lib, args):
         s.call('import_media', path=os.path.abspath(f), person=args.person)
     ref = s.call('import_media', path=ref_path)['media'] if ref_path else None
     duration = args.duration
+    if ref_path and not duration and not getattr(args, 'keep_end', False):
+        from .media import end_card
+        ec = end_card(ref_path, ref_info)
+        if ec:
+            duration = ec
+            log('Endkarte der Vorlage ab %.2f s weggelassen (fremdes Logo/Abspann)' % ec)
     if args.song:
         song = s.call('import_media', path=os.path.abspath(args.song))['media']
     elif ref_info and ref_info.get('has_audio'):

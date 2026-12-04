@@ -298,7 +298,80 @@ def _same_shot_score(a, b, sh=3):
     return best
 
 
-def drop_effect_cuts(cuts, eqs, special, soft, limit=0.8):
+class OverlayMask:
+    """feste Einblendungen (TikTok-Zeichen, Sender-Logos) finden: Stellen mit Kanten, die sich von Bild zu Bild kaum
+    ändern, während der Rest sich bewegt. Läuft beim Lesen mit (zwei Zähl-Felder, wenig Speicher)."""
+
+    def __init__(self):
+        self.still = self.edge = None
+        self.pairs = self.frames = 0
+        self.prev = None
+
+    def add(self, g):
+        e = np.abs(cv2.Laplacian(g, cv2.CV_16S)) > 20
+        if self.edge is None or self.edge.shape != e.shape:
+            self.still = np.zeros(g.shape, np.float32)
+            self.edge = np.zeros(g.shape, np.float32)
+            self.pairs = self.frames = 0
+            self.prev = None
+        self.edge += e
+        self.frames += 1
+        if self.prev is not None:
+            self.still += np.abs(g.astype(np.int16) - self.prev) < 4
+            self.pairs += 1
+        self.prev = g.astype(np.int16)
+
+    def mask(self):
+        """uint8-Maske für die Merkmalssuche: 255 = Bildinhalt, 0 = feste Einblendung"""
+        if self.edge is None or self.pairs < 10:
+            return None
+        m = (self.still / self.pairs > 0.5) & (self.edge / self.frames > 0.15)
+        m = cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8))
+        return ((1 - m) * 255).astype(np.uint8)
+
+
+_ORB = None
+
+
+def feature_match(ga, gb, mask=None):
+    """Anzahl übereinstimmender Merkmale zweier Graubilder bei erlaubter Verschiebung, Drehung und Größenänderung
+    (dieselbe Aufnahme bleibt erkennbar, auch wenn der Übergang hineinzoomt oder dreht). Feste Einblendungen zählen
+    nicht (mask)."""
+    global _ORB
+    if _ORB is None:
+        _ORB = cv2.ORB_create(500, fastThreshold=8, edgeThreshold=16, patchSize=16)
+    clahe = cv2.createCLAHE(2.0, (4, 4))
+    ka, da = _ORB.detectAndCompute(clahe.apply(ga), mask)
+    kb, db = _ORB.detectAndCompute(clahe.apply(gb), mask)
+    if da is None or db is None or len(ka) < 10 or len(kb) < 10:
+        return 0
+    m = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(da, db)
+    if len(m) < 8:
+        return 0
+    p = np.float32([ka[x.queryIdx].pt for x in m])
+    q = np.float32([kb[x.trainIdx].pt for x in m])
+    M, inl = cv2.estimateAffinePartial2D(p, q, method=cv2.RANSAC, ransacReprojThreshold=max(2.0, ga.shape[1] / 64.0))
+    if M is None:
+        return 0
+    sc = float(np.hypot(M[0, 0], M[0, 1]))
+    return int(inl.sum()) if 0.6 < sc < 1.7 else 0
+
+
+def frames_at(path, fps, max_side, idx):
+    """bestimmte Bilder (Graustufen) noch einmal lesen"""
+    want, out = set(idx), {}
+    if not want:
+        return out
+    last = max(want)
+    for i, t, f in iter_frames(path, fps, max_side):
+        if i in want:
+            out[i] = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY)
+        if i >= last:
+            break
+    return out
+
+
+def drop_effect_cuts(cuts, eqs, special, soft, limit=0.8, verify=None, low=0.6, min_match=20):
     """Schnitte entfernen, an denen die Vorlage gar nicht schneidet: dieselbe Szene läuft hinter einem Blitz,
     Schwarzbild, geteilten Bild oder Unschärfe-Stoß weiter (verglichen werden die sauberen Bilder davor und danach,
     unabhängig von der Helligkeit). Gibt (verbleibende Schnitte, entfernte Schnitte) zurück."""
@@ -312,6 +385,11 @@ def drop_effect_cuts(cuts, eqs, special, soft, limit=0.8):
             keep.append(c)
             continue
         sc = max(_same_shot_score(eqs[a], eqs[b]) for a in before for b in after)
+        if low <= sc < limit and verify is not None:
+            # Grenzfall: der Übergang zoomt/dreht, das Vorschaubild passt dann nicht mehr genau -> Merkmale vergleichen
+            # (gleiche Aufnahme = viele Merkmale passen nach Verschiebung/Zoom/Drehung zusammen)
+            if verify(before, after) >= min_match:
+                sc = limit
         (dropped if sc >= limit else keep).append(c)
     # kurze Abschnitte nur aus Effektbildern (z. B. geteiltes Bild vor dem Schnitt): gehören sie zur Szene davor oder
     # danach? Dann ist nur einer der beiden Schnitte echt.
@@ -651,6 +729,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     tone, sxy, dark, grids, thumbs, bright, cam, act, rgb, small, blacks, raws, eqs, flw = [], [], [], [], [], [], [], [], [], [], [], [], [], []
     circles = []
     strip_inf = []
+    overlay = OverlayMask()
     prev, prev_special = None, True
     size = None
     for i, t, f in iter_frames(path, fps, max_side):
@@ -682,6 +761,7 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         bright.append(float(np.percentile(g, 5)) > 200)
         thumbs.append(_thumb(f))
         eqs.append(_eq_thumb(g))
+        overlay.add(g)
         small.append(cv2.resize(g, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32))
         rgb.append(rgb_shift(f) if not dk else (0.0, 0.0))
         special = dk or gr is not None or (circ is not None and circ[2] >= 0.1)
@@ -719,7 +799,20 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     med_sx = float(np.median([np.mean(sxy[i]) for i in range(n) if not dark[i]] or [0.4]))
     special = [bool(dark[i] or raws[i] is not None or bright[i]) for i in range(n)]
     soft = [float(np.mean(sxy[i])) < 0.55 * med_sx for i in range(n)]
-    cut_idx, effect_cuts = drop_effect_cuts(cut_idx, eqs, special, soft)
+    ov_mask = overlay.mask()
+    del overlay
+    _gcache = {}
+
+    def verify(before, after):
+        if not _gcache:                                         # einmal lesen: alle Bilder rund um die Schnitte
+            _gcache.update(frames_at(path, fps, max_side, {k for c in cut_idx for k in range(c - 9, c + 10) if 0 <= k < n}))
+            _gcache[-1] = None
+        try:
+            return max(feature_match(_gcache[a], _gcache[b], ov_mask) for a in before for b in after)
+        except KeyError:
+            return 0
+    cut_idx, effect_cuts = drop_effect_cuts(cut_idx, eqs, special, soft, verify=verify)
+    del _gcache
     bounds = [0] + cut_idx + [n]
     for c in cut_idx:
         cam[c] = [0.0, 0.0, 1.0, 0.0, 0.0]                         # am Schnitt keine Kamerabewegung
