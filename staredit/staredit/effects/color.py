@@ -171,6 +171,16 @@ def luma_curve(rgb, p, ctx):
     return _scale_luma(rgb, L, _apply_curve(L, p['points']))
 
 
+@register('luma_gamma', 'Helligkeit (Gamma, Farbe bleibt)', 'color', params=[P('gamma', 1.0, 0.3, 3.0, 'Gamma (> 1 heller)')])
+def luma_gamma(rgb, p, ctx):
+    """Mitten heller/dunkler über die Helligkeit allein: Schwarz und Weiß bleiben, Sättigung bleibt"""
+    g = max(float(p['gamma']), 1e-3)
+    if abs(g - 1.0) < 1e-4:
+        return rgb
+    L = luma(rgb)
+    return _scale_luma(rgb, L, np.power(np.clip(L, 0, 1), 1.0 / g))
+
+
 @register('color_wheels', 'Farbräder', 'color', params=[
     P('lift', [0.0, 0.0, 0.0], label='Tiefen (Lift)', unit='rgb'), P('gamma', [0.0, 0.0, 0.0], label='Mitten (Gamma)', unit='rgb'),
     P('gain', [0.0, 0.0, 0.0], label='Lichter (Gain)', unit='rgb'), P('offset', [0.0, 0.0, 0.0], label='Versatz', unit='rgb')])
