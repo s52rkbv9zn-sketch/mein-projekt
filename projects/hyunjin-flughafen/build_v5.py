@@ -30,12 +30,13 @@ SLOTS = [(H03, 0.30, 'mittelnah, Bühne'),
          (H03, 4.70, 'Blick nach unten'),
          (H06, 11.15, 'Totale, Person klein'),
          (H05, 4.55, 'Nah, Geste (winkt)'),
-         (H03, 2.40, 'Bewegung auf der Bühne'),
+         (H03, 2.55, 'Bewegung auf der Bühne'),
          (H05, 7.30, 'Herz-Geste')]
 # zu ruhig in v4 (Runde 1) – dort stärkere Stöße
 WEAK = [(1.55, 2.05), (2.85, 3.2), (4.15, 4.5), (4.9, 5.3), (5.55, 5.9)]
 GAIN = None
 BRIGHT = None
+SPEED = [1.0] * 8   # Tempo-Faktor je Slot (--speed)
 VEL = None          # zusätzlicher Vorwärts-Zoom je Bild (Runde 1, Bild 0–180), aus der Bewegungs-Messung nachgeregelt
 
 
@@ -237,6 +238,13 @@ def build(args):
     assert [int(round(c['start'] * FPS)) for c in r1] == CUTS[:-1], [c['start'] for c in r1]
     for i, (c, (mid, s0, what)) in enumerate(zip(r1, SLOTS)):
         c['media'], c['src_in'] = mid, s0
+        f = SPEED[i]                     # Tempo je Slot: Bildinhalt bewegt sich so viel wie in der Vorlage
+        sp = c.setdefault('time', {}).get('speed', 1.0)
+        if anim.is_animated(sp):
+            for k in sp['keys']:
+                k['v'] = round(k['v'] * f, 4)
+        else:
+            c['time']['speed'] = round(float(sp) * f, 4)
         c.pop('ai_shot_media', None)
         c['name'] = 'S%d %s' % (i + 1, what)
         an = cached('clip', p['media'][mid]['path'], analyze_clip, os.path.join(lib.root, '.analysis'))
@@ -360,6 +368,7 @@ if __name__ == '__main__':
     ap.add_argument('--no-render', action='store_true')
     ap.add_argument('--gain-fix', action='store_true', help='Stoß-Gewinn aus gain_used_v5.json unverändert übernehmen')
     ap.add_argument('--vel', help='letzter Edit (mp4): Vorwärts-Zoom je Bild aus dem Bewegungs-Fehlbetrag nachregeln')
+    ap.add_argument('--speed', help='Tempo-Faktoren der 8 Slots, z. B. 1.3,1,0.85,1.15,1.4,0.75,0.9,0.9')
     ap.add_argument('--vel-fix', action='store_true', help='Vorwärts-Zoom aus vel_used_v5.json unverändert übernehmen')
     ap.add_argument('--ref-stats', help='npy mit YAVG/YDIF der Vorlage je Bild (sonst neu gemessen)')
     ap.add_argument('--bright', help='bloecke.json einer Messung: Helligkeit je Fenster nachregeln')
@@ -378,6 +387,9 @@ if __name__ == '__main__':
         json.dump(GAIN.tolist(), open(gu, 'w'))
     if a.gain_fix:
         GAIN = np.array(json.load(open(os.path.join(os.path.dirname(os.path.abspath(a.out)), 'gain_used_v5.json'))))
+    if a.speed:
+        SPEED = [float(x) for x in a.speed.split(',')]
+        assert len(SPEED) == 8
     if a.vel_fix:
         VEL = np.array(json.load(open(os.path.join(os.path.dirname(os.path.abspath(a.out)), 'vel_used_v5.json'))))
     if a.vel:
