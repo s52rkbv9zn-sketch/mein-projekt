@@ -343,8 +343,8 @@ def feature_match(ga, gb, mask=None):
     clahe = cv2.createCLAHE(2.0, (4, 4))
     ka, da = _ORB.detectAndCompute(clahe.apply(ga), mask)
     kb, db = _ORB.detectAndCompute(clahe.apply(gb), mask)
-    if da is None or db is None or len(ka) < 10 or len(kb) < 10:
-        return 0
+    if da is None or db is None or len(ka) < 30 or len(kb) < 30:
+        return -1                                               # zu wenig Struktur (flaches/dunkles Bild): keine Aussage
     m = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(da, db)
     if len(m) < 8:
         return 0

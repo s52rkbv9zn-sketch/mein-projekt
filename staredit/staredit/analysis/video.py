@@ -444,6 +444,15 @@ def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None, crop
     dist = np.array([0.0] + [1 - cv2.compareHist(hists[i - 1], hists[i], cv2.HISTCMP_CORREL) for i in range(1, n)])
     med = float(np.median(dist[1:])) if n > 2 else 0.0
     cut_idx = [i for i in range(1, n) if dist[i] > max(0.45, 4 * med) and cam[i][4] > 0.01 or dist[i] > 0.8]
+    # gleiche Farben, andere Kamera (TV-Bühne, Studio): Histogramm sieht keinen Schnitt -> Bildmerkmale vergleichen
+    from .transfer import feature_match
+    grays = [cv2.cvtColor(f, cv2.COLOR_RGB2GRAY) for f in frames]
+    fm = [None] + [None if (i in cut_idx or breaks[i] or breaks[i - 1]) else feature_match(grays[i - 1], grays[i]) for i in range(1, n)]
+    valid = [v for v in fm if v is not None and v >= 0]
+    lim = max(10.0, 0.12 * float(np.median(valid))) if valid else 10.0      # weit unter dem, was im Clip sonst passt
+    cut_idx += [i for i in range(1, n) if fm[i] is not None and 0 <= fm[i] < lim]
+    cut_idx.sort()
+    del grays
     cuts = [round(float(times[i] - 0.5 / sample_fps), 3) for i in cut_idx]
     # Bild-Brüche (Video wird kleiner, Bedienleiste) sind eigene Abschnitte und werden nicht verwendet
     brk_idx = [i for i in range(1, n) if breaks[i] != breaks[i - 1]]
