@@ -111,7 +111,7 @@ def camera_r1(p, args):
     """wie build_v4.camera, aber nur für Runde 1 (0–6,033 s); Runde 2 wird kopiert"""
     tr = track(p, 'Vorlage · Kamera')
     rng = np.random.RandomState(7)
-    T, X, Y, Z, R = [], [], [], [], []
+    T, X, Y, Z, R, PZ = [], [], [], [], [], []
 
     def gain_at(t):
         if GAIN is None:
@@ -130,6 +130,7 @@ def camera_r1(p, args):
         z = np.array([val(pr['zoom'], t) for t in ts])
         r = np.array([val(pr['rotation'], t) for t in ts])
         ta = c['start'] + ts
+        pz = np.ones(len(ts))
         g = np.array([gain_at(t) for t in ta])
         if len(g) > 3:
             kg = np.exp(-0.5 * (np.arange(-9, 10) / 4.0) ** 2)
@@ -151,7 +152,7 @@ def camera_r1(p, args):
             u = ta - b
             m = (u >= -1e-6) & (u < 0.55)
             env = np.where(m, (1 - np.clip(u, 0, 0.55) / 0.55) ** 3, 0.0)
-            z *= 1 + A * env
+            pz *= 1 + A * env
             ph1 = rng.uniform(0, 2 * np.pi)
             tau = 0.12 * float(np.clip(gb, 1.0, 2.5))                                     # ruhige Stellen: Shake klingt langsamer ab
             sh = np.where(m, np.exp(-np.clip(u, 0, None) / tau), 0.0)
@@ -162,10 +163,21 @@ def camera_r1(p, args):
         if VEL is not None:
             fi = np.clip(np.round(ta * FPS).astype(int), 0, len(VEL) - 1)
             cp = np.cumprod(1.0 + VEL[fi])
-            z *= 1.0 + 0.25 * np.tanh((cp - 1.0) / 0.25)          # weich begrenzt, kein Hängenbleiben
-        T += list(ta); X += list(x); Y += list(y); Z += list(z); R += list(r)
+            pz *= 1.0 + 0.25 * np.tanh((cp - 1.0) / 0.25)         # weich begrenzt, kein Hängenbleiben
+        T += list(ta); X += list(x); Y += list(y); Z += list(z); R += list(r); PZ += list(pz)
         e['on'] = False
-    return np.array(T), np.array(X), np.array(Y), np.array(Z), np.array(R)
+    return (np.array(T), np.array(X), np.array(Y), np.array(Z), np.array(R)), np.array(PZ)
+
+
+def apply_push(p, T, PZ):
+    """Stöße und Vorwärts-Zoom NACH dem Randschutz auf die Clip-Skalierung (sonst schluckt der Randschutz sie:
+    mehr Zoom → weniger nötiger Randschutz). Heranzoomen um einen Punkt im Bild deckt immer ab."""
+    for c in track(p, 'KI-Video')['clips']:
+        if c['start'] >= T_OUT - 1e-4:
+            continue
+        sc = c['transform']['scale']
+        for k in sc['keys']:
+            k['v'] = round(k['v'] * float(np.interp(c['start'] + k['t'], T, PZ)), 5)
 
 
 def vel_update(edit, used, ref_stats=None, k=0.0012):
@@ -262,8 +274,9 @@ def build(args):
         ref_tracks.append('Helligkeit-Abgleich')
 
     # ---- Kamera der Vorlage + Stöße in die Clips, Ausschnitt mit Kopf im Bild (Slot 1 ungeteilt: kein Sprung bei 0,9 s)
-    cam = camera_r1(p, args)
+    cam, pz = camera_r1(p, args)
     B.frame_clips(p, lib, cam)
+    apply_push(p, cam[0], pz)
 
     # ---- an der Loop-Naht 0,9 s teilen und das Fenster 0,9–6,033 s um 154 Bilder versetzt kopieren
     for t in [vt] + [track(p, n) for n in ref_tracks]:
@@ -347,6 +360,7 @@ if __name__ == '__main__':
     ap.add_argument('--no-render', action='store_true')
     ap.add_argument('--gain-fix', action='store_true', help='Stoß-Gewinn aus gain_used_v5.json unverändert übernehmen')
     ap.add_argument('--vel', help='letzter Edit (mp4): Vorwärts-Zoom je Bild aus dem Bewegungs-Fehlbetrag nachregeln')
+    ap.add_argument('--vel-fix', action='store_true', help='Vorwärts-Zoom aus vel_used_v5.json unverändert übernehmen')
     ap.add_argument('--ref-stats', help='npy mit YAVG/YDIF der Vorlage je Bild (sonst neu gemessen)')
     ap.add_argument('--bright', help='bloecke.json einer Messung: Helligkeit je Fenster nachregeln')
     ap.add_argument('--gain', help='bloecke.json einer Messung: Stöße je Stelle nachregeln (beide Runden gemittelt)')
@@ -364,6 +378,8 @@ if __name__ == '__main__':
         json.dump(GAIN.tolist(), open(gu, 'w'))
     if a.gain_fix:
         GAIN = np.array(json.load(open(os.path.join(os.path.dirname(os.path.abspath(a.out)), 'gain_used_v5.json'))))
+    if a.vel_fix:
+        VEL = np.array(json.load(open(os.path.join(os.path.dirname(os.path.abspath(a.out)), 'vel_used_v5.json'))))
     if a.vel:
         VEL = vel_update(a.vel, os.path.join(os.path.dirname(os.path.abspath(a.out)), 'vel_used_v5.json'), a.ref_stats)
     if a.bright:
