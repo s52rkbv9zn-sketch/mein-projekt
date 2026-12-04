@@ -75,3 +75,20 @@ def test_verify_end_to_end(rebuilt):  # noqa: F811
     res = rebuilt.call('verify_edit', fix=True, rounds=1)
     assert 0 <= res['score'] <= 100 and res['text'].startswith('Prüfung gegen die Vorlage')
     assert res['history'] and res['history'][0]['score'] == res['history'][0]['score']
+
+
+def test_shift_keeps_all_keys():
+    c = {'dur': 2.0, 'effects': [{'type': 'ref_blur', 'params': {'rel_x': {'keys': [
+        {'t': 0.5, 'v': 1.0}, {'t': 0.6, 'v': 0.3}, {'t': 0.7, 'v': 1.0}, {'t': 1.5, 'v': 1.0}]}}}]}
+    n = vf._shift_keys(c, 0.55, 0.65, 0.5)                    # weit nach hinten: darf den Nachbarn nicht überholen
+    keys = c['effects'][0]['params']['rel_x']['keys']
+    assert n == 1 and len(keys) == 4 and keys[1]['t'] < keys[2]['t']
+    assert vf._shift_keys(c, 0.45, 0.75, 2.0) == 3 and len(keys) == 4 and keys[2]['t'] < 1.5
+
+
+def test_damage_detects_long_blur():
+    ref = _prof()
+    bad = copy.deepcopy(ref)
+    for i in range(30, 60):
+        bad['rel'][i] = [0.3, 0.5]                               # ganze zweite Szene verwischt
+    assert vf.damage(ref, ref, bad) and not vf.damage(ref, ref, ref)

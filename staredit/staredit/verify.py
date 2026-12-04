@@ -186,25 +186,28 @@ def _window_clips(p, part, a, z, fps):
 
 
 def _shift_keys(c, t0, t1, dt):
-    """Keyframes aller Effekte eines Clips mit Zeit in [t0, t1) (Clip-Zeit) um dt verschieben"""
+    """Keyframes aller Effekte eines Clips mit Zeit in [t0, t1) (Clip-Zeit) gemeinsam um dt verschieben. Die Reihenfolge
+    bleibt erhalten: die Verschiebung wird so begrenzt, dass kein Keyframe einen Nachbarn außerhalb des Bereichs
+    überholt oder erreicht (sonst gingen Keyframes verloren und eine Unschärfe bliebe z. B. bis zum Szenenende stehen)."""
     n = 0
+    eps = 1.0 / 120
     for e in c.get('effects', []):
         for k, v in e['params'].items():
             if not anim.is_animated(v):
                 continue
             keys = v['keys']
-            for kk in keys:
-                if t0 - 1e-6 <= kk['t'] < t1:
-                    kk['t'] = round(min(max(0.0, kk['t'] + dt), c['dur']), 6)
-                    n += 1
-            keys.sort(key=lambda q: q['t'])
-            ded = []                                         # gleiche Zeiten nach dem Verschieben: letzten behalten
-            for kk in keys:
-                if ded and abs(ded[-1]['t'] - kk['t']) < 1e-6:
-                    ded[-1] = kk
-                else:
-                    ded.append(kk)
-            v['keys'] = ded
+            idx = [i for i, kk in enumerate(keys) if t0 - 1e-6 <= kk['t'] < t1]
+            if not idx:
+                continue
+            i0, i1 = idx[0], idx[-1]
+            lo = (keys[i0 - 1]['t'] + eps) if i0 > 0 else 0.0
+            hi = (keys[i1 + 1]['t'] - eps) if i1 + 1 < len(keys) else float(c['dur'])
+            d = min(max(dt, lo - keys[i0]['t']), hi - keys[i1]['t'])
+            if dt * d <= 0 or abs(d) < 1e-6:
+                continue                                         # kein Platz in diese Richtung
+            for i in idx:
+                keys[i]['t'] = round(keys[i]['t'] + d, 6)
+                n += 1
     return n
 
 
@@ -283,6 +286,30 @@ def load_profile(session):
         return json.load(fh)
 
 
+def damage(ref_prof, before, after):
+    """Schäden, die einzelne Befunde nicht zeigen: eine Szene wird über weite Strecken unscharf oder deutlich heller/
+    dunkler als vorher (gemessen gegen die Vorlage). Liste der Gründe (leer = kein Schaden)."""
+    b = [int(x) for x in ref_prof['bounds']]
+    fps = float(ref_prof['fps'])
+
+    def per_scene(prof):
+        rel = np.array(prof.get('rel') or [[1, 1]] * int(prof['n']), np.float64).min(axis=1)
+        L = np.array(prof.get('tone') or [[0] * 9] * int(prof['n']), np.float64)[:, 2]
+        out = []
+        for a0, a1 in zip(b[:-1], b[1:]):
+            a1 = min(a1, len(rel))
+            out.append((float(np.mean(rel[a0:a1] < 0.85)) if a1 > a0 else 0.0, float(np.median(L[a0:a1])) if a1 > a0 else 0.0))
+        return out
+    R, B, A = per_scene(ref_prof), per_scene(before), per_scene(after)
+    why = []
+    for k, (r, x, y) in enumerate(zip(R, B, A)):
+        if y[0] > r[0] + 0.25 and y[0] > x[0] + 0.15:
+            why.append('Szene %d (%s) wird zu lange unscharf' % (k + 1, bpm._clock(b[k] / fps)))
+        if abs(y[1] - r[1]) > abs(x[1] - r[1]) + 10:
+            why.append('Szene %d (%s) Helligkeit weiter weg von der Vorlage' % (k + 1, bpm._clock(b[k] / fps)))
+    return why
+
+
 def verify_and_fix(session, ref_prof=None, rounds=1, fix_errors=True, edit_path=None, log=None, cancel=None):
     """Render -> messen -> vergleichen -> (korrigieren -> neu rendern -> messen; nur behalten, wenn besser)"""
     log = log or (lambda m: None)
@@ -293,7 +320,8 @@ def verify_and_fix(session, ref_prof=None, rounds=1, fix_errors=True, edit_path=
         p = copy.deepcopy(session.p)
     if not edit_path:
         render_small(p, session.dir, out, cancel=cancel)
-    rep = compare(ref_prof, measure_edit(edit_path or out, ref_prof))
+    e_prof = measure_edit(edit_path or out, ref_prof)
+    rep = compare(ref_prof, e_prof)
     log('Prüfung: %.0f %% richtig, %d Abweichungen' % (rep['score'], rep['fehler']))
     history = [{'score': rep['score'], 'fehler': rep['fehler']}]
     applied = []
@@ -303,11 +331,17 @@ def verify_and_fix(session, ref_prof=None, rounds=1, fix_errors=True, edit_path=
         if not any(not c.get('unsicher') for c in ch):
             break
         render_small(q, session.dir, out, cancel=cancel)
-        rep2 = compare(ref_prof, measure_edit(out, ref_prof))
+        e2 = measure_edit(out, ref_prof)
+        rep2 = compare(ref_prof, e2)
+        dmg = damage(ref_prof, e_prof, e2)
         log('Korrektur %d: %d Änderungen -> %.0f %% richtig' % (r + 1, len(ch), rep2['score']))
         history.append({'score': rep2['score'], 'fehler': rep2['fehler'], 'änderungen': len(ch)})
-        if rep2['score'] > rep['score'] or (rep2['score'] == rep['score'] and rep2['fehler'] < rep['fehler']):
-            p, rep = q, rep2
+        if dmg:
+            log('Korrektur verworfen: %s' % '; '.join(dmg))
+            history[-1]['verworfen'] = dmg
+            break
+        if rep2['score'] >= rep['score'] + 1.5 and rep2['fehler'] < rep['fehler']:
+            p, rep, e_prof = q, rep2, e2
             applied += ch
         else:
             log('Korrektur verworfen (nicht besser)')
