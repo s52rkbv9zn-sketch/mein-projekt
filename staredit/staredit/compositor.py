@@ -10,11 +10,14 @@ import math
 import numpy as np
 import cv2
 
-from . import anim, timemap, masks as masks_mod, text as text_mod, transitions as tr_mod, blend as blend_mod
+from . import anim, timemap, masks as masks_mod, text as text_mod, transitions as tr_mod, blend as blend_mod, obj3d
 from .effects import base as fxb
 from . import model
 from .model import TRANSFORM_DEFAULTS, clip_end, project_duration
 from .media import open_reader, decode_size
+
+
+OBJ3D_KINDS = ('media', 'solid', 'shape', 'text')
 
 
 def _even(v):
@@ -31,7 +34,9 @@ class Renderer:
         self.preview = preview
         self.max_samples = max_samples if max_samples is not None else (4 if preview else 32)
         self.readers = collections.OrderedDict()
-        self.max_readers = 4
+        n3d = sum(len((c.get('object3d') or {}).get('faces') or {}) for tr in project.get('tracks', []) for c in tr.get('clips', [])
+                  if isinstance(c.get('object3d'), dict))
+        self.max_readers = 4 + min(int(n3d), 8)                     # eigene Inhalte je 3D-Fläche: kein ständiges Neuöffnen
         self.project_dir = project_dir
         self.ai_interp = ai_interp
         self.bg = np.array(s.get('background', [0, 0, 0]), np.float32)
@@ -390,6 +395,8 @@ class Renderer:
         return layer
 
     def _render_clip_core(self, clip, t):
+        if isinstance(clip.get('object3d'), dict) and clip['kind'] in OBJ3D_KINDS:
+            return self._render_3d(clip, t)
         mb = clip.get('motion_blur', {})
         sw, sh = self._source_size(clip)
         media = self.p['media'].get(clip.get('media')) if clip['kind'] == 'media' else None
@@ -426,6 +433,9 @@ class Renderer:
                 layer += self._warp(s_img, M @ shift if roi else M)
             layer /= samples
         self.stats['samples'] += samples
+        return self._finish_layer(clip, t, layer, M0, v0, sw, sh)
+
+    def _finish_layer(self, clip, t, layer, M0, v0, sw, sh):
         ctx = self._ctx(clip, t)
         ctx['opaque'] = bool(layer[..., 3].min() > 0.999)
         if clip.get('effects'):
@@ -434,6 +444,54 @@ class Renderer:
         if op < 1.0:
             layer *= max(0.0, op)
         return layer
+
+    # ------------------------------------------------------------------ 3D-Objekt (Würfel, Platte, Kugel, Röhre)
+    def matrix_3d(self, clip, t):
+        """2D-Transformation, die auf das Bild des 3D-Objekts wirkt (um den Anker im Bild, mit Eltern-Ebene)"""
+        v = self.transform_params(clip, t)
+        M = self._compose(v, 1.0, 1.0, v['anchor_x'] * self.W, v['anchor_y'] * self.H)
+        P = self.parent_matrix(clip, t)
+        return (P @ M if P is not None else M), v
+
+    def _textures_3d(self, clip, t, spec, fast=False):
+        if clip['kind'] == 'media':
+            tex = self.source_rgba(clip, t, None, fast=fast)[0]
+        else:
+            tex = self._layer_source(clip, t)[0]
+        texs = {'main': tex}
+        for face, ref in (spec.get('faces') or {}).items():
+            m = self.p['media'].get(ref.get('media')) if isinstance(ref, dict) else None
+            if face not in obj3d.FACES or not m or m.get('kind') not in ('video', 'image'):
+                continue
+            try:
+                src_in = float(ref.get('src_in', 0.0))
+            except (TypeError, ValueError):
+                src_in = 0.0
+            pc = {'id': '%s:%s' % (clip['id'], face), 'kind': 'media', 'media': ref['media'], 'start': clip['start'],
+                  'dur': clip['dur'], 'src_in': src_in, 'time': {'speed': 1.0}, 'transform': {}, 'effects': [], 'masks': []}
+            texs[face] = self.source_rgba(pc, t, None, fast=fast)[0]
+        return texs
+
+    def _render_3d(self, clip, t):
+        """3D-Objekt: ein Bild je Zeitpunkt; Bewegungsunschärfe exakt aus der Bahn jedes Oberflächenpunkts über die
+        Verschlusszeit (Drehung, Größe und 2D-Bewegung inkl. Eltern-Ebene), ohne Doppelbilder"""
+        spec = clip['object3d']
+        mb = clip.get('motion_blur', {})
+        motion = None
+        if mb.get('on') and self.max_samples > 1:
+            shutter = float(anim.value(mb.get('shutter', 180.0), t)) / 360.0 / self.fps
+            if shutter > 0:
+                motion = [(obj3d.params(spec, tt), self.matrix_3d(clip, tt)[0], None)
+                          for tt in (t - shutter / 2, t + shutter / 2)]
+        ss = 1 if self.preview and self.W * self.H > 400000 else 2
+        M2, _ = self.matrix_3d(clip, t)
+        texs = self._textures_3d(clip, t, spec)
+        layer = obj3d.render(obj3d.params(spec, t), texs, M2, self.W, self.H, ss=ss, motion=motion)
+        self.stats['samples'] += 1
+        M0, v0 = self.matrix_3d(clip, t)
+        sw, sh = self._source_size(clip)
+        Ms = M0 @ np.diag([self.W / float(sw), self.H / float(sh), 1.0])     # Effekt-Masken: Quelle flach auf das Bild
+        return self._finish_layer(clip, t, layer, Ms, v0, sw, sh)
 
     def _effect_mask(self, mk, t, M, sw, sh):
         """Effekt-Maske: wie Clip-Masken im Clip-Raum definiert und mit der Clip-Transformation auf die Leinwand gebracht"""

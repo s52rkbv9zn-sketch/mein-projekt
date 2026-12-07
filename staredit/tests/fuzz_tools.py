@@ -103,6 +103,8 @@ def rpath(cid):
             opts.append('effects.%s.mix' % e['id'])
         for m in c.get('masks', []):
             opts.append('masks.%s.%s' % (m['id'], rng.choice(['cx', 'cy', 'w', 'h', 'feather', 'rotation'])))
+        if c.get('object3d') or rng.random() < 0.2:
+            opts.append('object3d.' + rng.choice(['rot_x', 'rot_y', 'rot_z', 'size', 'fov', 'light', 'depth', 'repeat', 'bogus']))
     return rng.choice(opts)
 
 
@@ -168,7 +170,8 @@ def args_for(name, params):
                 v = rng.choice([{'text': 'Hallo'}, {'size': rfloat(-10, 200)}, {'color': [1, 0, 0]}, {'bogus': 1},
                                 {'anim_in': {'type': 'pop', 'dur': 0.3}}])
             elif name == 'set_transition':
-                v = rng.choice([{}, {'preset': 'gibtsnicht'}, {'dir': 'left'}])
+                v = rng.choice([{}, {'preset': 'gibtsnicht'}, {'dir': 'left'}, {'direction': rng.choice(['up', 'down', 'x', 3])},
+                                {'zoom_out': rfloat(-1, 3), 'blur': rfloat(-1, 2)}, {'light': 'x'}])
             else:
                 v = {}
         elif n == 'recipe':
@@ -184,6 +187,18 @@ def args_for(name, params):
             v = rng.choice([0, 1, 3, 12, 99, -2])
         elif n == 'direction':
             v = rng.choice([1, -1, 'left', 0])
+        elif n == 'shape' and name == 'object3d':
+            v = rng.choice(['cube', 'plate', 'sphere', 'tube', 'bogus', None])
+        elif n in ('rot_x', 'rot_y', 'rot_z', 'size', 'depth', 'height', 'fov', 'light', 'inside', 'repeat', 'aspect'):
+            v = rng.choice([None, rfloat(-400, 400), rfloat(0, 2), 'x'])
+        elif n == 'face':
+            v = rng.choice(['front', 'right', 'top', 'bogus', None])
+        elif n == 'face_media':
+            v = rng.choice([None, rng.choice(list(s.p['media']) or ['m']), 'mBOGUS'])
+        elif n in ('face_src_in',):
+            v = rng.choice([0, rfloat(-1, 20), 'x'])
+        elif n == 'off':
+            v = rng.random() < 0.15
         elif n == 'pingpong':
             v = rng.random() < 0.5
         elif n == 'prefix':

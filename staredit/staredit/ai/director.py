@@ -568,7 +568,7 @@ class Director:
             short = min(sh['end'] - sh['start'], pr['end'] - pr['start'])
             if tr in ('whip', 'zoom_in', 'zoom_out', 'spin', 'stretch', 'shake'):
                 dur = bd * (0.35 + 0.4 * st['smooth'])
-            elif tr in ('dissolve', 'blur', 'morph', 'luma', 'circle', 'shape'):
+            elif tr in ('dissolve', 'blur', 'morph', 'luma', 'circle', 'shape', 'cube'):
                 dur = bd * (0.5 + 0.6 * st['smooth'])
             elif tr == 'flash':
                 dur = 0.22
@@ -578,6 +578,8 @@ class Director:
             params = {}
             if tr == 'whip':
                 params['direction'] = 'left' if (k % 2 == 0) else 'right'
+            if tr == 'cube':                            # Würfel: abwechselnd zur Seite, am Drop nach oben
+                params['direction'] = 'up' if is_drop else ('left' if (k % 2 == 0) else 'right')
             if tr == 'zoom_in':
                 params = {'amount': round(0.4 + 0.5 * st['punch'], 3), 'blur': round(0.25 + 0.4 * st['motion_blur'], 3)}
             if tr == 'flash':
@@ -934,6 +936,18 @@ def apply_changes(plan, changes, scope_shots, ref_style=None):
             stages.update(['transitions', 'motion'])
         elif a == 'transitions':
             setv('trans_density', lambda v, d=d: v * (1 + d) if d < 0 else v + d * 0.5)
+            stages.add('transitions')
+        elif a == 'cube_transitions':                   # 3D-Würfel-Übergänge mehr/weniger
+            for tg in targets:
+                tw = dict(get(tg, 'transitions'))
+                tot = sum(tw.values()) or 1.0
+                tw['cube'] = max(0.0, tw.get('cube', 0.0) + d * 0.5 * tot)
+                if tw['cube'] <= 1e-6:
+                    tw.pop('cube')
+                tot = sum(tw.values()) or 1.0
+                tg['transitions'] = {k: v / tot for k, v in tw.items()}
+            if d > 0:
+                setv('trans_density', lambda v: max(v, 0.5))
             stages.add('transitions')
         elif a == 'cuts':
             setv('shot_beats', lambda v, d=d: v * (1 + d))

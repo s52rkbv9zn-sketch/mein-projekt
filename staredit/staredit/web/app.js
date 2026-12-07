@@ -400,6 +400,11 @@ document.addEventListener('keydown', (e) => {
 const TF = [['x', -1, 1, 0.001], ['y', -1, 1, 0.001], ['scale', 0.1, 4, 0.001], ['rotation', -360, 360, 0.1], ['opacity', 0, 1, 0.01],
   ['anchor_x', 0, 1, 0.001], ['anchor_y', 0, 1, 0.001], ['scale_x', 0.1, 4, 0.01], ['scale_y', 0.1, 4, 0.01], ['skew_x', -60, 60, 0.1], ['skew_y', -60, 60, 0.1],
   ['persp_x', -80, 80, 0.1], ['persp_y', -80, 80, 0.1], ['crop_l', 0, 0.9, 0.001], ['crop_t', 0, 0.9, 0.001], ['crop_r', 0, 0.9, 0.001], ['crop_b', 0, 0.9, 0.001]];
+const O3_SHAPES = [['cube', 'Würfel'], ['plate', 'Platte'], ['sphere', 'Kugel'], ['tube', 'Röhre']];
+const O3_FACES = [['front', 'vorne'], ['right', 'rechts'], ['back', 'hinten'], ['left', 'links'], ['top', 'oben'], ['bottom', 'unten']];
+const O3_PARAMS = [['rot_x', 'kippen', -360, 360, 0.5, 0], ['rot_y', 'drehen', -360, 360, 0.5, 0], ['rot_z', 'rollen', -360, 360, 0.5, 0],
+  ['size', 'Größe', 0.05, 2, 0.01, 0.6], ['fov', 'Perspektive', 5, 120, 1, 40], ['light', 'Licht', 0, 1, 0.01, 0.35],
+  ['depth', 'Dicke', 0, 0.5, 0.005, 0.04], ['height', 'Höhe', 0.1, 4, 0.01, 1.2], ['inside', 'innen', 0, 1, 0.01, 0.55], ['repeat', 'Wiederholen', 1, 8, 1, 2]];
 const TF_DEF = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, anchor_x: 0.5, anchor_y: 0.5, scale_x: 1, scale_y: 1, skew_x: 0, skew_y: 0, persp_x: 0, persp_y: 0, crop_l: 0, crop_t: 0, crop_r: 0, crop_b: 0 };
 function paramRow(label, spec, def, lo, hi, step, onSet, path, c) {
   const t = S.T - c.start, v = isAnim(spec) ? valAt(spec, t) : (spec === undefined ? def : spec);
@@ -482,6 +487,36 @@ function renderInspector() {
   tsec.append(el('div', { class: 'row small' }, el('button', { on: { click: () => tool('set_value', { clip: c.id, path: 'transform.flip_h', value: !(c.transform || {}).flip_h }) } }, '↔ Spiegeln'),
     el('button', { on: { click: () => tool('set_value', { clip: c.id, path: 'transform.flip_v', value: !(c.transform || {}).flip_v }) } }, '↕ Spiegeln')));
   box.append(tsec);
+  if (['media', 'solid', 'shape', 'text'].includes(c.kind)) { // 3D-Objekt (Video Star „3D-Objekt“)
+    const o3 = c.object3d;
+    const sec = el('div', { class: 'sec' }, el('b', {}, '3D-Objekt'));
+    const shp = el('select', { on: { change: (e) => tool('object3d', e.target.value ? { clip: c.id, shape: e.target.value } : { clip: c.id, off: true }) } },
+      el('option', { value: '' }, '– flach –'), ...O3_SHAPES.map(([v, l]) => el('option', { value: v }, l)));
+    shp.value = o3 ? (o3.shape || 'cube') : '';
+    const spinBtn = el('button', { title: 'eine volle Drehung über die ganze Clip-Länge (Keyframes, danach frei änderbar)', on: { click: async () => {
+      if (!o3) await tool('object3d', { clip: c.id, shape: 'cube' });
+      await tool('set_keyframe', { clip: c.id, path: 'object3d.rot_y', t: 0, value: 0, curve: 'easeInOut' });
+      await tool('set_keyframe', { clip: c.id, path: 'object3d.rot_y', t: +c.dur.toFixed(4), value: 360 }); } } }, '⟳ Drehung');
+    sec.append(el('div', { class: 'row small' }, 'Form', shp, spinBtn));
+    if (o3) {
+      for (const [k, lab, lo, hi, st, def] of O3_PARAMS) {
+        if ((k === 'depth' && o3.shape !== 'plate') || (k === 'height' && o3.shape !== 'tube') || (k === 'repeat' && !['sphere', 'tube'].includes(o3.shape)) || (k === 'inside' && o3.shape !== 'tube')) continue;
+        sec.append(paramRow(lab, o3[k], def, lo, hi, st, (v) => tool('set_value', { clip: c.id, path: 'object3d.' + k, value: v }), 'object3d.' + k, c));
+      }
+      if (o3.shape === 'cube') {
+        const faces = o3.faces || {};
+        const fsel = el('select', {}, ...O3_FACES.map(([v, l]) => el('option', { value: v }, l + (faces[v] ? ' ●' : ''))));
+        const msel = el('select', {}, el('option', { value: '' }, 'wie der Clip'),
+          ...Object.entries(S.p.media).filter(([, mm]) => (mm.kind === 'video' || mm.kind === 'image') && mm.role !== 'reference').map(([id, mm]) => el('option', { value: id }, mm.name)));
+        const upd = () => { const f = faces[fsel.value]; msel.value = f ? f.media : ''; };
+        fsel.onchange = upd; upd();
+        msel.onchange = () => tool('object3d', { clip: c.id, face: fsel.value, face_media: msel.value || null, face_src_in: 0 });
+        sec.append(el('div', { class: 'row small' }, 'Seite', fsel, 'zeigt', msel));
+      }
+      sec.append(el('div', { class: 'muted small' }, '◆ = Keyframe (Drehen, Größe … animieren). Bewegungsunschärfe unten wirkt auch auf die 3D-Drehung.'));
+    }
+    box.append(sec);
+  }
   if (c.kind === 'media') {
     const swap = el('select', { class: 'swap', on: { change: (e) => e.target.value && tool('replace_media', { clip: c.id, media: e.target.value }).then(() => toast('Clip getauscht – Keyframes, Effekte und Tempo bleiben')) } },
       el('option', { value: '' }, 'Clip tauschen gegen …'),
@@ -561,10 +596,30 @@ function renderInspector() {
   }
   box.append(ms);
   const trd = c.transition_in || {};
-  box.append(el('div', { class: 'sec' }, el('b', {}, 'Übergang hinein'), el('div', { class: 'row small' }, trd.type || 'keiner',
-    trd.type ? el('input', { type: 'number', step: 0.05, value: trd.dur, style: 'width:5em', on: { change: (e) => tool('set_transition', { clip: c.id, type: trd.type, dur: Number(e.target.value), params: trd.params || {} }) } }) : null,
-    el('span', { class: 'muted' }, '(Liste: Übergänge)'))));
+  const trSec = el('div', { class: 'sec' }, el('b', {}, 'Übergang hinein'), el('div', { class: 'row small' }, trd.type || 'keiner',
+    trd.type ? el('input', { type: 'number', step: 0.05, value: trd.dur, style: 'width:5em', on: { change: (e) => tool('set_transition', { clip: c.id, type: trd.type, dur: Number(e.target.value), params: trd.params || {}, curve: trd.curve }) } }) : null,
+    el('span', { class: 'muted' }, '(Liste: Übergänge)')));
+  const tdef = trd.type && (S.catalog.transitions || []).find((t) => t.type === trd.type);
+  if (tdef && Object.keys(tdef.params || {}).length) { // Einstellungen des Übergangs (z. B. Würfel: Richtung, Zurückweichen, Licht, Unschärfe)
+    const cur = Object.assign({}, tdef.params, trd.params || {});
+    const setP = (k, v) => tool('set_transition', { clip: c.id, type: trd.type, dur: trd.dur, curve: trd.curve, align: trd.align, params: Object.assign({}, trd.params || {}, { [k]: v }) });
+    const row = el('div', { class: 'row small' });
+    for (const [k, d] of Object.entries(tdef.params)) {
+      const opts = TR_OPTIONS[k] && TR_OPTIONS[k].find((o) => o.includes(d));
+      const lab = TR_PARAM_LABEL[k] || k;
+      if (opts) { const sl = el('select', { on: { change: (e) => setP(k, e.target.value) } }, ...opts.map((o) => el('option', { value: o }, TR_LABEL[o] || o))); sl.value = cur[k]; row.append(lab, sl); }
+      else if (typeof d === 'number') row.append(lab, el('input', { type: 'number', step: Math.abs(d) >= 10 ? 1 : 0.05, value: cur[k], style: 'width:4.5em', on: { change: (e) => setP(k, Number(e.target.value)) } }));
+      else if (typeof d === 'boolean') row.append(el('label', {}, el('input', { type: 'checkbox', ...(cur[k] ? { checked: '' } : {}), on: { change: (e) => setP(k, e.target.checked) } }), ' ' + lab));
+    }
+    trSec.append(row);
+  }
+  box.append(trSec);
 }
+const TR_OPTIONS = { direction: [['left', 'right', 'up', 'down'], ['horizontal', 'vertical']], mode: [['flip', 'scale']], shape: [['star', 'heart', 'circle', 'diamond']] };
+const TR_PARAM_LABEL = { direction: 'Richtung', zoom_out: 'zurückweichen', light: 'Licht', blur: 'Unschärfe', amount: 'Stärke', strength: 'Stärke',
+  angle: 'Winkel', softness: 'Weichheit', zoom: 'Zoom', rotation: 'Drehung', count: 'Anzahl', distance: 'Weg', intensity: 'Stärke', radius: 'Radius',
+  rows: 'Zeilen', cols: 'Spalten', mode: 'Art', shape: 'Form', rotate: 'Drehung', size: 'Größe', invert: 'umkehren' };
+const TR_LABEL = { left: '← links', right: '→ rechts', up: '↑ hoch', down: '↓ runter', horizontal: 'waagerecht', vertical: 'senkrecht' };
 function effectStack(target, effs, c) {
   const box = el('div', {});
   const byType = {}; for (const list of Object.values(S.catalog.effects)) for (const e of list) byType[e.type] = e;

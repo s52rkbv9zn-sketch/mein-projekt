@@ -14,7 +14,7 @@ import math
 import os
 import threading
 
-from . import anim, model, timemap, masks as masks_mod, presets as presets_mod, transitions as tr_mod
+from . import anim, model, timemap, masks as masks_mod, presets as presets_mod, transitions as tr_mod, obj3d
 from .effects import base as fxb
 from .library import Library, History, diff as project_diff
 from .media import probe, MediaError
@@ -39,6 +39,9 @@ def tool(desc, mutates=True):
 
 def tools_catalog():
     return [{'name': k, 'desc': v['desc'], 'params': v['params'], 'mutates': v['mutates']} for k, v in TOOLS.items()]
+
+
+OBJ3D_KEYS = ('rot_x', 'rot_y', 'rot_z', 'size', 'depth', 'height', 'fov', 'light', 'inside', 'edge_color', 'repeat')
 
 
 def _resolve(clip, path):
@@ -76,6 +79,12 @@ def _resolve_parts(clip, path, parts):
         if parts[1] not in model.TRANSFORM_DEFAULTS:
             raise ToolError('Transformation %s unbekannt (%s)' % (parts[1], ', '.join(model.TRANSFORM_DEFAULTS)))
         return clip.setdefault('transform', {}), parts[1]
+    if parts[0] == 'object3d' and len(parts) == 2:
+        if not isinstance(clip.get('object3d'), dict):
+            raise ToolError('Clip ist kein 3D-Objekt (zuerst object3d anwenden)')
+        if parts[1] not in OBJ3D_KEYS:
+            raise ToolError('3D-Wert %s unbekannt (%s)' % (parts[1], ', '.join(OBJ3D_KEYS)))
+        return clip['object3d'], parts[1]
     if parts[0] in ('time', 'audio', 'motion_blur', 'text', 'shape') and len(parts) == 2:
         if parts[0] not in clip:
             raise ToolError('Clip hat keinen Bereich %s' % parts[0])
@@ -221,6 +230,8 @@ def _default_for(clip, path):
         return fxb.defaults(eff['type'])[parts[3]]
     if parts[0] == 'masks':
         return masks_mod.DEFAULTS.get(parts[2], 0.0)
+    if parts[0] == 'object3d':
+        return obj3d.DEFAULTS[parts[1]]
     return {'speed': 1.0, 'volume': 1.0, 'shutter': 180.0, 'mix': 1.0}.get(parts[-1], 0.0)
 
 
@@ -237,7 +248,7 @@ def _shift_clip_keys(c, dt):
         elif isinstance(o, list):
             for v in o:
                 walk(v)
-    for k in ('transform', 'effects', 'masks', 'audio', 'text', 'shape', 'motion_blur'):
+    for k in ('transform', 'effects', 'masks', 'audio', 'text', 'shape', 'motion_blur', 'object3d'):
         if k in c:
             walk(c[k])
 
@@ -831,7 +842,7 @@ class Session:
             elif isinstance(o, list):
                 for x in o:
                     walk(x, path + [x['id']] if isinstance(x, dict) and isinstance(x.get('id'), str) else path)
-        for k in ('transform', 'effects', 'masks', 'audio', 'text', 'motion_blur'):
+        for k in ('transform', 'effects', 'masks', 'audio', 'text', 'motion_blur', 'object3d'):
             if k in c:
                 walk(c[k], [k])
         if not n:
@@ -866,6 +877,51 @@ class Session:
         else:
             c.pop('motion_path', None)
         return {'clip': clip, 'path': bool(on)}
+
+    @tool('3D-Objekt (wie Video Star „3D-Objekt“): der Clip-Inhalt liegt auf einem Würfel, einer Platte, Kugel oder Röhre; '
+          'shape = cube | plate | sphere | tube, rot_x/rot_y/rot_z (Grad), size (Höhe, Anteil des Bildes), depth (Platte), '
+          'height (Röhre), fov (Perspektive), light (Schattierung), repeat (Kugel/Röhre); face + face_media (+ face_src_in) '
+          'legt ein anderes Video/Bild auf eine Würfelseite (front/back/right/left/top/bottom, face_media leer = wieder der Clip); '
+          'off = wieder flach. Drehen mit Keyframes: set_keyframe path=object3d.rot_y')
+    def object3d(self, clip, shape=None, rot_x=None, rot_y=None, rot_z=None, size=None, depth=None, height=None, fov=None,
+                 light=None, inside=None, repeat=None, aspect=None, face=None, face_media=None, face_src_in=0.0, off=False):
+        _, c = self._clip(clip)
+        if off:
+            c.pop('object3d', None)
+            return {'clip': clip, 'object3d': None}
+        if c['kind'] not in ('media', 'solid', 'shape', 'text'):
+            raise ToolError('3D-Objekt geht für Video/Bild, Farbe, Form und Text (nicht für %s)' % c['kind'])
+        spec = c.get('object3d') if isinstance(c.get('object3d'), dict) else {'shape': 'cube'}
+        if shape is not None:
+            if shape not in obj3d.SHAPES:
+                raise ToolError('Form %r unbekannt (%s)' % (shape, ', '.join(obj3d.SHAPES)))
+            spec['shape'] = shape
+        for k, val in (('rot_x', rot_x), ('rot_y', rot_y), ('rot_z', rot_z), ('size', size), ('depth', depth),
+                       ('height', height), ('fov', fov), ('light', light), ('inside', inside), ('repeat', repeat),
+                       ('aspect', aspect)):
+            if val is None:
+                continue
+            x = float(_num(val, k))
+            lo, hi = obj3d.RANGES[k]
+            if not lo <= x <= hi:
+                raise ToolError('%s: %g..%g' % (k, lo, hi))
+            spec[k] = int(round(x)) if k == 'repeat' else x
+        if face is not None:
+            if face not in obj3d.FACES:
+                raise ToolError('Fläche %r unbekannt (%s)' % (face, ', '.join(obj3d.FACES)))
+            faces = spec.setdefault('faces', {})
+            if face_media:
+                m = self.p['media'].get(face_media)
+                if not m or m.get('kind') not in ('video', 'image'):
+                    raise ToolError('Medium %s ist kein Video/Bild' % face_media)
+                si = float(_num(face_src_in, 'face_src_in'))
+                if si < 0:
+                    raise ToolError('face_src_in >= 0')
+                faces[face] = {'media': face_media, 'src_in': si}
+            else:
+                faces.pop(face, None)
+        c['object3d'] = spec
+        return {'clip': clip, 'object3d': obj3d.describe(spec)}
 
     @tool('Eltern-Ebene setzen (Video Star „Nullebene“): parent = Clip-ID (meist ein Clip der Art null), dessen Bewegung '
           'zusätzlich auf diesen Clip wirkt; parent leer = lösen')
@@ -957,7 +1013,7 @@ class Session:
             elif isinstance(o, list):
                 for x in o:
                     walk(x, here + [x['id']] if isinstance(x, dict) and isinstance(x.get('id'), str) else here)
-        for k in ('transform', 'effects', 'masks', 'audio', 'text', 'motion_blur', 'time'):
+        for k in ('transform', 'effects', 'masks', 'audio', 'text', 'motion_blur', 'time', 'object3d'):
             if k in c:
                 walk(c[k], [k])
         if not n:
@@ -1446,7 +1502,7 @@ class Session:
             if what == 'effects':
                 self.clipboard['effects'] = [copy.deepcopy(e) for e in c['effects'] if effects is None or e['id'] in effects]
             elif what == 'settings':
-                self.clipboard['settings'] = {k: copy.deepcopy(c[k]) for k in ('transform', 'effects', 'masks', 'blend', 'motion_blur', 'time', 'fit')}
+                self.clipboard['settings'] = {k: copy.deepcopy(c[k]) for k in ('transform', 'effects', 'masks', 'blend', 'motion_blur', 'time', 'fit', 'object3d') if k in c}
             elif what == 'animation':
                 if path:
                     cont, key = _resolve(c, path)

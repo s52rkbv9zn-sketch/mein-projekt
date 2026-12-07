@@ -138,6 +138,8 @@ def parse_scope(c, n_shots=None):
     return {'type': 'all'}
 
 
+CUBE_WORDS = ['wurfel', 'cube', '3d', '3 d']           # 3D-Würfel-Übergänge (Video Star „3D“)
+
 LIBRARY_WORDS = ['gelernte ubergange', 'gelernten ubergange', 'gelernten ubergangen', 'ubergange aus der bibliothek',
                  'ubergange aus der effektbibliothek', 'meine ubergange', 'meinen ubergangen', 'gespeicherte ubergange',
                  'gespeicherten ubergange', 'gespeicherten ubergangen', 'ubergange aus den vorlagen', 'ubergange aus meinen vorlagen',
@@ -174,6 +176,9 @@ def parse_prompt(text, known_persons=()):
         res['library_transitions'] = True
         res['understood'].append('Übergänge aus der Effektbibliothek')
     ov = res['overrides']
+    if _has(t, CUBE_WORDS) and not re.search(r'(ohne|kein\w*|no|without)\W+(?:\w+\W+){0,2}(wurfel|cube|3d)', t):
+        ov['add_transitions'] = {'cube': 0.35}
+        res['understood'].append('Übergänge: 3D-Würfel')
     for c in _clauses(t):
         d, amt = _direction(c), _amount(c)
         part = parse_scope(c)['part'] if parse_scope(c)['type'] == 'part' else None
@@ -285,6 +290,12 @@ def parse_change(text, n_shots=None):
             add('intensity', 0.6 if _has(c, ['aggressiver', 'deutlich', 'viel']) else 0.35, note='intensiver')
         elif _has(c, ['ruhiger', 'calmer', 'entspannter', 'chilliger', 'sanfter', 'weicher', 'smoother']) and not _has(c, ASPECTS['transitions']):
             add('intensity', -0.35, note='ruhiger')
+        if _has(c, CUBE_WORDS):
+            if d in (-1, 'none'):
+                add('cube_transitions', -1.0, note='keine Würfel-Übergänge' if d == 'none' else 'weniger Würfel-Übergänge')
+            else:
+                add('cube_transitions', 0.5, note='mehr 3D-Würfel-Übergänge')
+            continue
         if _has(c, ASPECTS['transitions']):
             if _has(c, ['flussiger', 'smoother', 'weicher', 'sanfter', 'flussig', 'smooth', 'cleaner', 'besser']):
                 add('transitions_smooth', 0.5, note='Übergänge flüssiger')

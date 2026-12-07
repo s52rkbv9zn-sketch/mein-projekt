@@ -80,6 +80,13 @@ def blend_styles(weights, overrides=None):
         if tr:
             s['transitions'] = tr
     for k, v in (overrides or {}).items():
+        if k == 'add_transitions':                      # zusätzliche Übergangsarten (z. B. 3D-Würfel) zum Stil dazu
+            tr = dict(s.get('transitions') or {})
+            for t, w in v.items():
+                tr[t] = tr.get(t, 0.0) + float(w) * (sum(tr.values()) or 1.0)
+            s['transitions'] = tr
+            s['trans_density'] = max(float(s.get('trans_density', 0.4)), 0.5)
+            continue
         s[k] = v
     return clamp(s)
 

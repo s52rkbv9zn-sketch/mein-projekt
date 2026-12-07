@@ -143,8 +143,8 @@ def _cover(p, clip, side, n, fps, notes):
         return 1.0
     from .compositor import Renderer
     m = p['media'].get(clip.get('media'))
-    if not m:
-        return 1.0
+    if not m or m.get('kind') not in ('video', 'image') or isinstance(clip.get('object3d'), dict):
+        return 1.0                                      # Ton auf einer Bildspur / 3D-Objekt: nichts zu decken
     r = Renderer(p, scale=0.25)
     try:
         crop = m.get('crop')

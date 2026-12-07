@@ -82,7 +82,7 @@ def check(project, video_path, plan=None, style=None, export_report=None, fps=30
     rr = Renderer(project, scale=0.25)
     cov = []
     for k, c in enumerate(clips):
-        if c.get('kind') != 'media' or c.get('fit', 'cover') != 'cover':
+        if c.get('kind') != 'media' or c.get('fit', 'cover') != 'cover' or c.get('object3d'):
             continue
         med = project['media'].get(c['media']) or {}
         crop = med.get('crop')
@@ -131,7 +131,18 @@ def check(project, video_path, plan=None, style=None, export_report=None, fps=30
                               shots=[s for s, _ in cov], fix='borders'))
     # ... und im Bild: gleichmäßig schwarze Kante bei hellem Inneren (z. B. durch Übergänge)
     border_hits = []
+    open_bg = []                                         # gewollt freier Hintergrund: 3D-Würfel-Übergänge, 3D-Objekte
+    for tr_ in project.get('tracks', []):
+        for c_ in tr_.get('clips', []):
+            ti = c_.get('transition_in') or {}
+            if ti.get('type') == 'cube':
+                d_, al = float(ti.get('dur', 0.4)), float(ti.get('align', 0.5))
+                open_bg.append((c_['start'] - d_ * al, c_['start'] + d_ * (1 - al)))
+            if isinstance(c_.get('object3d'), dict):
+                open_bg.append((c_['start'], c_['start'] + c_['dur']))
     for i in range(0, n, 2):
+        if any(a_ - 0.5 / fps <= i / fps <= b_ + 0.5 / fps for a_, b_ in open_bg):
+            continue
         f = g[i]
         inner = f[6:-6, 6:-6].mean()
         if inner < 25:

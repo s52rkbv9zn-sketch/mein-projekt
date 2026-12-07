@@ -366,6 +366,23 @@ def morph(A, B, p, prm, ctx):
     return np.concatenate([mid * alpha, alpha], axis=2)
 
 
+@transition('cube', '3D-Würfel', {'direction': 'left', 'zoom_out': 0.12, 'light': 0.35, 'blur': 0.5},
+            desc='Bild dreht sich als Würfel weiter (links/rechts/hoch/runter), mit Bewegungsunschärfe')
+def cube_t(A, B, p, prm, ctx):
+    from . import obj3d
+    d = prm.get('direction', 'left')
+    if d not in obj3d.CUBE_DIRS:
+        d = 'left'
+    zo = float(np.clip(float(prm.get('zoom_out', 0.12)), 0.0, 1.0))
+    li = float(np.clip(float(prm.get('light', 0.35)), 0.0, 1.0))
+    blur = float(np.clip(float(prm.get('blur', 0.5)), 0.0, 1.0))
+    p_a = p_b = None
+    if blur > 0 and prm.get('_dp_lin'):                    # Verschlusszeit als Anteil eines Bildes
+        pl, dpl = prm['_p_lin'], prm['_dp_lin'] * blur
+        p_a, p_b = (float(np.clip(anim.ease(prm['_curve'], float(np.clip(pl + s * dpl / 2, 0, 1))), 0, 1)) for s in (-1, 1))
+    return obj3d.cube_transition(A, B, p, d, zo, li, p_a=p_a, p_b=p_b)
+
+
 def apply(tr, A, B, p_lin, ctx):
     """Übergang mit Kurve: p_lin = linearer Fortschritt 0..1"""
     kind = tr.get('type', 'dissolve')
@@ -376,6 +393,11 @@ def apply(tr, A, B, p_lin, ctx):
     prm.update(tr.get('params') or {})
     curve = tr.get('curve', 'linear' if kind in ('whip', 'zoom_in', 'zoom_out', 'spin', 'stretch') else 'easeInOut')
     prm['_curve'] = curve
+    prm['_p_lin'] = float(p_lin)
+    try:
+        prm['_dp_lin'] = 1.0 / max(float(tr.get('dur', 0.4)) * float(ctx.get('fps', 30.0)), 1e-3)
+    except (TypeError, ValueError):
+        prm['_dp_lin'] = 0.0
     try:
         p = anim.ease(curve, p_lin)
     except ValueError:                                   # kaputte Kurve (alte Projekte): gleichmäßig
