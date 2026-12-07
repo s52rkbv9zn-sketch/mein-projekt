@@ -258,8 +258,10 @@ def make_handler(app):
                     return self.send_json({'projects': app.lib.list_projects(), 'trash': app.lib.trash()})
                 if path == '/api/catalog':
                     from .transfer_presets import list_presets
+                    from .combo import recipes as combo_recipes
                     return self.send_json({'effects': fx_catalog(), 'transitions': tr_mod.catalog(), 'tools': tools_catalog(),
                                            'transition_presets': list_presets(app.lib.root),
+                                           'combos': combo_recipes(),
                                            'preset_kinds': list(PRESET_KINDS)})
                 m = re.match(r'^/api/p/(\w+)(/.*)?$', path)
                 if m:

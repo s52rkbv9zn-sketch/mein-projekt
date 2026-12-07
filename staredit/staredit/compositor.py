@@ -68,7 +68,7 @@ class Renderer:
             self.readers.move_to_end(key)
         return r
 
-    def _max_zoom(self, clip):
+    def _max_zoom(self, clip, depth=0):
         tf = clip.get('transform', {})
         z = 1.0
         for k in ('scale', 'scale_x', 'scale_y'):
@@ -80,6 +80,9 @@ class Renderer:
                 v = e.get('params', {}).get('scale' if e['type'] == 'zoom' else 'zoom', 1.0)
                 vals = [kk['v'] for kk in v['keys']] if anim.is_animated(v) else [v]
                 z *= max(1.0, max(float(x) for x in vals))
+        par = self._clip_by_id(clip.get('parent')) if clip.get('parent') else None
+        if par is not None and par is not clip and depth < 8:
+            z *= self._max_zoom(par, depth + 1)
         return min(z, 3.0)
 
     def _time_effects(self, clip, t):
@@ -207,6 +210,13 @@ class Renderer:
         for k, d in TRANSFORM_DEFAULTS.items():        # kaputte Werte (alte/von Hand geänderte Projekte): Standard
             if not isinstance(v[k], (int, float)):
                 v[k] = d
+        mp = clip.get('motion_path') or {}
+        if mp.get('on') and (anim.is_animated(tf.get('x')) or anim.is_animated(tf.get('y'))):
+            try:                                        # Video-Star-„Pfad“: weiche Bahn durch die Positions-Keys
+                v['x'], v['y'] = anim.path_position(tf.get('x', 0.0), tf.get('y', 0.0), t,
+                                                    aspect=self.W / float(self.H), alpha=float(mp.get('alpha', 0.5)))
+            except (TypeError, ValueError):
+                pass
         ctx = {'t': t, 'W_out': self.p['settings']['width'], 'H_out': self.p['settings']['height'], 'fps': self.fps}
         dx, dy, sc, rot = fxb.transform_deltas(clip.get('effects', []), t, ctx)
         v['x'] += dx
@@ -219,7 +229,7 @@ class Renderer:
         v = self.transform_params(clip, t)
         W, H = self.W, self.H
         fit = clip.get('fit', 'cover')
-        if clip['kind'] in ('text', 'shape', 'solid', 'adjust'):
+        if clip['kind'] in ('text', 'shape', 'solid', 'adjust', 'null'):
             sx0 = sy0 = 1.0
         elif fit == 'cover':
             sx0 = sy0 = max(W / src_w, H / src_h)
@@ -230,9 +240,17 @@ class Renderer:
         else:                                                          # none: 1 Quellpixel = 1 Exportpixel
             mw = (media or {}).get('width', src_w)
             sx0 = sy0 = self.px * mw / src_w
+        M = self._compose(v, sx0, sy0, v['anchor_x'] * src_w, v['anchor_y'] * src_h)
+        P = self.parent_matrix(clip, t)
+        if P is not None:
+            M = P @ M
+        return M, v
+
+    def _compose(self, v, sx0, sy0, ax, ay):
+        """Anker -> Skalierung -> Scherung -> Drehung -> Perspektive -> an die Position (Bildmitte + x/y)"""
+        W, H = self.W, self.H
         sx = sx0 * v['scale'] * v['scale_x'] * (-1 if v['flip_h'] else 1)
         sy = sy0 * v['scale'] * v['scale_y'] * (-1 if v['flip_v'] else 1)
-        ax, ay = v['anchor_x'] * src_w, v['anchor_y'] * src_h
         Tm = np.array([[1, 0, -ax], [0, 1, -ay], [0, 0, 1]], np.float64)
         S = np.diag([sx, sy, 1.0])
         kx, ky = math.tan(math.radians(v['skew_x'])), math.tan(math.radians(v['skew_y']))
@@ -249,7 +267,30 @@ class Renderer:
         ox = W / 2 + v['x'] * W                                        # Anker landet hier (Bildmitte + Verschiebung)
         oy = H / 2 + v['y'] * H
         Tp = np.array([[1, 0, ox], [0, 1, oy], [0, 0, 1]], np.float64)
-        return Tp @ M, v
+        return Tp @ M
+
+    def _clip_by_id(self, cid):
+        idx = getattr(self, '_clip_index', None)
+        if idx is None or idx[0] is not self.p['tracks']:
+            idx = (self.p['tracks'], {c['id']: c for tr in self.p['tracks'] for c in tr['clips']})
+            self._clip_index = idx
+        return idx[1].get(cid)
+
+    def parent_matrix(self, clip, t, depth=0):
+        """Nullebene / Eltern-Ebene (Video Star „Nullebene“): die Bewegung des Elternteils (Position, Größe, Drehung,
+        Scherung, Perspektive um seinen Anker im Bild) wirkt zusätzlich auf das Kind. Zeit = gleiche Timeline-Zeit;
+        außerhalb seiner Dauer behält das Elternteil den End- bzw. Anfangswert. Ketten bis 8 Stufen, Kreise werden ignoriert."""
+        pid = clip.get('parent')
+        if not pid or depth > 8:
+            return None
+        par = self._clip_by_id(pid)
+        if par is None or par is clip:
+            return None
+        tp = min(max(clip['start'] + t - par['start'], 0.0), par['dur'])
+        v = self.transform_params(par, tp)
+        Mp = self._compose(v, 1.0, 1.0, v['anchor_x'] * self.W, v['anchor_y'] * self.H)
+        Pp = self.parent_matrix(par, tp, depth + 1)
+        return Pp @ Mp if Pp is not None else Mp
 
     def cover_factor(self, clip, t, sw, sh, media=None):
         """Wie viel zusätzlicher Zoom (um den Ankerpunkt) nötig ist, damit die Quelle das ganze Bild deckt (1 = deckt schon).
@@ -258,8 +299,7 @@ class Renderer:
         if abs(M[2, 0]) > 1e-12 or abs(M[2, 1]) > 1e-12:
             return 1.0
         Mi = np.linalg.inv(M)
-        P = np.array([self.W / 2 + v['x'] * self.W, self.H / 2 + v['y'] * self.H, 1.0])
-        A = Mi @ P
+        A = np.array([v['anchor_x'] * sw, v['anchor_y'] * sh, 1.0])          # Anker im Quellbild (auch mit Eltern-Ebene)
         f = 1.0
         for cx, cy in ((0, 0), (self.W, 0), (0, self.H), (self.W, self.H)):
             B = Mi @ np.array([cx, cy, 1.0])
@@ -293,7 +333,7 @@ class Renderer:
             out = np.ones((self.H, self.W, 4), np.float32)
             out[..., :3] = np.array(anim.value(clip.get('color', [0, 0, 0]), t), np.float32)
             return out, None
-        if k == 'adjust':                               # in Übergängen: durchsichtig
+        if k in ('adjust', 'null'):                     # in Übergängen bzw. Nullebene: durchsichtig
             return np.zeros((self.H, self.W, 4), np.float32), None
         raise ValueError('Clip-Art %r kann nicht gerendert werden' % k)
 
@@ -324,8 +364,9 @@ class Renderer:
 
     def render_clip(self, clip, T, with_trails=True):
         t = T - clip['start']
-        if clip['kind'] == 'media' and (self.p['media'].get(clip.get('media')) or {}).get('kind', 'audio') == 'audio':
-            return np.zeros((self.H, self.W, 4), np.float32)   # reiner Ton auf einer Bildspur (alte Projekte): unsichtbar
+        if clip['kind'] == 'null' or (clip['kind'] == 'media' and
+                                      (self.p['media'].get(clip.get('media')) or {}).get('kind', 'audio') == 'audio'):
+            return np.zeros((self.H, self.W, 4), np.float32)   # Nullebene / reiner Ton auf einer Bildspur: unsichtbar
         trails = next((e for e in clip.get('effects', []) if e['type'] == 'motion_trails' and e.get('on', True)), None) if with_trails else None
         layer = self._render_clip_core(clip, t)
         if trails is not None:
@@ -444,6 +485,8 @@ class Renderer:
                     c = item[1]
                     if c['kind'] == 'adjust':          # Einstellungsebene auf einer Bildspur (alte/von Hand geänderte Projekte)
                         canvas = self._adjust(c, T, canvas)
+                        continue
+                    if c['kind'] == 'null':            # Nullebene: nur Bewegung für ihre Kinder, kein Bild
                         continue
                     layer = self.render_clip(c, T)
                     blend_mod.composite(canvas, layer, c.get('blend', 'normal'))

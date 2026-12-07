@@ -13,7 +13,7 @@ const el = (tag, attrs = {}, ...kids) => {
   return e;
 };
 const S = { pid: null, p: null, versions: [], sel: null, cut: null, T: 0, pps: 90, catalog: null, playing: false, gPath: null, drag: null };
-const CURVES = ['linear', 'hold', 'easeIn', 'easeOut', 'easeInOut', 'smooth', 'expoIn', 'expoOut', 'back', 'elastic', 'bounce', 'bezier'];
+const CURVES = ['linear', 'auto', 'hold', 'easeIn', 'easeOut', 'easeInOut', 'smooth', 'expoIn', 'expoOut', 'back', 'elastic', 'bounce', 'bezier'];
 
 function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), ms); }
 async function api(path, opts = {}) {
@@ -96,6 +96,12 @@ function buildLibs() {
   const tl = $('#tr-lib'); tl.innerHTML = '';
   tl.append(el('button', { on: { click: () => S.sel && tool('set_transition', { clip: S.sel, type: 'none' }) } }, 'kein Übergang'));
   for (const t of S.catalog.transitions) tl.append(el('button', { on: { click: () => { if (!S.sel) return toast('Erst den späteren Clip auswählen'); tool('set_transition', { clip: S.sel, type: t.type, dur: 0.4 }); } } }, t.label));
+  // Kombi-Übergänge: Keyframes auf beiden Clips (Zoom, Drehung, Wisch, Unschärfe, Blitz, Shake, RGB, Velocity) – danach im Graph änderbar
+  for (const t of (S.catalog.combos || [])) tl.append(el('button', { title: 'Kombi: ' + t.parts.join(' + ') + ' (als Keyframes, bearbeitbar)', on: { click: () => {
+    if (!S.sel) return toast('Erst den späteren Clip auswählen');
+    tool('combo_transition', { clip: S.sel, recipe: t.name }).then((r) => r && toast('Kombi-Übergang: ' + t.label + ' – Keyframes auf beiden Clips'));
+  } } }, '◆ ' + t.label));
+  tl.append(el('button', { title: 'Kombi-Übergang am gewählten Clip entfernen', on: { click: () => S.sel && tool('remove_combo', { clip: S.sel }) } }, '◆ entfernen'));
   // aus Vorlagen gelernte Übergänge (Effektbibliothek)
   for (const t of (S.catalog.transition_presets || [])) tl.append(el('button', { title: t.labels.join(', '), on: { click: () => { if (!S.sel) return toast('Erst den späteren Clip auswählen'); tool('set_transition', { clip: S.sel, type: 'vorlage', params: { preset: t.name } }); } } }, '★ ' + t.name));
   buildPresets();
@@ -378,6 +384,7 @@ $('#dup').onclick = () => S.sel && tool('duplicate_clip', { clip: S.sel });
 $('#del').onclick = () => { if (S.sel) { tool('delete_clip', { clip: S.sel }); S.sel = null; } };
 $('#add-track').onclick = () => tool('add_track', { kind: $('#add-track-kind').value });
 $('#add-text').onclick = async () => { let tr = S.p.tracks.find((t) => t.kind === 'text'); if (!tr) tr = { id: (await tool('add_track', { kind: 'text' })).track }; const r = await tool('add_clip', { track: tr.id, kind: 'text', text: 'Text', start: S.T, dur: 3 }); S.sel = r.clip; redraw(); };
+$('#add-null').onclick = async () => { let tr = S.p.tracks.find((t) => t.kind === 'video'); if (!tr) tr = { id: (await tool('add_track', { kind: 'video' })).track }; const r = await tool('add_clip', { track: tr.id, kind: 'null', start: S.T, dur: 3, props: { name: 'Nullebene' } }); S.sel = r.clip; redraw(); toast('Nullebene: bei anderen Clips unter „Eltern“ wählen, dann die Nullebene bewegen.'); };
 $('#add-adjust').onclick = async () => { let tr = S.p.tracks.find((t) => t.kind === 'adjust'); if (!tr) tr = { id: (await tool('add_track', { kind: 'adjust' })).track }; const r = await tool('add_clip', { track: tr.id, kind: 'adjust', start: S.T, dur: 2 }); S.sel = r.clip; redraw(); };
 $('#undo').onclick = () => tool('undo').then((r) => toast('Rückgängig: ' + r.undone));
 $('#redo').onclick = () => tool('redo').then((r) => toast('Wiederholt: ' + r.redone));
@@ -495,6 +502,28 @@ function renderInspector() {
       el('div', { class: 'row small' }, el('label', {}, el('input', { type: 'checkbox', ...(mb.on ? { checked: '' } : {}), on: { change: (e) => tool('set_motion_blur', { clip: c.id, on: e.target.checked }) } }), ' an'),
         'Verschluss°', el('input', { type: 'number', value: mb.shutter || 180, style: 'width:5em', on: { change: (e) => tool('set_motion_blur', { clip: c.id, on: true, shutter: Number(e.target.value) }) } }),
         'Proben', el('input', { type: 'number', value: mb.samples || 12, style: 'width:4em', on: { change: (e) => tool('set_motion_blur', { clip: c.id, on: true, samples: Number(e.target.value) }) } }))));
+    { // Pfad, Eltern-Ebene (Nullebene) und Keyframe-Werkzeuge
+      const mp = c.motion_path || {};
+      const others = S.p.tracks.flatMap((tr) => tr.clips).filter((x) => x.id !== c.id && x.kind !== 'adjust')
+        .sort((a, b) => (b.kind === 'null') - (a.kind === 'null'));
+      const par = el('select', { on: { change: (e) => tool('set_parent', { clip: c.id, parent: e.target.value || null }) } },
+        el('option', { value: '' }, '– keine –'),
+        ...others.map((x) => el('option', { value: x.id, ...(c.parent === x.id ? { selected: '' } : {}) }, (x.kind === 'null' ? '◇ ' : '') + (x.name || x.id))));
+      const t0 = () => +(S.T - c.start).toFixed(4);
+      const op = (args) => tool('keyframes_op', Object.assign({ clip: c.id, prefix: 'transform' }, args));
+      box.append(el('div', { class: 'sec' }, el('b', {}, 'Bewegung: Pfad & Nullebene'),
+        el('div', { class: 'row small' },
+          el('label', { title: 'Position folgt einer weichen Bahn durch alle Positions-Keyframes (wie „Pfad“ in Video Star)' },
+            el('input', { type: 'checkbox', ...(mp.on ? { checked: '' } : {}), on: { change: (e) => tool('motion_path', { clip: c.id, on: e.target.checked }) } }), ' Pfad (Bogen)'),
+          'Eltern', par),
+        el('div', { class: 'row small' }, 'Keyframes:',
+          el('button', { title: 'Bewegung rückwärts (Kurven werden mit umgedreht)', on: { click: () => op({ op: 'reverse' }) } }, '↺ rückwärts'),
+          el('button', { title: 'Abstände strecken/stauchen ab der Abspielposition', on: { click: () => { const f = Number(prompt('Faktor (z. B. 0.5 = doppelt so schnell, 2 = halb so schnell)', '0.5')); if (f > 0) op({ op: 'stretch', factor: f, pivot: Math.max(0, t0()) }); } } }, '⇔ Tempo'),
+          el('button', { title: 'Bewegung wiederholen', on: { click: () => { const n = parseInt(prompt('Wie oft wiederholen?', '2'), 10); if (n > 0) op({ op: 'loop', count: n, pingpong: confirm('Hin und her (OK) oder immer gleich (Abbrechen)?') }); } } }, '⟳ Schleife'),
+          el('button', { title: 'alle Bewegungs-Keyframes an die Abspielposition kopieren', on: { click: () => { const ks = clipKeyTimes(c); if (ks.length < 2) return toast('Erst zwei Keyframes setzen.'); op({ op: 'duplicate', t0: ks[0], t1: ks[ks.length - 1], at: Math.max(0, t0()) }); } } }, '⧉ hierher'),
+          el('button', { title: 'alle Bewegungs-Keyframes auf weiche Auto-Kurve (Geschwindigkeit ohne Ruck durch die Keys)', on: { click: async () => {
+            for (const k of ['x', 'y', 'scale', 'rotation']) { const v = (c.transform || {})[k]; if (v && v.keys) await tool('set_curve', { clip: c.id, path: 'transform.' + k, curve: 'auto', all: true }); } } } }, '〜 weich'))));
+    }
     const au = c.audio || {};
     box.append(el('div', { class: 'sec' }, el('b', {}, 'Ton'),
       el('div', { class: 'row small' }, 'Lautst.', el('input', { type: 'number', step: 0.05, value: typeof au.volume === 'number' ? au.volume : 1, style: 'width:5em', on: { change: (e) => tool('set_audio', { clip: c.id, volume: Number(e.target.value) }) } }),

@@ -139,7 +139,7 @@ def args_for(name, params):
             v = rng.choice(EFFECTS) if name == 'add_effect' else rng.choice(TRANS) if name == 'set_transition' else \
                 rng.choice(MASKS) if name == 'add_mask' else rng.choice(['x'])
         elif n == 'kind':
-            v = rng.choice(['video', 'audio', 'text', 'adjust', 'media', 'image', 'bogus']) if name in ('add_track', 'add_clip') else \
+            v = rng.choice(['video', 'audio', 'text', 'adjust', 'media', 'image', 'null', 'bogus']) if name in ('add_track', 'add_clip') else \
                 rng.choice(list(KINDS) + ['bogus']) if 'preset' in name else rng.choice(['user', 'beat', 'drop'])
         elif n in ('t', 'T', 'at', 'start', 'new_t'):
             v = rfloat(-0.5, 8)
@@ -171,6 +171,23 @@ def args_for(name, params):
                 v = rng.choice([{}, {'preset': 'gibtsnicht'}, {'dir': 'left'}])
             else:
                 v = {}
+        elif n == 'recipe':
+            from staredit import combo
+            v = rng.choice(list(combo.RECIPES) + ['bogus'])
+        elif n == 'op':
+            v = rng.choice(['reverse', 'stretch', 'duplicate', 'loop', 'shift', 'offset', 'bogus'])
+        elif n == 'parent':
+            v = rng.choice([rclip(), None, 'cBOGUS'])
+        elif n in ('alpha', 'factor', 'pivot', 't0', 't1', 'dt', 'dv'):
+            v = rng.choice([rfloat(-1, 3), None, 'x'])
+        elif n in ('count', 'before', 'after'):
+            v = rng.choice([0, 1, 3, 12, 99, -2])
+        elif n == 'direction':
+            v = rng.choice([1, -1, 'left', 0])
+        elif n == 'pingpong':
+            v = rng.random() < 0.5
+        elif n == 'prefix':
+            v = rng.choice(['transform', '', 'effects', 'bogus', 'transform.x'])
         elif n == 'keys':
             v = [{'t': 0.0, 'v': rfloat(0.2, 3)}, {'t': rfloat(0.1, 2), 'v': rfloat(0.2, 3)}]
             if rng.random() < 0.2:

@@ -11,7 +11,7 @@ import uuid
 FORMAT = 'staredit/1'
 
 TRACK_KINDS = ('video', 'audio', 'text', 'adjust')
-CLIP_KINDS = ('media', 'text', 'shape', 'solid', 'adjust')
+CLIP_KINDS = ('media', 'text', 'shape', 'solid', 'adjust', 'null')   # null = Nullebene (unsichtbar, Eltern-Bewegung)
 
 
 def clip_fits(track_kind, clip_kind, media=None):

@@ -501,7 +501,7 @@ class Session:
         return {k: tr[k] for k in ('id', 'name', 'visible', 'locked', 'muted')}
 
     # ------------------------------------------------------------------ Clips
-    @tool('Clip auf eine Spur legen. kind: media (mit media), text (mit text), shape, solid, adjust. dur ohne Angabe: Medienlänge bzw. 3 s')
+    @tool('Clip auf eine Spur legen. kind: media (mit media), text (mit text), shape, solid, adjust, null (Nullebene). dur ohne Angabe: Medienlänge bzw. 3 s')
     def add_clip(self, track, start=0.0, dur=None, media=None, src_in=0.0, kind='media', text=None, snap=False, props=None):
         tr = self._track(track)
         if kind not in model.CLIP_KINDS:
@@ -673,6 +673,9 @@ class Session:
             for x in tr['clips']:
                 if x['start'] >= c['start']:
                     x['start'] = round(max(c['start'], x['start'] - c['dur']), 6)
+        for _, x in model.all_clips(self.p):            # Kinder einer gelöschten Nullebene werden gelöst
+            if x.get('parent') == clip:
+                x.pop('parent', None)
         return {'deleted': clip}
 
     @tool('Clip-Eigenschaften setzen: name, fit (cover/contain/stretch/none), blend, locked, visible, color')
@@ -850,6 +853,116 @@ class Session:
             if all or (t is not None and abs(k['t'] - float(t)) < 1e-3):
                 k['i'] = curve
         return {'path': path}
+
+    @tool('Pfad (wie Video Star): Position folgt einer weichen Bahn durch alle Positions-Keyframes statt geraden Linien; '
+          'on, alpha (0 = gleichmäßig, 0.5 = zentripetal/Standard, 1 = straff)')
+    def motion_path(self, clip, on=True, alpha=0.5):
+        _, c = self._clip(clip)
+        a = float(_num(alpha, 'alpha'))
+        if not 0.0 <= a <= 1.0:
+            raise ToolError('alpha 0..1')
+        if on:
+            c['motion_path'] = {'on': True, 'alpha': a}
+        else:
+            c.pop('motion_path', None)
+        return {'clip': clip, 'path': bool(on)}
+
+    @tool('Eltern-Ebene setzen (Video Star „Nullebene“): parent = Clip-ID (meist ein Clip der Art null), dessen Bewegung '
+          'zusätzlich auf diesen Clip wirkt; parent leer = lösen')
+    def set_parent(self, clip, parent=None):
+        _, c = self._clip(clip)
+        if not parent:
+            c.pop('parent', None)
+            return {'clip': clip, 'parent': None}
+        if parent == clip:
+            raise ToolError('Ein Clip kann nicht sein eigenes Elternteil sein')
+        _, par = self._clip(parent, write=False)
+        seen, cur = {clip}, par
+        while cur is not None and cur.get('parent'):           # keine Kreise (A -> B -> A)
+            if cur['parent'] in seen or len(seen) > 16:
+                raise ToolError('Eltern-Kette wäre ein Kreis')
+            seen.add(cur['id'])
+            try:
+                cur = model.find_clip(self.p, cur['parent'])[1]
+            except KeyError:
+                cur = None
+        c['parent'] = parent
+        return {'clip': clip, 'parent': parent}
+
+    @tool('Keyframes bearbeiten (alle animierten Werte mit dem Pfad-Anfang prefix, z. B. "transform", '
+          '"effects.<id>", leer = alles): op reverse (rückwärts), stretch (Abstände mal factor um pivot), duplicate '
+          '(Bereich t0..t1 nach at kopieren), loop (Bereich count-mal anhängen, pingpong = hin und her), shift (um dt '
+          'verschieben), offset (Werte um dv verschieben, nur ein Wert: path)')
+    def keyframes_op(self, clip, op, prefix='transform', t0=None, t1=None, factor=None, pivot=None, at=None, count=1,
+                     pingpong=False, dt=None, dv=None, path=None):
+        _, c = self._clip(clip)
+        ops = ('reverse', 'stretch', 'duplicate', 'loop', 'shift', 'offset')
+        if op not in ops:
+            raise ToolError('op: %s' % ', '.join(ops))
+        t0 = None if t0 is None else float(_num(t0, 't0'))
+        t1 = None if t1 is None else float(_num(t1, 't1'))
+        if t0 is not None and t1 is not None and t1 <= t0:
+            raise ToolError('t1 muss nach t0 liegen')
+        if op == 'offset':
+            if not path or dv is None:
+                raise ToolError('offset braucht path und dv')
+            cont, key = _resolve(c, path)
+            if not anim.is_animated(cont.get(key)):
+                raise ToolError('%s hat keine Keyframes' % path)
+            cont[key] = anim.offset_values(cont[key], float(_num(dv, 'dv')), t0, t1)
+            return {'changed': 1}
+        if op == 'duplicate' and (at is None or t0 is None or t1 is None):
+            raise ToolError('duplicate braucht t0, t1 und at')
+        if op == 'stretch' and factor is None:
+            raise ToolError('stretch braucht factor')
+        if op == 'shift' and dt is None:
+            raise ToolError('shift braucht dt')
+
+        def fn(spec):
+            if op == 'reverse':
+                return anim.reverse_keys(spec, t0, t1)
+            if op == 'stretch':
+                return anim.stretch_keys(spec, float(_num(factor, 'factor')), None if pivot is None else float(_num(pivot, 'pivot')), t0, t1)
+            if op == 'duplicate':
+                return anim.duplicate_keys(spec, t0, t1, float(_num(at, 'at')))
+            if op == 'loop':
+                return anim.loop_keys(spec, t0, t1, int(_num(count, 'count')), bool(pingpong))
+            sel = anim.keys_between(spec, -1e9 if t0 is None else t0, 1e9 if t1 is None else t1)
+            spec = copy.deepcopy(spec)
+            ids = {(k['t'], repr(k['v'])) for k in sel}
+            for k in spec['keys']:
+                if (k['t'], repr(k['v'])) in ids:
+                    k['t'] = round(k['t'] + float(_num(dt, 'dt')), 6)
+            spec['keys'].sort(key=lambda k: k['t'])
+            return spec
+
+        n = 0
+        pre = (prefix or '').rstrip('.')
+
+        def walk(o, here):
+            nonlocal n
+            if isinstance(o, dict):
+                for k in list(o):
+                    v, p2 = o[k], here + [k]
+                    if anim.is_animated(v):
+                        name = '.'.join(p2)
+                        if not pre or name == pre or name.startswith(pre + '.'):
+                            try:
+                                o[k] = fn(v)
+                            except ValueError as e:
+                                raise ToolError(str(e))
+                            n += 1
+                    else:
+                        walk(v, p2)
+            elif isinstance(o, list):
+                for x in o:
+                    walk(x, here + [x['id']] if isinstance(x, dict) and isinstance(x.get('id'), str) else here)
+        for k in ('transform', 'effects', 'masks', 'audio', 'text', 'motion_blur', 'time'):
+            if k in c:
+                walk(c[k], [k])
+        if not n:
+            raise ToolError('keine Keyframes unter %r' % (prefix or 'Clip'))
+        return {'changed': n}
 
     @tool('Wert/Keyframes eines Clips lesen (für Graph-Editor): Werte über die Zeit', mutates=False)
     def get_value(self, clip, path, samples=60):
@@ -1094,6 +1207,40 @@ class Session:
         _check_transition(t)
         c['transition_in'] = t
         return {'transition': t}
+
+    @tool('Kombi-Übergang am Schnitt vor clip (Clip danach) als Keyframes auf beiden Clips: recipe (zoom_blur_spin, '
+          'flash_zoom_shake, whip_blur, velocity_punch, blur_to_sharp, spin_flash, rgb_punch, zoom_through), strength '
+          '(0.2-3), before/after = Bilder vor/nach dem Schnitt, direction 1/-1; ersetzt den Übergang an diesem Schnitt')
+    def combo_transition(self, clip, recipe, strength=1.0, before=None, after=None, direction=1):
+        from . import combo
+        self._clip(clip)
+        tr, a, b = combo.at_cut(self.p, clip)
+        if a is not None and (tr.get('locked') or a.get('locked')):
+            raise ToolError('Clip davor ist gesperrt')
+        fr = None
+        if before is not None or after is not None:
+            d = combo.RECIPES.get(recipe, {}).get('frames', (5, 6))
+            fr = (int(_num(before, 'before')) if before is not None else d[0], int(_num(after, 'after')) if after is not None else d[1])
+        try:
+            r = combo.apply(self.p, a, b, recipe, float(_num(strength, 'strength')), fr, direction)
+        except ValueError as e:
+            raise ToolError(str(e))
+        b['transition_in'] = None
+        r['clip_before'] = a['id'] if a is not None else None
+        return r
+
+    @tool('Kombi-Übergang am Schnitt vor clip entfernen (nur seine Effekte, Tempo und Bewegungsunschärfe)')
+    def remove_combo(self, clip):
+        from . import combo
+        self._clip(clip)
+        _, a, b = combo.at_cut(self.p, clip)
+        combo.remove(a, b)
+        return {'clip': clip}
+
+    @tool('Kombi-Übergänge auflisten (Rezepte mit Bausteinen)', mutates=False)
+    def list_combos(self):
+        from . import combo
+        return {'combos': combo.recipes()}
 
     @tool('Übergänge aus der Effektbibliothek auflisten (aus Vorlagen gelernt: Wischer, Zoom-Stoß, Blitz, Schwarzbild, geteilt, Unschärfe, Glitch)', mutates=False)
     def list_transition_presets(self, label=None):
@@ -1447,6 +1594,8 @@ class Session:
         from . import qr
         if isinstance(images, str):
             images = [images]
+        if not isinstance(images, (list, tuple)) or not images or not all(isinstance(x, str) for x in images):
+            raise ToolError('images: Bilddatei oder Liste von Bilddateien angeben')
         texts = []
         for im in images:
             path = im if os.path.isabs(im) else os.path.join(self.dir, im)

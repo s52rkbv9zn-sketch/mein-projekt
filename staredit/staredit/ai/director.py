@@ -11,6 +11,7 @@ import random
 
 import numpy as np
 
+from .. import combo as combo_mod
 from .. import anim, model, timemap
 from ..effects import base as fxb
 from ..analysis.audio import beat_grid
@@ -537,10 +538,12 @@ class Director:
         bd = 60.0 / plan['bpm']
         shots = plan['shots']
         made = {}
+        last_combo = None
         for k in range(1, len(shots)):
             sh, pr = shots[k], shots[k - 1]
-            if only is not None and sh['i'] not in only and pr['i'] not in only:
+            if only is not None and sh['i'] not in only:     # Übergang gehört zum Clip danach: beibehaltene Clips behalten ihn
                 continue
+            sh.pop('combo', None)
             st = self._shot_style(plan, sh)
             I = self.section_at(plan, sh['start'])['intensity']
             is_drop = any(abs(sh['start'] - d) < 0.05 for d in plan.get('drops', []))
@@ -579,9 +582,44 @@ class Director:
                 params = {'amount': round(0.4 + 0.5 * st['punch'], 3), 'blur': round(0.25 + 0.4 * st['motion_blur'], 3)}
             if tr == 'flash':
                 params = {'strength': round(0.6 + 0.4 * st['flash'], 3)}
+            cb = self._combo_for(tr, st, I, is_drop, k, last_combo, rng)
+            if cb is not None:                   # Kombi-Übergang: Keyframes auf beiden Clips (bearbeitbar), harter Schnitt
+                fr = combo_mod.RECIPES[cb]['frames']
+                f = 0.8 + 0.6 * st['smooth']
+                fmax = max(2, int(0.45 * short * self.fps))
+                sh['combo'] = {'recipe': cb, 'strength': round(float(np.clip((0.6 + 0.6 * st['punch']) * (0.75 + 0.5 * I), 0.4, 1.5)), 3),
+                               'frames': [int(np.clip(round(fr[0] * f), 2, fmax)), int(np.clip(round(fr[1] * f), 2, fmax))],
+                               'direction': 1 if k % 2 == 0 else -1}
+                sh['transition'] = None
+                last_combo = cb
+                made[combo_mod.RECIPES[cb]['label']] = made.get(combo_mod.RECIPES[cb]['label'], 0) + 1
+                continue
             sh['transition'] = {'type': tr, 'dur': round(dur, 3), 'align': 0.5, 'params': params}
             made[tr] = made.get(tr, 0) + 1
         self.note('Übergänge: ' + (', '.join('%s %dx' % kv for kv in sorted(made.items(), key=lambda x: -x[1])) or 'nur harte Schnitte'))
+
+    COMBO_FOR = {'whip': ['whip_blur'], 'zoom_in': ['zoom_through', 'zoom_blur_spin'], 'spin': ['zoom_blur_spin', 'spin_flash'],
+                 'flash': ['flash_zoom_shake', 'spin_flash'], 'shake': ['flash_zoom_shake'], 'glitch': ['rgb_punch'],
+                 'blur': ['blur_to_sharp']}
+
+    def _combo_for(self, tr, st, I, is_drop, k, last, rng):
+        """Übergangsart -> Kombi-Übergang (mehrere Bewegungen zugleich, mit Bewegungsunschärfe). Am Drop der stärkste,
+        nie zweimal derselbe hintereinander; ruhige Stile behalten weiche Übergänge (Überblenden, Morph)."""
+        if self.opts.get('no_combo'):
+            return None
+        opts = list(self.COMBO_FOR.get(tr, []))
+        if not opts:
+            return None
+        if is_drop:
+            opts = ['flash_zoom_shake', 'velocity_punch'] if st['punch'] + st['flash'] > 0.6 else ['velocity_punch', 'zoom_blur_spin']
+        elif tr == 'zoom_in' and st['punch'] > 0.55:
+            opts = ['zoom_blur_spin', 'velocity_punch', 'zoom_through']
+        elif tr == 'zoom_in' and st['smooth'] > 0.6:
+            opts = ['zoom_through']
+        alt = [o for o in opts if o != last]
+        if not alt:                                   # gleiche Art wie eben: verwandtes Rezept nehmen
+            alt = [o for o in ('zoom_through', 'whip_blur', 'blur_to_sharp', 'zoom_blur_spin') if o != last]
+        return rng.choice(alt)
 
     # ------------------------------------------------------------------ Effekte & Farbe
     def _effects(self, plan, rng):
@@ -742,6 +780,26 @@ class Director:
             sh['clip_id'] = c['id']
             new.append(c)
         vt['clips'] = new
+        for k in range(1, len(plan['shots'])):            # Kombi-Übergänge zwischen den fertigen Clips schreiben
+            sh = plan['shots'][k]
+            a, b = new[k - 1], new[k]
+            cb = sh.get('combo')
+            want = [cb['recipe'], round(float(cb['strength']), 4), int(cb['frames'][0]), int(cb['frames'][1]),
+                    -1 if cb.get('direction', 1) == -1 else 1] if cb else None
+            sides = []                                 # beibehaltene Clips mit gleichem Übergang bleiben unberührt
+            for side, c, i in (('out', a, plan['shots'][k - 1]['i']), ('in', b, sh['i'])):
+                if not (keep_clips and i in keep_clips and combo_mod.spec_of(c, side) == want):
+                    sides.append(side)
+            if not sides:
+                continue
+            if cb:
+                try:
+                    combo_mod.apply(p, a, b, cb['recipe'], cb['strength'], tuple(cb['frames']), cb.get('direction', 1), self.fps,
+                                    sides=tuple(sides))
+                except ValueError as e:
+                    self.note('Kombi-Übergang %d übersprungen: %s' % (k, e))
+            else:
+                combo_mod.remove(a if 'out' in sides else None, b if 'in' in sides else None)
         at = tracks['music']
         song = model.new_clip(self.opts['song'], 0.0, D, plan['song_in'], name='Song')
         song['audio']['fade_out'] = 0.35 if plan['song_in'] + D < self.music['duration'] - 0.5 else 0.0
