@@ -637,9 +637,15 @@ class Renderer:
             rgba = cv2.warpAffine(rgba, M, (self.W, self.H), flags=self.interp, borderMode=cv2.BORDER_REFLECT)
         ctx = self._ctx(clip, t)
         ctx['opaque'] = True
-        rgba = fxb.apply_stack(clip.get('effects', []), rgba, t, ctx)
+        # Masken einer Einstellungsebene gelten in Bildkoordinaten (je Effekt und für den ganzen Clip)
+        rgba = fxb.apply_stack(clip.get('effects', []), rgba, t, ctx,
+                               mask_fn=lambda mk, tt: masks_mod.render_mask(mk, tt, self.W, self.H))
         op = float(anim.value(clip.get('transform', {}).get('opacity', 1.0), t))
         out = rgba[..., :3]
+        if clip.get('masks'):
+            mk = masks_mod.combine(clip['masks'], t, self.W, self.H)
+            if mk is not None:
+                out = canvas * (1 - mk[..., None]) + out * mk[..., None]
         if op < 1.0:
             out = canvas * (1 - op) + out * op
         return out

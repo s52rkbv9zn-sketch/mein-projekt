@@ -129,9 +129,13 @@ def _wrap(a):
     P('core', 0.25, 0.0, 1.0, 'Kern'), P('rays', 0.0, 0.0, 2.0, 'Lichtstrahlen'), P('ray_count', 9, 1, 40, 'Anzahl Strahlen'),
     P('ray_dir', -90.0, -360.0, 360.0, 'Strahlrichtung', unit='°'), P('ray_spread', 1.0, 0.02, 1.0, 'Fächer (1 = rundum)'),
     P('ray_length', 0.6, 0.05, 2.0, 'Strahllänge'), P('ray_turn', 0.0, -3600.0, 3600.0, 'Strahlen drehen', unit='°'),
-    P('star', 0.0, 0.0, 2.0, 'Stern-Zacken'), P('star_points', 4, 2, 8, 'Zacken'), P('ghosts', 0.0, 0.0, 1.0, 'Linsen-Reflexe'),
-    P('haze', 0.0, 0.0, 2.0, 'Dunst aufhellen'), P('color', [0.92, 0.97, 1.0], label='Farbe', unit='color'), P('seed', 5, 0, 999, 'Zufall')],
-    desc='Scheinwerfer wie auf der Bühne: greller Kern, Schein, Lichtstrahlen durch den Dunst, Stern-Zacken, Linsen-Reflexe')
+    P('star', 0.0, 0.0, 2.0, 'Stern-Zacken'), P('star_points', 4, 2, 24, 'Zacken'), P('ghosts', 0.0, 0.0, 1.0, 'Linsen-Reflexe'),
+    P('haze', 0.0, 0.0, 2.0, 'Dunst aufhellen'), P('color', [0.92, 0.97, 1.0], label='Farbe', unit='color'), P('seed', 5, 0, 999, 'Zufall'),
+    P('star_length', 2.2, 0.3, 10.0, 'Zackenlänge (x Schein)'), P('star_random', 0.0, 0.0, 1.0, 'Zacken ungleich (Länge, Stärke, Winkel)'),
+    P('smoke', 0.0, 0.0, 1.0, 'Rauch im Licht (Schein und Strahlen mit Schwaden)'),
+    P('smoke_scale', 240.0, 20.0, 1200.0, 'Größe der Schwaden', unit='px'), P('smoke_speed', 1.0, 0.0, 5.0, 'Tempo der Schwaden')],
+    desc='Scheinwerfer wie auf der Bühne: greller Kern, Schein, Lichtstrahlen durch den Dunst (mit Rauchschwaden), '
+         'Stern-Zacken (gleichmäßig oder als Sternfunkeln), Linsen-Reflexe')
 def stage_light(rgb, p, ctx):
     """Bühnen-Scheinwerfer (auf halber Größe gerechnet, Bildschirm-Mischung). size = Radius des Scheins in Bildbreiten,
     ray_length in Bildbreiten. Strahlen: ray_count Lichtkegel im Fächer um ray_dir (0° = rechts, -90° = oben),
@@ -147,8 +151,9 @@ def stage_light(rgb, p, ctx):
     dx, dy = x - cx, y - cy
     d = np.sqrt(dx * dx + dy * dy) + 1e-3
     lay = 0.85 * np.exp(-(d / R) ** 2) + 0.3 * np.exp(-(d / (2.6 * R)) ** 2) + 0.08 * np.exp(-d / (6.0 * R))
+    lens = np.zeros_like(d)                                    # Kern, Zacken, Reflexe: Linse, ohne Rauch
     if p['core'] > 0:
-        lay += 1.6 * p['core'] * np.exp(-(d / max(1.0, 0.22 * R)) ** 2)
+        lens += 1.6 * p['core'] * np.exp(-(d / max(1.0, 0.22 * R)) ** 2)
     th = np.arctan2(dy, dx)
     rng = np.random.default_rng(int(p['seed']))
     if p['rays'] > 0:
@@ -166,13 +171,21 @@ def stage_light(rgb, p, ctx):
         lay += p['rays'] * 0.55 * cv2.GaussianBlur((beam * radial).astype(np.float32), (0, 0), 2.0)
     if p['star'] > 0:
         k = int(p['star_points'])
+        rr = float(p.get('star_random', 0.0))
+        SL = float(p.get('star_length', 2.2))
+        srng = np.random.default_rng(int(p['seed']) + 7)
         st = np.zeros_like(d)
         for j in range(k):
-            a = j * 2 * np.pi / k                              # 4 Zacken = Kreuz (rechts, unten, links, oben)
+            a = j * 2 * np.pi / k + rr * srng.uniform(-0.5, 0.5) * 2 * np.pi / k   # 4 Zacken = Kreuz
+            ln = SL * (1 - rr * srng.uniform(0.0, 0.8))
+            sg = 1 - rr * srng.uniform(0.0, 0.7)
             perp = np.abs(d * np.sin(th - a))
             along = np.cos(th - a) > 0
-            st += along * np.exp(-(perp / 1.1) ** 2) * np.exp(-d / (2.2 * R))
-        lay += p['star'] * 1.2 * st
+            wid = 1.1 * (1 - 0.4 * rr) + 0.004 * d * rr                          # Funkeln: zur Spitze hin weicher
+            st += sg * along * np.exp(-(perp / wid) ** 2) * np.exp(-d / (ln * R))
+        if rr > 0:
+            st = cv2.GaussianBlur(st.astype(np.float32), (0, 0), 0.6)
+        lens += p['star'] * 1.2 * st
     if p['ghosts'] > 0:
         mx, my = sw / 2.0, sh / 2.0
         for q, rr, a in ((-0.45, 0.35, 0.22), (-0.8, 0.22, 0.3), (-1.15, 0.5, 0.12), (0.35, 0.15, 0.18)):
@@ -180,13 +193,79 @@ def stage_light(rgb, p, ctx):
             gr = max(2.0, R * rr * 1.6)
             dg = np.sqrt((x - gx) ** 2 + (y - gy) ** 2)
             ring = np.clip(1 - np.abs(dg - gr * 0.85) / max(gr * 0.18, 1), 0, 1)
-            lay += p['ghosts'] * a * (np.clip(1 - dg / gr, 0, 1) ** 0.5 * 0.6 + ring * 0.8)
-    lay = cv2.resize(lay.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+            lens += p['ghosts'] * a * (np.clip(1 - dg / gr, 0, 1) ** 0.5 * 0.6 + ring * 0.8)
+    sm = float(p.get('smoke', 0.0))
+    if sm > 0:                                                 # Licht im Rauch: Schein und Strahlen mit Schwaden
+        tt = float(ctx.get('t', 0.0)) * float(p.get('smoke_speed', 1.0))
+        sc = max(4.0, _px(ctx, p.get('smoke_scale', 90.0)) / 2.0)
+        f = noise.field(sh, sw, sc, tt * 0.35, 3, seed=int(p['seed']) + 101, step=4,
+                        offset=(tt * sc * 0.15, -tt * sc * 0.45))
+        f = cv2.GaussianBlur(f.astype(np.float32), (0, 0), max(0.8, sc * 0.04))
+        z = (f - float(f.mean())) / (float(f.std()) + 1e-6)
+        tex = np.clip(1.0 + 0.45 * z, 0.12, 2.0)
+        k = sm * np.clip(d / (1.5 * R), 0.0, 1.0)              # am Kern kein Rauch-Loch
+        lay = lay * (1.0 - k + k * tex)
+    lay = cv2.resize((lay + lens).astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
     out = screen(rgb, lay[..., None] * np.array(p['color'], np.float32) * it)
     if p['haze'] > 0:
         near = cv2.resize(np.exp(-(d / (3.5 * R)) ** 2).astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)[..., None]
         out = np.clip(out + rgb * near * p['haze'] * it, 0, 1)
     return out
+
+
+@register('smoke', 'Rauch', 'glow', params=[
+    P('amount', 0.6, 0.0, 3.0, 'Stärke'), P('density', 0.5, 0.0, 1.0, 'Dichte (Anteil mit Schwaden)'),
+    P('scale', 260.0, 20.0, 2000.0, 'Größe der Schwaden', unit='px'), P('speed', 1.0, 0.0, 10.0, 'Tempo'),
+    P('direction', -90.0, -360.0, 360.0, 'Zugrichtung (-90 = steigt auf)', unit='°'),
+    P('swirl', 0.7, 0.0, 2.0, 'Verwirbelung'), P('detail', 0.35, 0.0, 1.0, 'feine Fasern'),
+    P('ambient', 0.06, 0.0, 1.0, 'Grundlicht'), P('lit', 1.5, 0.0, 6.0, 'vom Licht im Bild angestrahlt'),
+    P('light_radius', 90.0, 5.0, 1000.0, 'Streuweite des Lichts', unit='px'),
+    P('threshold', 0.0, 0.0, 0.95, 'nur Licht über dieser Helligkeit strahlt den Rauch an'),
+    P('floor', 0.0, 0.0, 3.0, 'Bodennebel'), P('floor_height', 0.3, 0.02, 1.0, 'Höhe des Bodennebels'),
+    P('color', [0.9, 0.95, 1.0], label='Farbe', unit='color'), P('seed', 1, 0, 999, 'Zufall')],
+    desc='Bühnenrauch: verwirbelte, langsam ziehende Schwaden, die vom Licht im Bild angestrahlt werden (hell um '
+         'Scheinwerfer und Strahlen, dunkel im Schatten), optional Bodennebel. Unter eine Person gelegt = Rauch hinten, '
+         'darüber mit wenig Stärke = Rauch vorn.')
+def smoke(rgb, p, ctx):
+    """Rauch auf Viertelgröße: Rauschfeld (fbm) mit Verwirbelung (Koordinaten über zwei langsame Felder verschoben),
+    zieht in `direction`. Beleuchtung = Grundlicht + weichgezeichnete Helligkeit des Bildes (Licht streut im Rauch)."""
+    h, w = rgb.shape[:2]
+    a = float(p['amount'])
+    if a <= 0:
+        return rgb
+    sw, sh = max(16, w // 4), max(16, h // 4)
+    t = float(ctx.get('t', 0.0)) * float(p['speed'])
+    sc = max(4.0, _px(ctx, p['scale']) / 4.0)
+    seed = int(p['seed'])
+    ang = math.radians(float(p['direction']))
+    run = t * sc * 0.35                                         # Zug: Strukturen wandern je Sekunde ~ein Drittel ihrer Größe
+    off = (-math.cos(ang) * run, -math.sin(ang) * run)
+    base = noise.field(sh, sw, sc, t * 0.10, 4, seed=seed, step=2, offset=off)
+    sw2 = float(p['swirl'])
+    if sw2 > 0:
+        u = noise.field(sh, sw, sc * 1.7, t * 0.07, 2, seed=seed + 11, step=4, offset=(off[0] * 0.5, off[1] * 0.5))
+        v = noise.field(sh, sw, sc * 1.7, t * 0.07 + 5.3, 2, seed=seed + 23, step=4, offset=(off[0] * 0.5, off[1] * 0.5))
+        gx, gy = np.meshgrid(np.arange(sw, dtype=np.float32), np.arange(sh, dtype=np.float32))
+        k = sc * sw2 * 2.2
+        base = cv2.remap(base, gx + u * k, gy + v * k, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    z = base / 0.16                                             # ~Standardabweichung des fbm-Felds
+    s = np.clip(0.5 + 0.32 * (z + 2.4 * (float(p['density']) - 0.5)), 0.0, 1.0) ** 1.6
+    if p['detail'] > 0:                                         # feine Fasern in den Schwaden
+        fine = noise.field(sh, sw, sc * 0.22, t * 0.25, 3, seed=seed + 41, step=1, offset=(off[0] * 1.3, off[1] * 1.3))
+        s = s * np.clip(1.0 + float(p['detail']) * fine / 0.16 * 0.45, 0.2, 1.8)
+    if p['floor'] > 0:
+        yy = np.linspace(0, 1, sh, dtype=np.float32)[:, None]
+        fh = max(0.02, float(p['floor_height']))
+        s = s * (1.0 + float(p['floor']) * np.clip((yy - (1 - fh)) / fh, 0, 1) ** 1.3)
+    L = cv2.resize(np.ascontiguousarray(luma(rgb)), (sw, sh), interpolation=cv2.INTER_AREA)
+    thr = float(p.get('threshold', 0.0))
+    if thr > 0:
+        L = np.clip((L - thr) / (1.0 - thr), 0.0, 1.0)
+    r = max(1.0, _px(ctx, p['light_radius']) / 4.0)
+    illum = float(p['ambient']) + float(p['lit']) * (0.55 * gauss(L, r) + 0.45 * gauss(L, r * 3.0))
+    S = (0.85 * (1.0 - np.exp(-a * s * illum))).astype(np.float32)   # weich sättigen: Schwaden bleiben auch am Licht sichtbar
+    S = cv2.resize(cv2.GaussianBlur(S, (0, 0), 0.8), (w, h), interpolation=cv2.INTER_CUBIC)
+    return screen(rgb, np.clip(S, 0, 1)[..., None] * np.array(p['color'], np.float32))
 
 
 @register('vignette', 'Vignette', 'glow', params=[

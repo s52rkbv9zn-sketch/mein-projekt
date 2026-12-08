@@ -6,7 +6,11 @@ Felix per KI freistellen (RobustVideoMatting, zeitlich durchgehend), auf dunkle 
 (Dunst, Gegenlicht hinter dem Oberkörper, Kantenlicht an der Silhouette), Schwarz-Weiß.
 Das Sender-Logo oben rechts fällt mit dem Hintergrund weg (Alpha dort zusätzlich auf 0).
 
-    python3 prep.py RVM.onnx QUELL_ORDNER AUSGABE_ORDNER [NAME ...]
+    python3 prep.py RVM.onnx QUELL_ORDNER AUSGABE_ORDNER [--natural] [NAME ...]
+
+--natural (v4, Feedback „Felix sieht unecht aus“): weiche Grauwerte statt Kontrast-Kurve, kein heller Umriss (nur ein
+schwaches, breites Kantenlicht von oben), kein eingebranntes Gegenlicht-Oval, Dunst als mehrstufiges Rauschen
+(Rauchschwaden statt glatter Flecken) – Licht und Schein kommen im Edit von den Bühnenlicht-Ebenen.
 """
 import os
 import subprocess
@@ -15,6 +19,8 @@ import sys
 import cv2
 import numpy as np
 import onnxruntime as ort
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'staredit'))
 
 Y0, Y1 = 178, 2272            # Videobereich der Aufnahme (Zeilen), volle Breite 1180
 PAD = 210                     # Bühne links/rechts verbreitern (Platz für Querformat-Ausschnitte)
@@ -73,10 +79,22 @@ def resample(frames, fps):
     return [frames[i][1] for i in idx], idx
 
 
+NATURAL = False
+
+
+def smoke_field(h, w, t, seed):
+    """Rauchschwaden: mehrstufiges Rauschen, langsam aufsteigend und sich verformend (0..1)"""
+    from staredit import noise as nz
+    f = nz.field(h, w, w * 0.22, t * 0.25, 5, seed=seed, step=8, offset=(t * w * 0.01, -t * h * 0.05))
+    f = (f - f.min()) / max(1e-6, float(f.max() - f.min()))
+    return f
+
+
 class Stage:
     """dunkle Bühne: Dunst (langsam ziehend), Boden-Nebel, Gegenlicht hinter dem Oberkörper"""
 
     def __init__(self, w, h, seed):
+        self.seed = seed
         self.w, self.h = w, h
         rng = np.random.default_rng(seed)
         self.sw, self.sh = w // 16, h // 16
@@ -90,6 +108,10 @@ class Stage:
 
     def frame(self, k, fps, alpha):
         t = k / fps
+        if NATURAL:                                            # Rauch statt Flecken, kein Oval
+            sm = smoke_field(self.sh, self.sw, t, self.seed)
+            bg = 0.018 + 0.05 * sm ** 2.2 + self.floor * (0.05 + 0.16 * sm ** 1.5)
+            return cv2.resize(bg, (self.w, self.h), interpolation=cv2.INTER_CUBIC)
         ph = t * 0.35
         i = int(ph) % len(self.fields)
         j = (i + 1) % len(self.fields)
@@ -116,9 +138,13 @@ class Stage:
 
 
 def to_bw(rgb):
-    """Schwarz-Weiß mit kräftigem Kontrast (Lichter offen, Schwarz satt)"""
+    """Schwarz-Weiß mit kräftigem Kontrast (Lichter offen, Schwarz satt); natürlich: nur leichte Kurve, Haut behält
+    ihre Zwischentöne (die Studio-Haut liegt sehr hell, deshalb Lichter etwas zurücknehmen)"""
     g = rgb[..., 0] * 0.30 + rgb[..., 1] * 0.59 + rgb[..., 2] * 0.11
     g = np.clip(g, 0, 1)
+    if NATURAL:
+        g = np.power(g, 1.12) * 0.97
+        return np.clip(g + 0.05 * np.sin(np.pi * (g - 0.5)) * g * (1 - g) * 4, 0, 1)
     return np.clip(g + 0.18 * np.sin(np.pi * (g - 0.5)) * g * (1 - g) * 4, 0, 1)
 
 
@@ -153,7 +179,12 @@ def process(sess, src, t0, t1, out, seed):
         ny = gy / (np.sqrt(gx * gx + gy * gy) + 1e-4)
         weight = 0.25 + 0.75 * np.clip(ny, 0, 1) + 0.25 * (1 - np.abs(ny))
         rim = np.clip(a - ab, 0, 1) * 1.5 * cv2.GaussianBlur(weight, (0, 0), 3)
-        fg = np.clip(fg + rim * 0.5, 0, 1)
+        if NATURAL:                                    # breit und schwach, nur von oben: kein Aufkleber-Umriss
+            ab2 = cv2.GaussianBlur(a, (0, 0), 26)
+            rim = np.clip(a - ab2, 0, 1) * np.clip(ny, 0, 1) ** 1.5
+            fg = np.clip(fg + rim * fg * 0.35, 0, 1)
+        else:
+            fg = np.clip(fg + rim * 0.5, 0, 1)
         A = np.zeros((h, W), np.float32)
         F = np.zeros((h, W), np.float32)
         A[:, PAD:PAD + w] = a
@@ -167,8 +198,11 @@ def process(sess, src, t0, t1, out, seed):
 
 
 def main():
-    model, src_dir, out_dir = sys.argv[1:4]
-    names = sys.argv[4:] or list(SEGMENTS)
+    global NATURAL
+    args = [a for a in sys.argv[1:] if a != '--natural']
+    NATURAL = '--natural' in sys.argv
+    model, src_dir, out_dir = args[:3]
+    names = args[3:] or list(SEGMENTS)
     os.makedirs(out_dir, exist_ok=True)
     so = ort.SessionOptions()
     so.intra_op_num_threads = os.cpu_count() or 4

@@ -43,3 +43,45 @@ def test_pixel_schmieren_startlinie():
     o = _run('pixel_smear', img, amount=1.0, length=20.0, angle=90.0, band=4.0, variation=0.0, start=0.5).mean(axis=2)
     assert o[14, 20] < 0.01 and o[10, 20] > 0.9                         # oben sauber
     assert o[48, 20] > 0.3                                              # unten gestreckt
+
+
+def test_buehnenlicht_rauch_und_funkelstern():
+    img = np.full((120, 200, 3), 0.03, np.float32)
+    base = _run('stage_light', img, position=[0.5, 0.5], size=0.08, core=0.6, rays=1.0, ray_count=5, ray_dir=90.0)
+    rauch = _run('stage_light', img, position=[0.5, 0.5], size=0.08, core=0.6, rays=1.0, ray_count=5, ray_dir=90.0, smoke=0.8)
+    assert abs(float(rauch[60, 100].mean()) - float(base[60, 100].mean())) < 0.05      # Kern bleibt
+    assert float(np.abs(rauch - base).mean()) > 0.005                                    # Schwaden im Schein
+    kreuz = _run('stage_light', img, position=[0.5, 0.5], size=0.05, star=1.0, star_points=4)
+    funkel = _run('stage_light', img, position=[0.5, 0.5], size=0.05, star=1.0, star_points=14, star_random=0.8)
+    assert float(np.abs(funkel - kreuz).mean()) > 0.002
+
+
+def test_rauch_vom_licht_angestrahlt():
+    img = np.zeros((120, 200, 3), np.float32)
+    img[50:70, 140:160] = 1.0                                           # helles Licht rechts
+    assert np.allclose(_run('smoke', img, amount=0.0), img)
+    o = _run('smoke', img, amount=1.5, density=0.6, scale=60.0, ambient=0.0, lit=3.0, light_radius=30.0, detail=0.0)
+    near, far = o[30:90, 110:190].mean(), o[30:90, 5:60].mean()
+    assert near > far + 0.03 and far < 0.02                             # Schwaden nur, wo Licht hinkommt
+    o2 = _run('smoke', img, amount=1.5, density=0.6, scale=60.0, ambient=0.0, lit=3.0, light_radius=30.0, detail=0.0)
+    assert np.allclose(o, o2)                                           # gleiche Zeit = gleiches Bild
+    tex = o[20:100, 100:200].mean(axis=2)
+    assert tex.std() > 0.02                                             # Struktur, keine glatte Fläche
+    dim = np.full((120, 200, 3), 0.3, np.float32)                       # Schwelle: graue Flächen strahlen nicht
+    assert _run('smoke', dim, amount=1.5, ambient=0.0, lit=3.0, threshold=0.5).mean() < 0.31
+
+
+def test_ueberblenden_ineinander():
+    from staredit import transitions
+    A = np.zeros((40, 60, 4), np.float32)
+    A[:, :30, :3] = 0.9
+    A[..., 3] = 1
+    B = np.zeros((40, 60, 4), np.float32)
+    B[:, 30:, :3] = 0.9
+    B[..., 3] = 1
+    mid = transitions.apply({'type': 'dissolve', 'curve': 'linear', 'params': {'mode': 'screen'}}, A, B, 0.5, {})
+    assert mid[:, :30, 0].mean() > 0.7 and mid[:, 30:, 0].mean() > 0.7  # beide Bilder in der Mitte voll sichtbar
+    plain = transitions.apply({'type': 'dissolve', 'curve': 'linear'}, A, B, 0.5, {})
+    assert abs(plain[:, :30, 0].mean() - 0.45) < 0.02
+    end = transitions.apply({'type': 'dissolve', 'params': {'mode': 'screen'}}, A, B, 1.0, {})
+    assert np.allclose(end, B)

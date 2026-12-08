@@ -256,3 +256,20 @@ def test_audio_mix_speed_pitch_fades(session):
     s.call('set_audio', clip=c, pitch=3.0)
     z = audio.clip_audio(s.p, model.find_clip(s.p, c)[1])
     assert len(z) == 2 * audio.SR and np.abs(z).max() > 0.01
+
+
+def test_einstellungsebene_mit_verlaufsmaske(session):
+    """Masken auf Einstellungsebenen (je Effekt): Belichtung nur unten"""
+    s = session
+    s.call('add_clip', track=s.ids['video'], kind='solid', start=0, dur=1.0, props={'color': [0.6, 0.6, 0.6]})
+    tid = s.call('add_track', kind='adjust')['track']
+    cid = s.call('add_clip', track=tid, kind='adjust', start=0, dur=1.0)['clip']
+    eid = s.call('add_effect', target=cid, type='exposure', params={'stops': -3.0})['effect']
+    for t in s.p['tracks']:
+        for c in t['clips']:
+            for e in c['effects']:
+                if e['id'] == eid:
+                    e['mask'] = {'type': 'linear', 'cx': 0.5, 'cy': 0.5, 'angle': 90.0, 'softness': 0.1}
+    f = Renderer(s.p, scale=0.5, preview=False).frame(0.5)
+    top, bottom = f[:20].mean(), f[-20:].mean()
+    assert top > 0.55 and bottom < 0.3                                  # oben unverändert, unten dunkel

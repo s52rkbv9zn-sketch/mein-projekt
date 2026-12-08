@@ -56,9 +56,18 @@ def cut(A, B, p, prm, ctx):
     return A if p < 0.5 else B
 
 
-@transition('dissolve', 'Überblenden')
+@transition('dissolve', 'Überblenden', {'mode': 'normal'},
+            desc='mode normal = Kreuzblende; lighten/screen = Personen gehen ineinander (beide Bilder in der Mitte voll '
+                 'sichtbar, helle Stellen beider Bilder überlagern sich wie eine Doppelbelichtung)')
 def dissolve(A, B, p, prm, ctx):
-    return mix(A, B, p)
+    mode = prm.get('mode', 'normal')
+    if mode not in ('lighten', 'screen'):
+        return mix(A, B, p)
+    wa, wb = min(1.0, 1.6 * (1.0 - p)), min(1.0, 1.6 * p)     # in der Mitte beide (fast) voll
+    a, b = A * wa, B * wb
+    if mode == 'lighten':
+        return np.maximum(a, b)
+    return a + b - a * b                                     # vormultipliziert: Bildschirm-Mischung, Alpha ebenso
 
 
 @transition('dip', 'Abblenden (Farbe)', {'color': [0, 0, 0]})
