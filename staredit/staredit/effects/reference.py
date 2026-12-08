@@ -55,17 +55,19 @@ def _warp(img, M, W, H, wrap=False):
                           borderMode=cv2.BORDER_WRAP if wrap else cv2.BORDER_REPLICATE)
 
 
-def _wrap_warp(img, M, d, W, H, key=0.0):
+def _wrap_warp(img, M, d, W, H, key=0.0, mix=1.0):
     """Randumbruch im sichtbaren Bild: erst Zoom/Drehung/Randschutz (Rand wie sonst), dann die Verschiebung d
     (Bildbreiten) mit Umbruch – was oben hinausläuft, kommt unten wieder herein, unabhängig vom Randschutz-Zoom.
-    key > 0: vom wieder hereinkommenden Teil bleiben nur die hellen Stellen (Rest schwarz, keine harte Kante)."""
+    key > 0: vom wieder hereinkommenden Teil bleiben nur die hellen Stellen, dazwischen das normale (nicht
+    umgebrochene) Bild – keine harte Kante, keine Doppel-Kopie. mix < 1: Umbruch nur teilweise (weich aus-/einblenden)."""
     M0 = np.array(M, np.float64).copy()
     M0[:2, 2] -= d
     base = _warp(img, M0, W, H)
     tx, ty = float(d[0]) * W, float(d[1]) * W
     T = np.float32([[1, 0, tx], [0, 1, ty]])
     out = cv2.warpAffine(base, T, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
-    if key > 0 and (abs(tx) >= 0.5 or abs(ty) >= 0.5):
+    mix = float(np.clip(mix, 0.0, 1.0))
+    if (key > 0 or mix < 1.0) and (abs(tx) >= 0.5 or abs(ty) >= 0.5):
         yy = np.arange(H, dtype=np.float32) - ty                 # Herkunftszeile/-spalte vor dem Umbruch
         xx = np.arange(W, dtype=np.float32) - tx
         wy = ((yy < 0) | (yy >= H)).astype(np.float32)
@@ -75,8 +77,9 @@ def _wrap_warp(img, M, d, W, H, key=0.0):
             L = 0.299 * out[..., 0] + 0.587 * out[..., 1] + 0.114 * out[..., 2]
             k = np.clip((L - 0.55) / 0.3, 0.0, 1.0)            # nur die hellsten Stellen (Lichtkanten)
             k = k * k * (3 - 2 * k)
-            keep = 1.0 - float(key) * wrapped * (1.0 - k)
-            out = out * keep[..., None]
+            w = wrapped * mix * (1.0 - float(key) * (1.0 - k))  # Anteil des umgebrochenen Bildes
+            plain = _warp(img, M, W, H)
+            out = plain + (out - plain) * w[..., None]
     return out
 
 
@@ -139,7 +142,8 @@ def _sharp(img):
     P('shutter', 0.75, 0.0, 1.0, 'Verschluss (Bewegungsunschärfe)'),
     P('samples', 6, 1, 16, 'Proben der Bewegungsunschärfe'),
     P('wrap', 0, 0, 1, 'Rand umbrechen (was oben hinausläuft, kommt unten wieder herein)'),
-    P('wrap_key', 0.0, 0.0, 1.0, 'Umbruch nur helle Stellen (Rest schwarz)'),
+    P('wrap_key', 0.0, 0.0, 1.0, 'Umbruch nur helle Stellen (dazwischen das normale Bild)'),
+    P('wrap_mix', 1.0, 0.0, 1.0, 'Stärke des Umbruchs (zum weichen Aus- und Einblenden)'),
     P('drag', 0.0, 0.0, 1.0, 'Spalten-Nachzug (Treppen-Streifen bei schnellem Schub)'),
     P('drag_frames', 3.0, 0.0, 12.0, 'Nachzug-Länge', unit='Bilder Bewegung'),
     P('drag_band', 12.0, 1.0, 120.0, 'Nachzug-Streifenbreite', unit='px je 1000 px'),
@@ -157,9 +161,10 @@ def ref_camera(rgba, p, ctx):
     d = np.array([float(p['x']), float(p['y'])])
 
     wkey = float(p.get('wrap_key', 0.0))
+    wmix = float(p.get('wrap_mix', 1.0))
 
     def warp(img, Mx, dx):
-        return _wrap_warp(img, Mx, dx, W, H, wkey) if wrap else _warp(img, Mx, W, H)
+        return _wrap_warp(img, Mx, dx, W, H, wkey, wmix) if wrap else _warp(img, Mx, W, H)
 
     fs = ctx.get('frame_shared')
     if fs is not None:                                       # Schärfe des unverwischten Bildes (für die Vorlage-Unschärfe)
@@ -173,6 +178,12 @@ def ref_camera(rgba, p, ctx):
         pp = pa(t - dt)
         Mp = cam_matrix(pp, h)
         dp = np.array([float(pp['x']), float(pp['y'])])
+    elif pa is not None and float(p.get('drag', 0.0)) > 0:
+        # erstes Bild des Clips mit Nachzug: Bewegung aus dem nächsten Bild fortschreiben, sonst steht der
+        # Schub genau im ersten Bild still (scharfe Kopie statt Treppen-Streifen)
+        pn = pa(t + dt)
+        Mp = 2.0 * M - cam_matrix(pn, h)
+        dp = 2.0 * d - np.array([float(pn['x']), float(pn['y'])])
     out = None
     if Mp is not None and p['shutter'] > 0 and ns > 1 and not np.allclose(M, Mp, atol=2e-3):
         # echte Bewegungsunschärfe: Zwischenlagen der Bewegung während der Belichtung mitteln

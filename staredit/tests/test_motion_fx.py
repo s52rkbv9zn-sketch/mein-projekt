@@ -162,5 +162,32 @@ def test_kamera_randumbruch_nur_helle_stellen():
     img[5:20, 60:140] = 0.95                                    # helles Band oben
     out = _cam(img, y=-0.15, wrap=1, wrap_key=1.0, shutter=0.0)  # 30 px nach oben: oberes Drittel kommt unten herein
     assert out[77:88, 60:140].mean() > 0.6                      # helles Band unten wieder da (Zeilen 75–90)
-    assert out[72:100, 0:40].max() < 0.05                       # Dunst im Umbruch schwarz: keine harte Kante
+    assert abs(out[72:100, 0:40].mean() - 0.25) < 0.03          # Dunst im Umbruch = normales Bild: keine harte Kante
     assert abs(out[30:60, 0:40].mean() - 0.25) < 0.02           # Rest unverändert
+
+
+def test_kamera_nachzug_im_ersten_bild_des_clips():
+    """Erstes Bild eines Clips (kein voriges Bild): Nachzug aus der Bewegung zum nächsten Bild"""
+    e = base.get('ref_camera')
+    img = np.zeros((120, 200, 3), np.float32)
+    img[40:55, 40:160] = 0.95
+    p = {q.name: q.default for q in e.params}
+    p.update(y=0.06, shutter=0.0, drag=1.0, drag_frames=3.0, drag_band=40.0)
+    nxt = dict(p, y=0.0)
+    rgba = np.dstack([img, np.ones(img.shape[:2], np.float32)])
+    ctx = {'t': 0.0, 'px': 1.0, 'fps': 30, 'params_at': lambda t: nxt if t > 1e-6 else p}
+    first = e.fn(rgba, p, ctx)[..., :3]
+    plain = _cam(img, y=0.06, shutter=0.0)
+    assert (first[..., 0] > 0.5).sum() > 1.3 * (plain[..., 0] > 0.5).sum()
+
+
+def test_kamera_randumbruch_weich_ausblenden():
+    img = np.full((100, 200, 3), 0.2, np.float32)
+    img[5:20, 60:140] = 0.95
+    full = _cam(img, y=-0.15, wrap=1, wrap_key=1.0, shutter=0.0)
+    half = _cam(img, y=-0.15, wrap=1, wrap_key=1.0, wrap_mix=0.5, shutter=0.0)
+    off = _cam(img, y=-0.15, wrap=1, wrap_key=1.0, wrap_mix=0.0, shutter=0.0)
+    plain = _cam(img, y=-0.15, shutter=0.0)
+    assert np.allclose(off, plain, atol=1e-4)                   # Umbruch ganz aus = normales Bild
+    b = (slice(77, 88), slice(60, 140))
+    assert off[b].mean() < half[b].mean() < full[b].mean()

@@ -34,6 +34,7 @@ from staredit import model, anim                 # noqa: E402
 NAME = 'Felix_SW_v5'
 LEVELS = {'in_black': 0.03, 'in_white': 0.86, 'gamma': 1.0, 'out_black': 0.0, 'out_white': 1.0}
 B_UP = 0.13            # Szene B: Felix höher (Anteil der Bildhöhe vor dem Randschutz-Zoom 1,4 -> 0,18 im Bild)
+B_UP2 = 0.04           # Runde 2 (felix_b 2,00 s, Arme um den Kopf): weniger, sonst ist der Kopf oben abgeschnitten
 MASK_GROW = 0.0022     # Motiv-Maske größer (Anteil der Quellbreite, ca. 3,5 px bei 1600 px)
 # Kantenlicht je Szene: Lichtquelle im Bild (aus den gemessenen Lichtern der Vorlage) und Stärke
 RIM = {'A': ([0.5, 0.62], 0.7), 'B': ([0.5, -0.25], 1.8), 'C': ([0.66, 0.40], 0.9), 'D': ([0.5, 0.15], 0.6),
@@ -51,27 +52,43 @@ def first_transition_v5(o):
                                        (0.134, -7.0, 'linear'), (0.150, 0.0)), 'offset': 0.0})])
 
 
+WRAP_KEYS = ('wrap', 'wrap_key', 'wrap_mix', 'drag', 'drag_frames', 'drag_band', 'drag_rate')
+
+
+def cam_b(cam, o):
+    """Kamera-Clip der Szene B: der Clip, dessen Anfang dem Schnitt bei o+0,633 s am nächsten liegt (die Analyse
+    setzt den Schnitt je Runde mal ein Bild früher oder später)"""
+    t0 = o + 0.633
+    c = min(cam['clips'], key=lambda c: abs(c['start'] - t0))
+    return c if abs(c['start'] - t0) <= 0.05 else None
+
+
 def cam_wrap_drag(cam, o):
     """Kamera-Clip der Szene B: Randumbruch während des Hereinfallens, Spalten-Nachzug am Anfang stark, dann aus"""
     t0 = o + 0.633
-    c = b4._cam_clip_at(cam, t0 + 0.01)
+    c = cam_b(cam, o)
     if c is None:
         return
     e = c['effects'][0]
     lt = t0 - c['start']
-    e['params']['wrap'] = K((0, 0.0), (max(0.0, lt - 0.02), 0.0, 'linear'), (max(0.0, lt - 0.01), 1.0, 'linear'),
-                            (lt + 0.15, 1.0, 'linear'), (lt + 0.16, 0.0, 'linear'), interp='linear')
+    if lt - 0.01 > 1e-4:                                     # Schnitt im Clip: kurz davor einschalten
+        on = [(0, 0.0), (max(0.0, lt - 0.02), 0.0, 'linear'), (lt - 0.01, 1.0, 'linear')]
+    else:                                                    # Clip beginnt erst nach dem Schnitt: sofort an
+        on = [(0, 1.0, 'linear')]
+    e['params']['wrap'] = K(*on, (lt + 0.15, 1.0, 'linear'), (lt + 0.16, 0.0, 'linear'), interp='linear')
     e['params']['wrap_key'] = 1.0                            # unten kommen nur die hellen Stellen wieder herein
-    e['params']['drag'] = K((0, 0.0), (max(0.0, lt - 0.02), 0.0, 'linear'), (max(0.0, lt - 0.01), 1.0, 'linear'),
-                            (lt + 0.10, 0.85), (lt + 0.25, 0.3), (lt + 0.40, 0.0))
+    e['params']['wrap_mix'] = K((0, 1.0), (lt + 0.09, 1.0), (lt + 0.15, 0.0))   # weich ausblenden, kein Sprung
+    e['params']['drag'] = K(*on, (lt + 0.10, 0.85), (lt + 0.25, 0.3), (lt + 0.40, 0.0))
     e['params'].update({'drag_frames': 1.3, 'drag_band': 9.0, 'drag_rate': 60.0, 'seed': 5})
     # die Messung beginnt erst ein Bild nach dem Schnitt (davor Schwarz): Schub dort weiterführen, sonst steht
     # das erste Bild still und zeigt unten eine scharfe Kopie statt Treppen-Streifen
     y = e['params'].get('y')
     ks = sorted(y.get('keys', []), key=lambda k: k['t']) if isinstance(y, dict) else []
-    if len(ks) >= 2 and ks[0]['t'] > lt + 1e-3:
+    tk = max(0.0, lt)
+    if len(ks) >= 2 and ks[0]['t'] > tk + 1e-3:
         v1, v2 = float(ks[0]['v']), float(ks[1]['v'])
-        y['keys'] = [{'t': round(lt, 4), 'v': v1 - 1.6 * (v2 - v1), 'i': 'linear'}] + ks
+        f = (ks[0]['t'] - tk) / max(1e-4, ks[1]['t'] - ks[0]['t'])
+        y['keys'] = [{'t': round(tk, 4), 'v': v1 - 1.6 * f * (v2 - v1), 'i': 'linear'}] + ks
 
 
 def ensure_cover(cam, t0, t1, W, H, step=1.0 / 60.0):
@@ -130,22 +147,48 @@ def scene_of(name):
     return None
 
 
+def b_up(start):
+    return B_UP if start < b3.LOOP - 0.1 else B_UP2
+
+
+def place_b(p):
+    """Szene B je Runde: Felix oben im Bild, Licht dahinter, unten dunkel (Lage absolut, mehrfach aufrufbar)"""
+    for tn in ('KI-Video', 'Person vorn'):
+        for c in track(p, tn)['clips']:
+            if scene_of(c['name']) == 'B':
+                c['transform']['y'] = -b_up(c['start'])
+    for c in track(p, 'Licht hinten')['clips'] + track(p, 'Licht vorn')['clips']:
+        for e in c['effects']:
+            if e['type'] == 'stage_light' and c['name'].startswith('Licht B'):
+                e['params']['position'] = [0.5, round(0.37 - b_up(c['start']), 3)]
+    for c in track(p, 'Licht & Schatten')['clips']:
+        if c['name'].startswith('Szene B'):
+            c['effects'][0]['mask']['cy'] = round(0.48 - b_up(c['start']) + 0.01, 3)
+
+
 def patch(pid):
     """nur Kamera (Umbruch, Nachzug, Randschutz) in einem fertigen v5-Projekt erneuern (Helligkeits-Ebene bleibt)"""
     lib = Library(os.environ['STAREDIT_HOME'])
     s = Session.open(lib, pid)
     p = s.p
     cam = track(p, 'Vorlage · Kamera')
+    for c in cam['clips']:                                   # Umbruch/Nachzug nur in den B-Clips (alte Fehlsetzung weg)
+        for k in WRAP_KEYS:
+            c['effects'][0]['params'].pop(k, None)
     for rnd in range(len(b3.SOURCES)):
         o = rnd * b3.LOOP
         if o + 0.6 >= b3.DUR:
             continue
-        c = b4._cam_clip_at(cam, o + 0.643)
+        c = cam_b(cam, o)
+        if c is None:
+            continue
         c['effects'][0]['params']['cover'] = float(anim.value(c['effects'][0]['params'].get('cover', 1.4), 0.0))
         cam_wrap_drag(cam, o)
         n = ensure_cover(cam, o + 0.6, min(b3.DUR, o + 1.5), p['settings']['width'], p['settings']['height'])
         print('Randschutz Szene B Runde %d: %d Bilder' % (rnd + 1, n))
-    s.call('save_version', note='v5: Umbruch nur helle Stellen, endet früher', author='ki')
+    place_b(p)
+    s.call('save_version', note='v5: Umbruch nur helle Stellen, Schub ab dem ersten Bild, Runde 2 am richtigen Schnitt, '
+                                'Szene B in Runde 2 mit ganzem Kopf', author='ki')
     s.save()
 
 
@@ -191,14 +234,10 @@ def main():
             print('Randschutz Szene B Runde %d: %d Bilder' % (rnd + 1, n))
 
     # Szene B: Felix oben im Bild, Licht von oben, unten dunkel
-    for tn in ('KI-Video', 'Person vorn'):
-        for c in track(p, tn)['clips']:
-            if scene_of(c['name']) == 'B':
-                c['transform']['y'] = -B_UP
+    place_b(p)
     for c in track(p, 'Licht hinten')['clips'] + track(p, 'Licht vorn')['clips']:
         for e in c['effects']:
             if e['type'] == 'stage_light' and c['name'].startswith('Licht B'):
-                e['params']['position'] = [0.5, round(0.37 - B_UP, 3)]
                 e['params']['size'] = 0.08
                 it = e['params']['intensity']
                 if isinstance(it, dict):
@@ -208,9 +247,7 @@ def main():
                     e['params']['intensity'] = round(float(it) * 1.2, 4)
     for c in track(p, 'Licht & Schatten')['clips']:
         if c['name'].startswith('Szene B'):
-            m = c['effects'][0]['mask']
-            m['cy'] = round(0.48 - B_UP + 0.01, 3)
-            m['softness'] = 0.12
+            c['effects'][0]['mask']['softness'] = 0.12
             c['effects'][0]['params']['stops'] = K((0, -4.0), (0.55, -4.0), (0.70, 0.0))
 
     # Felix: Maske etwas größer (kein Licht-Saum), gerichtetes Kantenlicht
