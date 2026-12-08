@@ -7,9 +7,12 @@ deshalb. Gemessen wird so, dass es sich als Effekt nachstellen lässt:
 * Lichtquelle: Lage, Stärke und Größe des hellsten großen Lichtflecks (Schein = stark weichgezeichnete Helligkeit,
   Kern = fast weiße Fläche um das Maximum). Helle Haut gibt nur einen kleinen Schein und zählt nicht.
 * Glitzer: Anzahl kleiner, punktförmiger heller Flecken (Top-Hat-Filter), Lage ihres Schwerpunkts.
+* Lichtstrahlen: helle Kegel, die von der Lichtquelle ausgehen (Winkelprofil der Helligkeit im Ring um die Quelle):
+  Stärke, Hauptrichtung und Fächerbreite.
 
     from staredit.analysis.lights import measure
-    m = measure('vorlage.mp4', fps=30)   # {'t': [...], 'light': [[x, y, stärke, größe], ...], 'glitter': [[anzahl, x, y], ...]}
+    m = measure('vorlage.mp4', fps=30)   # {'t': [...], 'light': [[x, y, stärke, größe], ...], 'glitter': [[anzahl, x, y], ...],
+                                         #  'rays': [[stärke, richtung_grad, fächer_0_1], ...]}
 """
 import subprocess
 
@@ -68,10 +71,51 @@ def glitter_of(g):
     return [len(small), float(c[0]) / g.shape[1], float(c[1]) / g.shape[0]]
 
 
+def rays_of(g, x, y):
+    """[stärke, richtung, fächer]: Lichtkegel um die Quelle (x, y relativ). Im Ring 0,08..0,45 Bildbreiten wird die
+    Helligkeit je Winkel gemittelt; Strahlen = Winkel deutlich heller als der Median (schmale helle Kegel, kein
+    gleichmäßiger Schein). richtung in Grad (0 = rechts, 90 = unten), fächer = Anteil des Vollkreises mit Strahlen."""
+    h, w = g.shape
+    cx, cy = x * w, y * h
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    ring = (d > 0.08 * w) & (d < 0.45 * w)
+    if ring.sum() < 50:
+        return [0.0, 0.0, 0.0]
+    ang = np.arctan2(yy - cy, xx - cx)[ring]
+    rb = (d[ring] / (0.02 * w)).astype(int)                        # runder Schein: Mittel je Abstand abziehen
+    rmean = np.bincount(rb, weights=g[ring]) / np.maximum(np.bincount(rb), 1)
+    res = g[ring] - rmean[rb]
+    nb = 72
+    b = ((ang + np.pi) / (2 * np.pi) * nb).astype(int) % nb
+    cnt = np.bincount(b, minlength=nb)
+    prof = np.bincount(b, weights=res, minlength=nb) / np.maximum(cnt, 1)
+    level = float(g[ring].mean())
+    valid = cnt > 3
+    if valid.sum() < 8:
+        return [0.0, 0.0, 0.0]
+    pv = prof[valid]
+    med = float(np.median(pv))
+    ex = np.clip(prof - med, 0, None) * valid
+    # schmale Spitzen (Strahlen) statt breiter Helligkeit: Spitzen gegen das geglättete Profil
+    sm = np.convolve(np.concatenate([prof[-6:], prof, prof[:6]]), np.ones(13) / 13, mode='same')[6:-6]
+    peaky = float(np.clip(prof - sm, 0, None)[valid].mean())
+    strength = float(np.clip((float(ex[valid].mean()) * 2.0 + peaky * 6.0) / max(level + 0.05, 0.05), 0.0, 2.0))
+    if ex.sum() < 1e-6:
+        return [0.0, 0.0, 0.0]
+    ctr = (np.arange(nb) + 0.5) / nb * 2 * np.pi - np.pi
+    c, s_ = float((ex * np.cos(ctr)).sum()), float((ex * np.sin(ctr)).sum())
+    direction = float(np.degrees(np.arctan2(s_, c)))
+    spread = float((ex > 0.35 * ex.max()).sum()) / nb
+    return [round(strength, 3), round(direction, 1), round(spread, 3)]
+
+
 def measure(path, fps=30):
-    out = {'fps': fps, 't': [], 'light': [], 'glitter': []}
+    out = {'fps': fps, 't': [], 'light': [], 'glitter': [], 'rays': []}
     for i, g in enumerate(_frames(path, fps)):
         out['t'].append(round(i / float(fps), 4))
-        out['light'].append(light_of(g))
+        lt = light_of(g)
+        out['light'].append(lt)
         out['glitter'].append(glitter_of(g))
+        out['rays'].append(rays_of(g, lt[0], lt[1]))
     return out

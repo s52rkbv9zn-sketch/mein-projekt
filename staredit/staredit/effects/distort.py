@@ -176,6 +176,65 @@ def glitch(rgba, p, ctx):
     return out
 
 
+def _smear_rows(img, lengths, mode):
+    """jede Zeile nach rechts verschmieren: Nachleuchten mit Zerfall exp(-1/L) (L je Zeile in Pixeln)"""
+    a = np.exp(-1.0 / np.maximum(lengths, 1e-3)).astype(np.float32)[:, None]
+    a = np.where(lengths[:, None] < 0.5, 0.0, a).astype(np.float32)
+    out = np.empty_like(img)
+    acc = img[:, 0].copy()
+    out[:, 0] = acc
+    for x in range(1, img.shape[1]):
+        v = img[:, x]
+        acc = np.maximum(v, acc * a) if mode == 'max' else v * (1 - a) + acc * a
+        out[:, x] = acc
+    return out
+
+
+@register('pixel_smear', 'Pixel-Schmieren', 'distortion', kind='spatial', params=[
+    P('amount', 0.0, 0.0, 1.0, 'Stärke'), P('length', 260.0, 0.0, 2000.0, 'Länge', unit='px'), P('angle', 0.0, -180.0, 180.0, 'Richtung', unit='°'),
+    P('band', 14.0, 1.0, 200.0, 'Streifenbreite', unit='px'), P('variation', 0.8, 0.0, 1.0, 'Unterschied je Streifen'),
+    P('mode', 'max', label='Art', choices=['max', 'mean']), P('rate', 15.0, 0.0, 60.0, 'Wechsel pro Sekunde'), P('seed', 3, 0, 999, 'Zufall')],
+    desc='Pixel in eine Richtung ziehen (Streifen mit Treppenkanten, helle Teile bleiben als Spur stehen) – Glitch-Wischer')
+def pixel_smear(rgba, p, ctx):
+    """Streifen quer zur Richtung (Breite band, zufällig), jeder Streifen mit eigener Schmierlänge; 'max' lässt helle
+    Teile als Spur stehen (Pixel-Stretch), 'mean' ist ein weicher Schmier (Bewegungsspur)."""
+    amt = float(p['amount'])
+    L = _px(ctx, p['length']) * amt
+    if L < 0.5:
+        return rgba
+    h, w = rgba.shape[:2]
+    ang = float(p['angle']) % 360.0
+    k = int(round(ang / 90.0)) % 4
+    rot = abs(ang - 90.0 * round(ang / 90.0)) > 0.5
+    img = rgba
+    if rot:
+        M = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), ang, 1.0)
+        img = cv2.warpAffine(rgba, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        k = 0
+    img = np.rot90(img, k) if k else img                     # Richtung -> nach rechts (Bild gedreht)
+    if k:
+        img = np.ascontiguousarray(img)
+    H = img.shape[0]
+    s = int(p['seed'])
+    fr = int(ctx.get('t', 0.0) * p['rate']) if p['rate'] > 0 else 0
+    band = max(1.0, _px(ctx, p['band']))
+    lengths = np.zeros(H, np.float32)
+    y0, i = 0, 0
+    while y0 < H:
+        bh = max(1, int(round(band * (0.4 + 1.2 * noise.hash01(s, fr, i, 1)))))
+        v = 1.0 - p['variation'] * noise.hash01(s, fr, i, 2)
+        lengths[y0:y0 + bh] = L * v
+        y0 += bh
+        i += 1
+    out = _smear_rows(img.astype(np.float32), lengths, p['mode'])
+    if k:
+        out = np.ascontiguousarray(np.rot90(out, -k))
+    if rot:
+        M = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), -ang, 1.0)
+        out = cv2.warpAffine(out, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return out
+
+
 @register('rgb_split', 'RGB-Versatz', 'distortion', kind='spatial', params=[
     P('distance', 10.0, 0.0, 300.0, 'Abstand', unit='px'), P('angle', 0.0, -180.0, 180.0, 'Richtung', unit='°')])
 def rgb_split(rgba, p, ctx):

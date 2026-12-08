@@ -120,6 +120,75 @@ def lens_flare(rgb, p, ctx):
     return screen(rgb, layer * p['intensity'])
 
 
+def _wrap(a):
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+@register('stage_light', 'Bühnenlicht', 'glow', params=[
+    P('position', [0.7, 0.35], label='Lichtquelle'), P('intensity', 1.0, 0.0, 3.0, 'Stärke'), P('size', 0.08, 0.01, 0.6, 'Größe des Scheins'),
+    P('core', 0.25, 0.0, 1.0, 'Kern'), P('rays', 0.0, 0.0, 2.0, 'Lichtstrahlen'), P('ray_count', 9, 1, 40, 'Anzahl Strahlen'),
+    P('ray_dir', -90.0, -360.0, 360.0, 'Strahlrichtung', unit='°'), P('ray_spread', 1.0, 0.02, 1.0, 'Fächer (1 = rundum)'),
+    P('ray_length', 0.6, 0.05, 2.0, 'Strahllänge'), P('ray_turn', 0.0, -3600.0, 3600.0, 'Strahlen drehen', unit='°'),
+    P('star', 0.0, 0.0, 2.0, 'Stern-Zacken'), P('star_points', 4, 2, 8, 'Zacken'), P('ghosts', 0.0, 0.0, 1.0, 'Linsen-Reflexe'),
+    P('haze', 0.0, 0.0, 2.0, 'Dunst aufhellen'), P('color', [0.92, 0.97, 1.0], label='Farbe', unit='color'), P('seed', 5, 0, 999, 'Zufall')],
+    desc='Scheinwerfer wie auf der Bühne: greller Kern, Schein, Lichtstrahlen durch den Dunst, Stern-Zacken, Linsen-Reflexe')
+def stage_light(rgb, p, ctx):
+    """Bühnen-Scheinwerfer (auf halber Größe gerechnet, Bildschirm-Mischung). size = Radius des Scheins in Bildbreiten,
+    ray_length in Bildbreiten. Strahlen: ray_count Lichtkegel im Fächer um ray_dir (0° = rechts, -90° = oben),
+    Breite und Helligkeit je Strahl aus seed; haze hellt vorhandenen Dunst/Rauch nahe der Lichtquelle auf."""
+    h, w = rgb.shape[:2]
+    it = float(p['intensity'])
+    if it <= 0:
+        return rgb
+    sw, sh = max(8, w // 2), max(8, h // 2)
+    cx, cy = p['position'][0] * sw, p['position'][1] * sh
+    R = max(1.0, p['size'] * sw)
+    y, x = np.mgrid[0:sh, 0:sw].astype(np.float32)
+    dx, dy = x - cx, y - cy
+    d = np.sqrt(dx * dx + dy * dy) + 1e-3
+    lay = 0.85 * np.exp(-(d / R) ** 2) + 0.3 * np.exp(-(d / (2.6 * R)) ** 2) + 0.08 * np.exp(-d / (6.0 * R))
+    if p['core'] > 0:
+        lay += 1.6 * p['core'] * np.exp(-(d / max(1.0, 0.22 * R)) ** 2)
+    th = np.arctan2(dy, dx)
+    rng = np.random.default_rng(int(p['seed']))
+    if p['rays'] > 0:
+        n = int(p['ray_count'])
+        spread = float(p['ray_spread']) * np.pi
+        base = math.radians(p['ray_dir'] + p['ray_turn'])
+        ang = base + (np.linspace(-1, 1, n) * spread * (1 - 1.0 / n) if n > 1 else np.zeros(1)) + rng.uniform(-0.5, 0.5, n) * spread / max(n, 1)
+        wid = rng.uniform(0.035, 0.11, n) * (0.4 + 0.6 * min(1.0, spread / np.pi) ** 0.5)
+        stg = rng.uniform(0.45, 1.0, n)
+        beam = np.zeros_like(d)
+        for a, ww, ss in zip(ang, wid, stg):
+            beam += ss * np.exp(-(_wrap(th - a) / ww) ** 2)
+        L = max(1.0, p['ray_length'] * sw)
+        radial = np.exp(-d / L) * (1 - np.exp(-(d / (0.6 * R)) ** 2))
+        lay += p['rays'] * 0.55 * cv2.GaussianBlur((beam * radial).astype(np.float32), (0, 0), 2.0)
+    if p['star'] > 0:
+        k = int(p['star_points'])
+        st = np.zeros_like(d)
+        for j in range(k):
+            a = j * 2 * np.pi / k                              # 4 Zacken = Kreuz (rechts, unten, links, oben)
+            perp = np.abs(d * np.sin(th - a))
+            along = np.cos(th - a) > 0
+            st += along * np.exp(-(perp / 1.1) ** 2) * np.exp(-d / (2.2 * R))
+        lay += p['star'] * 1.2 * st
+    if p['ghosts'] > 0:
+        mx, my = sw / 2.0, sh / 2.0
+        for q, rr, a in ((-0.45, 0.35, 0.22), (-0.8, 0.22, 0.3), (-1.15, 0.5, 0.12), (0.35, 0.15, 0.18)):
+            gx, gy = mx + (cx - mx) * q, my + (cy - my) * q
+            gr = max(2.0, R * rr * 1.6)
+            dg = np.sqrt((x - gx) ** 2 + (y - gy) ** 2)
+            ring = np.clip(1 - np.abs(dg - gr * 0.85) / max(gr * 0.18, 1), 0, 1)
+            lay += p['ghosts'] * a * (np.clip(1 - dg / gr, 0, 1) ** 0.5 * 0.6 + ring * 0.8)
+    lay = cv2.resize(lay.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+    out = screen(rgb, lay[..., None] * np.array(p['color'], np.float32) * it)
+    if p['haze'] > 0:
+        near = cv2.resize(np.exp(-(d / (3.5 * R)) ** 2).astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)[..., None]
+        out = np.clip(out + rgb * near * p['haze'] * it, 0, 1)
+    return out
+
+
 @register('vignette', 'Vignette', 'glow', params=[
     P('amount', 0.4, -1.0, 1.0, 'Stärke'), P('radius', 0.75, 0.1, 1.5, 'Radius'), P('softness', 0.5, 0.01, 1.0, 'Weichheit'),
     P('roundness', 0.5, 0.0, 1.0, 'Rundheit'), P('color', [0.0, 0.0, 0.0], label='Farbe', unit='color')])

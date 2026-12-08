@@ -31,3 +31,18 @@ def test_glitzer_zaehlt_kleine_punkte():
     n = lights.glitter_of(g)[0]
     assert 90 <= n <= 125
     assert lights.glitter_of(_frame())[0] < 5                     # Scheinwerfer ist kein Glitzer
+
+
+def test_strahlen_richtung_und_faecher():
+    g = np.full((200, 320), 0.03, np.float32)
+    cx, cy = 160, 10
+    yy, xx = np.mgrid[0:200, 0:320].astype(np.float32)
+    th = np.arctan2(yy - cy, xx - cx)
+    for a in np.radians([60, 80, 100, 120]):                     # Fächer nach unten (wie Scheinwerfer von oben)
+        g += 0.6 * np.exp(-((th - a) / 0.04) ** 2)
+    st, direction, spread = lights.rays_of(np.clip(g, 0, 1), cx / 320, cy / 200)
+    assert st > 0.5 and abs(direction - 90) < 12 and 0.05 < spread < 0.5
+    flat = np.full((200, 320), 0.03, np.float32)
+    cv2.circle(flat, (160, 100), 60, 0.5, -1)
+    flat = cv2.GaussianBlur(flat, (0, 0), 25)                    # runder Schein ohne Strahlen
+    assert lights.rays_of(flat, 0.5, 0.5)[0] < 0.25
