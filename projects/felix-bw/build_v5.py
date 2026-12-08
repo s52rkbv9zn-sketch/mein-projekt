@@ -65,6 +65,55 @@ def cam_wrap_drag(cam, o):
     e['params'].update({'drag_frames': 1.3, 'drag_band': 9.0, 'drag_rate': 60.0, 'seed': 5})
 
 
+def ensure_cover(cam, t0, t1, W, H, step=1.0 / 60.0):
+    """Randschutz je Bild nur wo nötig: wo die Kamera (ohne Umbruch) über den Bildrand hinausfährt, den
+    Randschutz-Zoom weich so weit anheben, dass kein gestreckter Rand sichtbar wird (wie combo-Übergänge)."""
+    import numpy as np
+    from staredit.effects.reference import cam_matrix
+    h = H / float(W)
+    corners = np.array([[0, 0, 1], [1, 0, 1], [0, h, 1], [1, h, 1]], np.float64).T
+    need = {}
+    t = t0
+    while t <= t1 + 1e-9:
+        c = b4._cam_clip_at(cam, t)
+        if c is not None:
+            e = c['effects'][0]
+            prm = {k: anim.value(v, t - c['start']) for k, v in e['params'].items()}
+            if float(prm.get('wrap', 0)) < 0.5:
+                lo, hi = float(prm.get('cover', 1.0)), 1.8
+                if not _inside(cam_matrix(prm, h), corners, h):
+                    for _ in range(30):
+                        mid = 0.5 * (lo + hi)
+                        prm['cover'] = mid
+                        if _inside(cam_matrix(prm, h), corners, h):
+                            hi = mid
+                        else:
+                            lo = mid
+                    need[round(t, 4)] = (c, hi + 0.004)
+        t += step
+    if not need:
+        return 0
+    by_clip = {}
+    for t, (c, v) in need.items():
+        by_clip.setdefault(c['id'], (c, []))[1].append((t, v))
+    for c, pts in by_clip.values():
+        e = c['effects'][0]
+        base = float(anim.value(e['params'].get('cover', 1.4), 0.0))
+        pts.sort()
+        ta, tb = pts[0][0], pts[-1][0]
+        top = max(v for _, v in pts)
+        e['params']['cover'] = K((0, base), (max(0.0, ta - c['start'] - 0.12), base), (ta - c['start'], top),
+                                 (tb - c['start'], top), (tb - c['start'] + 0.25, base))
+    return len(need)
+
+
+def _inside(M, corners, h):
+    import numpy as np
+    Mi = np.linalg.inv(M)
+    q = Mi @ corners                                         # Bildecken in Koordinaten des Bildes darunter
+    return bool(np.all(q[0] >= -1e-4) and np.all(q[0] <= 1 + 1e-4) and np.all(q[1] >= -1e-4) and np.all(q[1] <= h + 1e-4))
+
+
 def scene_of(name):
     for nm, _, _ in sorted(b3.SCENES, key=lambda s: -len(s[0])):
         if name.startswith('Szene %s ' % nm) or name.startswith("Szene %s' " % nm):
@@ -105,6 +154,10 @@ def main():
     cam = track(p, 'Vorlage · Kamera')
     for rnd in range(len(b3.SOURCES)):
         cam_wrap_drag(cam, rnd * b3.LOOP)
+        o = rnd * b3.LOOP
+        if o + 0.6 < b3.DUR:
+            n = ensure_cover(cam, o + 0.6, min(b3.DUR, o + 1.5), p['settings']['width'], p['settings']['height'])
+            print('Randschutz Szene B Runde %d: %d Bilder' % (rnd + 1, n))
 
     # Szene B: Felix oben im Bild, Licht von oben, unten dunkel
     for tn in ('KI-Video', 'Person vorn'):
@@ -148,10 +201,10 @@ def main():
             if c['name'].startswith('Übergang 3,9 s: Licht-Blüte'):
                 for e in c['effects']:
                     if e['type'] == 'stage_light':
-                        e['params']['size'] = K((0, 0.04), (0.33, 0.065), (0.70, 0.05))
+                        e['params']['size'] = K((0, 0.035), (0.33, 0.05), (0.70, 0.04))
                         it = e['params']['intensity']
                         for k in (it['keys'] if isinstance(it, dict) else []):
-                            k['v'] = round(k['v'] * 0.8, 4)
+                            k['v'] = round(k['v'] * 0.55, 4)
 
     s.call('save_version', note='v5: Streifen aus hellen Stellen, Hereinfallen mit Spalten-Nachzug, Überblenden nach '
                                 'Helligkeit, Felix oben in B, Kantenlicht statt Umriss', author='ki')
