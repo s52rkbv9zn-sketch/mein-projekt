@@ -183,7 +183,7 @@ def light_plan(m, o):
                        'ray_spread': 0.10, 'ray_length': 1.2, 'haze': 0.6, 'seed': 2},
                       {'intensity': [(0, 0.0), (0.06, 0.85), (0.40, 0.8), (0.467, 0.0)]}))
     # F: Spot hinter Felix wird stärker -> Licht-Blüte vor Felix deckt den Schnitt (3,93 s)
-    pos, inten, size = measured(m, 3.33, 4.20, 3.30, imax=0.8, smax=0.07)
+    pos, inten, size = measured(m, 3.33, 4.20, 3.30, imax=0.6, smax=0.05)
     back.append(light('Licht F: Spot', o + 3.30, o + 4.25,
                       {'core': 0.9, 'ghosts': 0.4, 'haze': 0.4, 'seed': 9},
                       {'position': pos, 'intensity': [(0, 0.0)] + [q for q in inten if q[0] > 0.05] + [(0.95, 0.0)], 'size': size}))
@@ -193,7 +193,7 @@ def light_plan(m, o):
                         'size': [(0, 0.06), (0.33, 0.13), (0.70, 0.08)],
                         'position': [(0, [0.50, 0.50], 'linear'), (0.30, [0.55, 0.49], 'linear'), (0.55, [0.78, 0.40], 'linear')]}))
     # F2: Licht rechts hinten mit Reflexen (bis 4,2 s)
-    pos, inten, size = measured(m, 3.95, 4.22, 3.933, imax=0.75, smax=0.06)
+    pos, inten, size = measured(m, 3.95, 4.22, 3.933, imax=0.6, smax=0.04)
     back.append(light('Licht F2: rechts hinten', o + 3.933, o + 4.30,
                       {'core': 0.9, 'ghosts': 0.6, 'haze': 0.4, 'seed': 12},
                       {'position': pos, 'intensity': [(0, 0.7)] + [q for q in inten if q[0] > 0.02] + [(0.367, 0.0)], 'size': size}))
@@ -267,6 +267,11 @@ def main():
             s.call('remove_track', track=track(p, n)['id'])
     main_tr = track(p, 'KI-Video')
     main_tr['clips'] = []
+    # Das „Zoom-Echo“ bei 5,07 s ist hier eine Fehlerkennung (Kopie 2,6x bei 95 % Deckkraft; die Vorlage zeigt dort nur
+    # Bewegungsspuren und Strahlen) – der Übergang „5,2 s: Zoom“ übernimmt diese Stelle
+    gl = track(p, 'Vorlage · Glitch')
+    if gl:
+        gl['clips'] = [c for c in gl['clips'] if not any(e['type'] == 'ref_echo' for e in c['effects'])]
 
     # Medien: 120 fps (Zeitlupe)
     faces_path = os.path.join(c120, 'faces.json')
