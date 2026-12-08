@@ -188,8 +188,8 @@ def light_plan(m, o):
                       {'core': 0.6, 'ghosts': 0.4, 'haze': 0.4, 'seed': 9},
                       {'position': pos, 'intensity': [(0, 0.0)] + [q for q in inten if q[0] > 0.05] + [(0.95, 0.0)], 'size': size}))
     front.append(light('Übergang 3,9 s: Licht-Blüte', o + 3.60, o + 4.30,
-                       {'position': [0.52, 0.50], 'core': 0.8, 'haze': 0.6, 'seed': 9},
-                       {'intensity': [(0, 0.0), (0.12, 0.45), (0.30, 1.25), (0.36, 1.35), (0.55, 0.7), (0.70, 0.0)],
+                       {'position': [0.52, 0.50], 'core': 0.5, 'haze': 0.5, 'seed': 9},
+                       {'intensity': [(0, 0.0), (0.12, 0.4), (0.30, 0.95), (0.36, 1.0), (0.55, 0.55), (0.70, 0.0)],
                         'size': [(0, 0.06), (0.33, 0.13), (0.70, 0.08)],
                         'position': [(0, [0.50, 0.50], 'linear'), (0.30, [0.55, 0.49], 'linear'), (0.55, [0.78, 0.40], 'linear')]}))
     # F2: Licht rechts hinten mit Reflexen (bis 4,2 s)

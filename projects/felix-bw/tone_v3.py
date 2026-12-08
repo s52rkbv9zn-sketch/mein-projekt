@@ -6,10 +6,11 @@ der Vorlage gelegt: die Kurve bringt die Helligkeit, unter der 50/75/90/97 % der
 Vorlage (schwarzer Hintergrund, helle Lichter). Steilheit begrenzt (kein Ausfransen), Werte über die Zeit leicht
 geglättet; Farbe bleibt (Kurve wirkt nur auf die Helligkeit).
 
-    STAREDIT_HOME=… STAREDIT_RVM=… python3 tone_v3.py PROJEKT-ID VORLAGE.mp4 [--fps 15] [--scale 0.25]
+    STAREDIT_HOME=… STAREDIT_RVM=… python3 tone_v3.py PROJEKT-ID VORLAGE.mp4 [--fps 15] [--scale 0.25] [--workers 3] [--reuse]
 """
 import argparse
 import json
+import multiprocessing as mp
 import os
 import subprocess
 import sys
@@ -26,6 +27,13 @@ QS = (50, 75, 90, 97)
 MAX_SLOPE = 3.5           # Kurve höchstens so steil (sonst Stufen)
 MIN_GAP = 0.012
 TOP = 0.93                # Lichter der Vorlage höchstens bis hier
+MAX_LIFT = 0.08           # höchstens so viel heller (sonst wird der Schein hinter Felix zur weißen Scheibe)
+
+
+def floor_of(x):
+    """höchstens so weit abdunkeln: Schatten bis auf 20 %, Lichter (Gesicht, Scheinwerfer) höchstens auf 80 %"""
+    u = min(1.0, max(0.0, (x - 0.2) / 0.4))
+    return x * (0.2 + 0.6 * u * u * (3 - 2 * u))
 
 
 def luma(rgb):
@@ -49,7 +57,8 @@ def curve(e, r):
     pts = [[0.0, 0.0]]
     for x, y in zip(e, r):
         x = max(x, pts[-1][0] + MIN_GAP)
-        y = min(max(y, pts[-1][1]), TOP, pts[-1][1] + MAX_SLOPE * (x - pts[-1][0]))
+        y = min(max(y, floor_of(x)), x + MAX_LIFT, TOP)
+        y = min(max(y, pts[-1][1]), pts[-1][1] + MAX_SLOPE * (x - pts[-1][0]))
         if x > 1.0 - MIN_GAP:
             break
         pts.append([x, y])
@@ -60,32 +69,50 @@ def curve(e, r):
     return [[round(a, 4), round(b, 4)] for a, b in pts]
 
 
+def _measure(job):
+    pid, scale, times = job
+    s = Session.open(Library(os.environ['STAREDIT_HOME']), pid)
+    R = Renderer(s.p, scale=scale, preview=False, project_dir=s.dir)
+    out = []
+    for t in times:
+        out.append(list(np.percentile(luma(R.frame_u8(t).astype(np.float32) / 255.0), QS)))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('pid')
     ap.add_argument('ref')
     ap.add_argument('--fps', type=float, default=15.0)
     ap.add_argument('--scale', type=float, default=0.25)
+    ap.add_argument('--workers', type=int, default=3)
+    ap.add_argument('--reuse', action='store_true', help='Messung des Edits aus tone_measure.json wiederverwenden')
     a = ap.parse_args()
     s = Session.open(Library(os.environ['STAREDIT_HOME']), a.pid)
     p = s.p
     while any(t.get('name') == NAME for t in p['tracks']):
         s.call('remove_track', track=next(t for t in p['tracks'] if t.get('name') == NAME)['id'])
     dur = float(p['settings'].get('duration') or 0) or max(c['start'] + c['dur'] for t in p['tracks'] for c in t['clips'])
-    R = Renderer(p, scale=a.scale, preview=False, project_dir=s.dir)
-    first = R.frame_u8(0.0)
-    h, w = first.shape[:2]
-    E, Rq, ts = [], [], []
+    s.save()                                                  # die Messung rendert den gespeicherten Stand (ohne diese Ebene)
+    w = int(round(p['settings']['width'] * a.scale / 2)) * 2
+    h = int(round(p['settings']['height'] * a.scale / 2)) * 2
+    Rq, ts = [], []
     for i, ref in enumerate(ref_frames(a.ref, a.fps, w, h)):
-        t = i / a.fps
-        if t > dur - 1e-3:
+        if i / a.fps > dur - 1e-3:
             break
-        ed = R.frame_u8(t).astype(np.float32) / 255.0
-        E.append(np.percentile(luma(ed), QS))
         Rq.append(np.percentile(luma(ref), QS))
-        ts.append(t)
-        if i % 15 == 0:
-            print('%.1f s' % t, flush=True)
+        ts.append(i / a.fps)
+    cache = os.path.join(s.dir, 'tone_measure.json')
+    if a.reuse and os.path.exists(cache):                     # nur die Kurve neu bestimmen (Messung des Edits wiederverwenden)
+        E = json.load(open(cache))['edit']
+    else:
+        jobs = [(a.pid, a.scale, ts[k::a.workers]) for k in range(a.workers)]
+        with mp.get_context('fork').Pool(a.workers) as pool:
+            parts = pool.map(_measure, jobs)
+        E = [None] * len(ts)
+        for k, part in enumerate(parts):
+            E[k::a.workers] = part
+        json.dump({'t': ts, 'edit': [list(map(float, e)) for e in E]}, open(cache, 'w'))
     E, Rq = np.array(E), np.array(Rq)
     # leicht glätten (1-2-1), damit die Kurve nicht pumpt
     k = np.array([1, 2, 1]) / 4.0
