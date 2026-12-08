@@ -15,6 +15,7 @@ Baut wie build_v4.py und ändert dann, was der Bild-für-Bild-Vergleich mit der 
 * Licht-Blüte 3,9 s kleiner, Felix bleibt darin sichtbar.
 
     STAREDIT_HOME=… STAREDIT_RVM=… python3 build_v5.py QUELL-PROJEKT VORLAGE_CLEAN.mp4 CLIPS120_V4_ORDNER [--name Felix_SW_v5]
+    python3 build_v5.py --patch PID    (nur die Kamera eines fertigen Projekts erneuern, Helligkeits-Ebene bleibt)
 """
 import json
 import os
@@ -59,10 +60,18 @@ def cam_wrap_drag(cam, o):
     e = c['effects'][0]
     lt = t0 - c['start']
     e['params']['wrap'] = K((0, 0.0), (max(0.0, lt - 0.02), 0.0, 'linear'), (max(0.0, lt - 0.01), 1.0, 'linear'),
-                            (lt + 0.22, 1.0, 'linear'), (lt + 0.23, 0.0, 'linear'), interp='linear')
+                            (lt + 0.15, 1.0, 'linear'), (lt + 0.16, 0.0, 'linear'), interp='linear')
+    e['params']['wrap_key'] = 1.0                            # unten kommen nur die hellen Stellen wieder herein
     e['params']['drag'] = K((0, 0.0), (max(0.0, lt - 0.02), 0.0, 'linear'), (max(0.0, lt - 0.01), 1.0, 'linear'),
                             (lt + 0.10, 0.85), (lt + 0.25, 0.3), (lt + 0.40, 0.0))
     e['params'].update({'drag_frames': 1.3, 'drag_band': 9.0, 'drag_rate': 60.0, 'seed': 5})
+    # die Messung beginnt erst ein Bild nach dem Schnitt (davor Schwarz): Schub dort weiterführen, sonst steht
+    # das erste Bild still und zeigt unten eine scharfe Kopie statt Treppen-Streifen
+    y = e['params'].get('y')
+    ks = sorted(y.get('keys', []), key=lambda k: k['t']) if isinstance(y, dict) else []
+    if len(ks) >= 2 and ks[0]['t'] > lt + 1e-3:
+        v1, v2 = float(ks[0]['v']), float(ks[1]['v'])
+        y['keys'] = [{'t': round(lt, 4), 'v': v1 - 1.6 * (v2 - v1), 'i': 'linear'}] + ks
 
 
 def ensure_cover(cam, t0, t1, W, H, step=1.0 / 60.0):
@@ -121,7 +130,29 @@ def scene_of(name):
     return None
 
 
+def patch(pid):
+    """nur Kamera (Umbruch, Nachzug, Randschutz) in einem fertigen v5-Projekt erneuern (Helligkeits-Ebene bleibt)"""
+    lib = Library(os.environ['STAREDIT_HOME'])
+    s = Session.open(lib, pid)
+    p = s.p
+    cam = track(p, 'Vorlage · Kamera')
+    for rnd in range(len(b3.SOURCES)):
+        o = rnd * b3.LOOP
+        if o + 0.6 >= b3.DUR:
+            continue
+        c = b4._cam_clip_at(cam, o + 0.643)
+        c['effects'][0]['params']['cover'] = float(anim.value(c['effects'][0]['params'].get('cover', 1.4), 0.0))
+        cam_wrap_drag(cam, o)
+        n = ensure_cover(cam, o + 0.6, min(b3.DUR, o + 1.5), p['settings']['width'], p['settings']['height'])
+        print('Randschutz Szene B Runde %d: %d Bilder' % (rnd + 1, n))
+    s.call('save_version', note='v5: Umbruch nur helle Stellen, endet früher', author='ki')
+    s.save()
+
+
 def main():
+    if '--patch' in sys.argv:
+        patch(sys.argv[sys.argv.index('--patch') + 1])
+        return
     src_pid, ref, c120 = sys.argv[1:4]
     name = sys.argv[sys.argv.index('--name') + 1] if '--name' in sys.argv else NAME
     b4.LEVELS = LEVELS

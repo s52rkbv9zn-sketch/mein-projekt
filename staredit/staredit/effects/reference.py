@@ -55,14 +55,29 @@ def _warp(img, M, W, H, wrap=False):
                           borderMode=cv2.BORDER_WRAP if wrap else cv2.BORDER_REPLICATE)
 
 
-def _wrap_warp(img, M, d, W, H):
+def _wrap_warp(img, M, d, W, H, key=0.0):
     """Randumbruch im sichtbaren Bild: erst Zoom/Drehung/Randschutz (Rand wie sonst), dann die Verschiebung d
-    (Bildbreiten) mit Umbruch – was oben hinausläuft, kommt unten wieder herein, unabhängig vom Randschutz-Zoom"""
+    (Bildbreiten) mit Umbruch – was oben hinausläuft, kommt unten wieder herein, unabhängig vom Randschutz-Zoom.
+    key > 0: vom wieder hereinkommenden Teil bleiben nur die hellen Stellen (Rest schwarz, keine harte Kante)."""
     M0 = np.array(M, np.float64).copy()
     M0[:2, 2] -= d
     base = _warp(img, M0, W, H)
-    T = np.float32([[1, 0, float(d[0]) * W], [0, 1, float(d[1]) * W]])
-    return cv2.warpAffine(base, T, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+    tx, ty = float(d[0]) * W, float(d[1]) * W
+    T = np.float32([[1, 0, tx], [0, 1, ty]])
+    out = cv2.warpAffine(base, T, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+    if key > 0 and (abs(tx) >= 0.5 or abs(ty) >= 0.5):
+        yy = np.arange(H, dtype=np.float32) - ty                 # Herkunftszeile/-spalte vor dem Umbruch
+        xx = np.arange(W, dtype=np.float32) - tx
+        wy = ((yy < 0) | (yy >= H)).astype(np.float32)
+        wx = ((xx < 0) | (xx >= W)).astype(np.float32)
+        wrapped = np.maximum(wy[:, None], wx[None, :])          # 1 = kommt über den Rand wieder herein
+        if wrapped.any():
+            L = 0.299 * out[..., 0] + 0.587 * out[..., 1] + 0.114 * out[..., 2]
+            k = np.clip((L - 0.55) / 0.3, 0.0, 1.0)            # nur die hellsten Stellen (Lichtkanten)
+            k = k * k * (3 - 2 * k)
+            keep = 1.0 - float(key) * wrapped * (1.0 - k)
+            out = out * keep[..., None]
+    return out
 
 
 def _drag(img, v, p, t, wrap):
@@ -124,6 +139,7 @@ def _sharp(img):
     P('shutter', 0.75, 0.0, 1.0, 'Verschluss (Bewegungsunschärfe)'),
     P('samples', 6, 1, 16, 'Proben der Bewegungsunschärfe'),
     P('wrap', 0, 0, 1, 'Rand umbrechen (was oben hinausläuft, kommt unten wieder herein)'),
+    P('wrap_key', 0.0, 0.0, 1.0, 'Umbruch nur helle Stellen (Rest schwarz)'),
     P('drag', 0.0, 0.0, 1.0, 'Spalten-Nachzug (Treppen-Streifen bei schnellem Schub)'),
     P('drag_frames', 3.0, 0.0, 12.0, 'Nachzug-Länge', unit='Bilder Bewegung'),
     P('drag_band', 12.0, 1.0, 120.0, 'Nachzug-Streifenbreite', unit='px je 1000 px'),
@@ -140,8 +156,10 @@ def ref_camera(rgba, p, ctx):
     ident = np.allclose(M, np.eye(3), atol=1e-5)
     d = np.array([float(p['x']), float(p['y'])])
 
+    wkey = float(p.get('wrap_key', 0.0))
+
     def warp(img, Mx, dx):
-        return _wrap_warp(img, Mx, dx, W, H) if wrap else _warp(img, Mx, W, H)
+        return _wrap_warp(img, Mx, dx, W, H, wkey) if wrap else _warp(img, Mx, W, H)
 
     fs = ctx.get('frame_shared')
     if fs is not None:                                       # Schärfe des unverwischten Bildes (für die Vorlage-Unschärfe)

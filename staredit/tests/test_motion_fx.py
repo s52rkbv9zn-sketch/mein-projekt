@@ -155,3 +155,12 @@ def test_kamera_randumbruch_mit_randschutz():
     assert out[:, 60:140].max() > 0.6
     rows = np.where(out[:, 100, 0] > 0.5)[0]
     assert rows.max() > 80                                      # unten wieder herein
+
+
+def test_kamera_randumbruch_nur_helle_stellen():
+    img = np.full((100, 200, 3), 0.25, np.float32)              # grauer Dunst
+    img[5:20, 60:140] = 0.95                                    # helles Band oben
+    out = _cam(img, y=-0.15, wrap=1, wrap_key=1.0, shutter=0.0)  # 30 px nach oben: oberes Drittel kommt unten herein
+    assert out[77:88, 60:140].mean() > 0.6                      # helles Band unten wieder da (Zeilen 75–90)
+    assert out[72:100, 0:40].max() < 0.05                       # Dunst im Umbruch schwarz: keine harte Kante
+    assert abs(out[30:60, 0:40].mean() - 0.25) < 0.02           # Rest unverändert
