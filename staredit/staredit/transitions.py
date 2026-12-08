@@ -56,11 +56,36 @@ def cut(A, B, p, prm, ctx):
     return A if p < 0.5 else B
 
 
-@transition('dissolve', 'Überblenden', {'mode': 'normal'},
+def _soft_luma(img, W):
+    L = luma(img[..., :3]) if img.shape[-1] >= 3 else img[..., 0]
+    return cv2.GaussianBlur(np.ascontiguousarray(L, np.float32), (0, 0), max(1.0, W / 160.0))
+
+
+def _ramp(x):
+    x = np.clip(x, 0.0, 1.0)
+    return x * x * (3.0 - 2.0 * x)
+
+
+@transition('dissolve', 'Überblenden', {'mode': 'normal', 'soft': 0.35, 'hold': 1.0},
             desc='mode normal = Kreuzblende; lighten/screen = Personen gehen ineinander (beide Bilder in der Mitte voll '
-                 'sichtbar, helle Stellen beider Bilder überlagern sich wie eine Doppelbelichtung)')
+                 'sichtbar, helle Stellen beider Bilder überlagern sich wie eine Doppelbelichtung); luma = nach '
+                 'Helligkeit: helle Stellen des neuen Bildes (Licht, Gesicht) kommen zuerst, dunkle Teile des alten '
+                 'Bildes gehen zuerst, helle bleiben am längsten (soft = Weichheit der Schwelle, hold = wie lange '
+                 'das Helle des alten Bildes bleibt: 1 = bis zum Schluss, 0 = blendet gleichmäßig aus)')
 def dissolve(A, B, p, prm, ctx):
     mode = prm.get('mode', 'normal')
+    if mode == 'luma':
+        W = A.shape[1]
+        sft = float(np.clip(prm.get('soft', 0.35), 0.05, 1.0))
+        u = p * (1.0 + sft)
+        LB, LA = _soft_luma(B, W), _soft_luma(A, W)
+        LB = LB / max(1e-3, float(np.percentile(LB, 99.5)))
+        LA = LA / max(1e-3, float(np.percentile(LA, 99.5)))
+        wb = _ramp((u - (1.0 - np.clip(LB, 0, 1))) / sft)[..., None]      # Helles von B zuerst
+        hold = float(np.clip(prm.get('hold', 1.0), 0.0, 1.0))
+        wa = 1.0 - _ramp((u - hold * np.clip(LA, 0, 1)) / sft)[..., None]  # Dunkles von A geht zuerst
+        a, b = A * wa, B * wb
+        return a + b - a * b
     if mode not in ('lighten', 'screen'):
         return mix(A, B, p)
     wa, wb = min(1.0, 1.6 * (1.0 - p)), min(1.0, 1.6 * p)     # in der Mitte beide (fast) voll

@@ -9,7 +9,7 @@ import math
 import numpy as np
 import cv2
 
-from .video import iter_frames, camera_motion
+from .video import iter_frames, camera_motion, phase_motion
 from . import glitch as glitch_mod
 from .strips import strip_info, find_strips
 
@@ -630,10 +630,47 @@ def _refit_failed_cam(path, fps, max_side, frames, cam, margin=0.004):
                 sc = _pair_fit(gp, gc, row)
                 if best is None or sc > best[0]:
                     best = (sc, row)
+            if sg <= 3.0:
+                # schnelle Schübe (Bild fällt herein, Wisch) in fast schwarzen/verwischten Bildern: Phasenkorrelation
+                for pad in (False, True):
+                    dx, dy, r = phase_motion(gp, gc, sg=sg, pad=pad)
+                    if r < 0.1:
+                        continue
+                    row = [float(np.clip(dx, -0.3, 0.3)), float(np.clip(dy, -0.3, 0.3)), 1.0, 0.0, 0.0]
+                    sc = _pair_fit(gp, gc, row)
+                    if best is None or sc > best[0]:
+                        best = (sc, row)
         if best and best[0] > base + margin:
             cam[i] = best[1]
             changed[i] = (round(base, 4), round(best[0], 4))
     return changed
+
+
+def _apply_phase_rows(cam, ph_rows, cutset, skip, bounds, gain=0.012):
+    """Schübe aus der Phasenkorrelation übernehmen, wo sie das Bildpaar deutlich besser erklären als Stillstand und
+    als der optische Fluss (fast schwarze Bilder, Pixel-Streifen, Bild fällt von oben herein). Zoom und Drehung des
+    Flusses bleiben, wenn er gemessen hat."""
+    used = []
+    for i, (dx, dy, f_ph, f_id, f_fl, fl_row) in ((k, v) for k, v in ph_rows.items() if len(v) == 6):
+        if i in cutset or i in skip or _scene_of(bounds, i) != _scene_of(bounds, i - 1):
+            continue
+        cur = [float(v) for v in cam[i]]
+        kept = np.allclose(cur[:4], fl_row[:4], atol=1e-6)      # Fluss-Messung noch drin (nicht von Nachbarn gefüllt)
+        ph_row = [float(np.clip(dx, -0.3, 0.3)), float(np.clip(dy, -0.3, 0.3)),
+                  float(fl_row[2]) if kept else 1.0, float(fl_row[3]) if kept else 0.0, 0.0]
+        if kept:
+            best, fb = (ph_row, f_ph) if f_ph >= f_fl + gain else (None, f_fl)
+        else:
+            # Effektbild (Streifen, Echo, Glitch): Kamera war von den Nachbarn übernommen. Eine echte Verschiebung, die
+            # das Paar klar besser erklärt als Stillstand, gilt trotzdem (Bild fällt durch die Streifen herein).
+            best, fb = max(((ph_row, f_ph), (list(fl_row), f_fl)), key=lambda c: c[1])
+            if fb < f_id + 2 * gain or math.hypot(best[0], best[1]) < 0.004:
+                best = None
+        if best is None or fb < 0.5 or math.hypot(best[0] - cur[0], best[1] - cur[1]) < 0.002:
+            continue
+        cam[i] = best
+        used.append(i)
+    return used
 
 
 def _smooth_echo(echoes, bounds):
@@ -730,7 +767,8 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     circles = []
     strip_inf = []
     overlay = OverlayMask()
-    prev, prev_special = None, True
+    prev, prev_special, prev_dark, prev_g = None, True, True, None
+    ph_rows = {}                                                # Bild -> [dx, dy, Passung Schub, Passung Stillstand, Passung Fluss]
     size = None
     for i, t, f in iter_frames(path, fps, max_side):
         if duration and t >= duration - 1e-6:
@@ -768,6 +806,13 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
         row = [0.0, 0.0, 1.0, 0.0, 0.0]
         a_i = None
         flows_i = None
+        gq = g.astype(np.float32)
+        if prev is not None and not dk and not prev_dark:
+            # schnelle Schübe (Bild fällt herein, Wisch) in fast schwarzen/verwischten Bildern: optischer Fluss sieht
+            # dort kaum etwas, Phasenkorrelation schon. Gespeichert wird, wie gut die Verschiebung das Bildpaar erklärt.
+            pdx, pdy, pr = phase_motion(prev_g, gq)
+            if pr >= 0.2 and math.hypot(pdx, pdy) > 0.004:
+                ph_rows[i] = [pdx, pdy, _pair_fit(prev_g, gq, [pdx, pdy, 1.0, 0.0]), _pair_fit(prev_g, gq, [0.0, 0.0, 1.0, 0.0])]
         if prev is not None and not special and not prev_special:
             a_i = float(camera_motion(prev, f)[4])
             dx, dy, z, rot, res = camera_motion(prev, f, ring=True)     # Kamera am Bildrand messen (Person stört nicht)
@@ -775,10 +820,13 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
             if not (abs(dx) < 0.0015 and abs(dy) < 0.0015 and abs(z - 1) < 0.002 and abs(rot) < 0.1):
                 row = [float(np.clip(dx, -0.3, 0.3)), float(np.clip(dy, -0.3, 0.3)), float(np.clip(z, 0.7, 1.4)),
                        float(np.clip(rot, -20, 20)), float(res)]     # res: Restfehler (hoch = Messung unsicher)
+        if i in ph_rows:
+            ph_rows[i].append(_pair_fit(prev_g, gq, row) if row[2] != 1.0 or row[0] or row[1] else ph_rows[i][3])
+            ph_rows[i].append(list(row))
         cam.append(row)
         act.append(a_i)
         flw.append(flows_i if a_i is not None else None)
-        prev, prev_special = f.copy(), special
+        prev, prev_special, prev_dark, prev_g = f.copy(), special, dk, gq
         if progress and i % 150 == 0:
             progress(i)
     n = len(tone)
@@ -895,7 +943,8 @@ def transfer_profile(path, cuts=None, duration=None, fps=30, max_side=256, progr
     # (die Verwischung selbst kommt aus der Art der Unschärfe, nicht aus einem falschen Kamerasprung)
     failed = {i for i in range(n) if min(rel[i]) < 0.75 and cam[i][4] > 0.06 and i not in cutset}
     _fill_cam(cam, set(strips) | set(echoes) | failed, bounds, cutset)
-    _refit_failed_cam(path, fps, max_side, sorted(failed - set(strips) - set(echoes)), cam)
+    refit = _refit_failed_cam(path, fps, max_side, sorted(failed - set(strips) - set(echoes)), cam)
+    _apply_phase_rows(cam, ph_rows, cutset, set(refit), bounds)
     for k in set(strips) | set(echoes):
         act[k] = None
         flw[k] = None

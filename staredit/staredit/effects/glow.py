@@ -288,3 +288,45 @@ def vignette(rgb, p, ctx):
     if a >= 0:
         return rgb + (np.array(p['color'], np.float32) - rgb) * m * a
     return rgb + (1 - rgb) * m * (-a) * 0.7
+
+
+@register('rim_light', 'Kantenlicht', 'glow', kind='spatial', params=[
+    P('intensity', 0.8, 0.0, 3.0, 'Stärke'), P('width', 5.0, 0.5, 60.0, 'Breite', unit='px je 1000 px'),
+    P('source', [0.5, 0.2], label='Lichtquelle (Lage im Bild)'), P('spread', 0.25, 0.0, 2.0, 'Umgreifen (0 = nur die Lichtseite)'),
+    P('depth', 1.0, 0.2, 4.0, 'Tiefe ins Motiv'), P('texture', 0.5, 0.0, 1.0, 'Stoff/Haut mitnehmen'),
+    P('color', [0.95, 0.98, 1.0], label='Farbe')],
+    desc='Gegenlicht auf der Kante einer freigestellten Ebene (Person mit Motiv-Maske): hell nur auf der Seite, die zur '
+         'Lichtquelle zeigt, nach innen weich auslaufend – wie ein Scheinwerfer hinter der Person statt eines Umrisses')
+def rim_light(rgba, p, ctx):
+    a = rgba[..., 3]
+    amt = float(p['intensity'])
+    if amt <= 0 or float(a.max()) < 0.01 or float(a.min()) > 0.99:
+        return rgba
+    H, W = a.shape
+    wpx = max(0.6, float(p['width']) * W / 1000.0)
+    a32 = np.ascontiguousarray(a, np.float32)
+    inner = np.clip(a32 - cv2.GaussianBlur(a32, (0, 0), wpx * float(p['depth'])), 0.0, 1.0)
+    rim = np.clip(inner * 2.5, 0.0, 1.0) * a32
+    sm = cv2.GaussianBlur(a32, (0, 0), wpx * 1.5)
+    gx = cv2.Sobel(sm, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(sm, cv2.CV_32F, 0, 1, ksize=3)
+    gn = np.sqrt(gx * gx + gy * gy) + 1e-6
+    nx, ny = -gx / gn, -gy / gn                               # Kantennormale nach außen
+    src = p['source']
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    lx, ly = float(src[0]) * W - xx, float(src[1]) * H - yy
+    ln = np.sqrt(lx * lx + ly * ly) + 1e-6
+    sp = float(p['spread'])
+    facing = np.clip((nx * lx / ln + ny * ly / ln + sp) / (1.0 + sp), 0.0, 1.0) ** 1.5
+    lit = rim * facing
+    tx = float(p['texture'])
+    if tx > 0:                                                # Stoffstruktur/Haut bleibt sichtbar (kein flacher Strich)
+        L = luma(rgba[..., :3]) / np.maximum(a32, 1e-3)
+        L = cv2.GaussianBlur(np.ascontiguousarray(L, np.float32), (0, 0), 1.0)
+        lit = lit * ((1.0 - tx) + tx * np.clip(0.35 + 1.6 * L, 0.0, 1.5))
+    out = rgba.copy()
+    col = np.asarray(p['color'], np.float32)[:3]
+    add = (amt * lit)[..., None] * col
+    out[..., :3] = rgba[..., :3] + add * (1.0 - np.clip(rgba[..., :3] / np.maximum(a32[..., None], 1e-3), 0, 1) * 0.6)
+    out[..., :3] = np.minimum(out[..., :3], a32[..., None])  # vormultipliziert: nie heller als die Deckkraft
+    return out

@@ -18,6 +18,7 @@ import numpy as np
 import cv2
 
 from .base import register, P
+from .. import noise
 from .smear import smear, KINDS
 from ..analysis.transfer import sharp_xy, frame_tone
 from ..analysis import glitch as glitch_mod
@@ -49,8 +50,58 @@ def _px(M, W):
     return (Pm @ M @ np.linalg.inv(Pm))[:2].astype(np.float32)
 
 
-def _warp(img, M, W, H):
-    return cv2.warpAffine(img, _px(M, W), (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+def _warp(img, M, W, H, wrap=False):
+    return cv2.warpAffine(img, _px(M, W), (W, H), flags=cv2.INTER_LINEAR,
+                          borderMode=cv2.BORDER_WRAP if wrap else cv2.BORDER_REPLICATE)
+
+
+def _wrap_warp(img, M, d, W, H):
+    """Randumbruch im sichtbaren Bild: erst Zoom/Drehung/Randschutz (Rand wie sonst), dann die Verschiebung d
+    (Bildbreiten) mit Umbruch – was oben hinausläuft, kommt unten wieder herein, unabhängig vom Randschutz-Zoom"""
+    M0 = np.array(M, np.float64).copy()
+    M0[:2, 2] -= d
+    base = _warp(img, M0, W, H)
+    T = np.float32([[1, 0, float(d[0]) * W], [0, 1, float(d[1]) * W]])
+    return cv2.warpAffine(base, T, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+
+
+def _drag(img, v, p, t, wrap):
+    """Spalten-Nachzug: quer zur Bewegung schmale Streifen, jeder hängt der Bewegung etwas nach oder läuft vor
+    (Zeitversatz je Streifen). Helle Teile ziehen dabei Treppen-Streifen, Dunkles bleibt dunkel (wie ein schneller
+    Schub mit Pixel-Stretch in Edit-Apps). v = Bewegung des Bildinhalts in diesem Bild (Pixel)."""
+    H, W = img.shape[:2]
+    sp = float(np.hypot(v[0], v[1]))
+    amp = float(p['drag']) * sp * float(p['drag_frames'])
+    if amp < 1.0:
+        return img
+    vert = abs(v[1]) >= abs(v[0])
+    n_ax = W if vert else H                                   # Streifen quer zur Bewegung
+    u = np.zeros(n_ax, np.float32)
+    band = max(1.0, float(p['drag_band']) * W / 1000.0)
+    seed = int(p['seed'])
+    fr = int(t * float(p['drag_rate'])) if float(p['drag_rate']) > 0 else 0
+    a, k = 0, 0
+    while a < n_ax:
+        bw = max(1, int(round(band * (0.3 + 1.4 * noise.hash01(seed, fr, k, 1)))))
+        r = noise.hash01(seed, fr, k, 2)
+        # viele Streifen bleiben fast an Ort und Stelle, einige hängen weit nach (Treppen)
+        u[a:a + bw] = (2.0 * r - 1.0) * (abs(2.0 * r - 1.0) ** 0.6)
+        a += bw
+        k += 1
+    d = np.array([v[0], v[1]], np.float32) / max(sp, 1e-6)    # Richtung der Bewegung
+    lag = (u * amp).astype(np.float32)                         # >0: hängt nach (zeigt Inhalt von vorher)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    L = lag[None, :] if vert else lag[:, None]
+    n = int(np.clip(np.ceil(np.abs(lag).max() / max(2.0, band / 2.0)), 1, 10))
+    out = None
+    for j in range(n + 1):
+        s = j / float(n)
+        mx = xx + d[0] * L * s
+        my = yy + d[1] * L * s
+        smp = cv2.remap(img, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP if wrap else cv2.BORDER_REPLICATE)
+        out = smp if out is None else np.maximum(out, smp)
+    mix = float(np.clip(p['drag'], 0.0, 1.0))
+    return out if mix >= 1.0 else img * (1.0 - mix) + out * mix
 
 
 def _small_gray(rgb):
@@ -71,33 +122,56 @@ def _sharp(img):
     P('rotation', 0.0, -45.0, 45.0, 'Drehung', unit='°'),
     P('cover', 1.0, 1.0, 1.6, 'Randschutz-Zoom'),
     P('shutter', 0.75, 0.0, 1.0, 'Verschluss (Bewegungsunschärfe)'),
-    P('samples', 6, 1, 16, 'Proben der Bewegungsunschärfe')],
+    P('samples', 6, 1, 16, 'Proben der Bewegungsunschärfe'),
+    P('wrap', 0, 0, 1, 'Rand umbrechen (was oben hinausläuft, kommt unten wieder herein)'),
+    P('drag', 0.0, 0.0, 1.0, 'Spalten-Nachzug (Treppen-Streifen bei schnellem Schub)'),
+    P('drag_frames', 3.0, 0.0, 12.0, 'Nachzug-Länge', unit='Bilder Bewegung'),
+    P('drag_band', 12.0, 1.0, 120.0, 'Nachzug-Streifenbreite', unit='px je 1000 px'),
+    P('drag_rate', 30.0, 0.0, 60.0, 'Nachzug-Wechsel pro Sekunde'),
+    P('seed', 5, 0, 999, 'Zufall')],
     desc='Kamerabewegung Bild für Bild (aus einer Vorlage gemessen oder eigene Keyframes) mit echter Bewegungsunschärfe '
-         'zwischen dem vorigen und dem aktuellen Bild')
+         'zwischen dem vorigen und dem aktuellen Bild; wahlweise mit Randumbruch und Spalten-Nachzug (Bild fällt mit '
+         'Pixel-Streifen herein)')
 def ref_camera(rgba, p, ctx):
     H, W = rgba.shape[:2]
     h = H / float(W)
     M = cam_matrix(p, h)
+    wrap = bool(int(round(float(p.get('wrap', 0)))))
     ident = np.allclose(M, np.eye(3), atol=1e-5)
+    d = np.array([float(p['x']), float(p['y'])])
+
+    def warp(img, Mx, dx):
+        return _wrap_warp(img, Mx, dx, W, H) if wrap else _warp(img, Mx, W, H)
+
     fs = ctx.get('frame_shared')
     if fs is not None:                                       # Schärfe des unverwischten Bildes (für die Vorlage-Unschärfe)
-        fs['ref_sharp0'] = lambda img=rgba, M=M: _sharp(_warp(img, M, W, H))
+        fs['ref_sharp0'] = lambda img=rgba, M=M, d=d: _sharp(warp(img, M, d))
     pa = ctx.get('params_at')
     t = float(ctx.get('t', 0.0))
     dt = 1.0 / float(ctx.get('fps') or 30.0)
     ns = int(p['samples'])
-    if pa is not None and t - dt >= -1e-6 and p['shutter'] > 0 and ns > 1:
-        Mp = cam_matrix(pa(t - dt), h)
-        if not np.allclose(M, Mp, atol=2e-3):
-            # echte Bewegungsunschärfe: Zwischenlagen der Bewegung während der Belichtung mitteln
-            acc = np.zeros_like(rgba)
-            for k in range(ns):
-                u = 1.0 - float(p['shutter']) * k / (ns - 1)
-                acc += _warp(rgba, Mp + (M - Mp) * u, W, H)
-            return acc / ns
-    if not ident:
-        return _warp(rgba, M, W, H)
-    return rgba
+    Mp = dp = None
+    if pa is not None and t - dt >= -1e-6:
+        pp = pa(t - dt)
+        Mp = cam_matrix(pp, h)
+        dp = np.array([float(pp['x']), float(pp['y'])])
+    out = None
+    if Mp is not None and p['shutter'] > 0 and ns > 1 and not np.allclose(M, Mp, atol=2e-3):
+        # echte Bewegungsunschärfe: Zwischenlagen der Bewegung während der Belichtung mitteln
+        acc = np.zeros_like(rgba)
+        for k in range(ns):
+            u = 1.0 - float(p['shutter']) * k / (ns - 1)
+            acc += warp(rgba, Mp + (M - Mp) * u, dp + (d - dp) * u)
+        out = acc / ns
+    elif not ident:
+        out = warp(rgba, M, d)
+    else:
+        out = rgba
+    if Mp is not None and float(p.get('drag', 0.0)) > 0:
+        c = np.array([W / 2.0, H / 2.0, 1.0], np.float32)
+        v = _px(M, W) @ c - _px(Mp, W) @ c                    # Bewegung des Bildinhalts in diesem Bild (Pixel)
+        out = _drag(out, v, p, t, wrap)
+    return out
 
 
 # ------------------------------------------------------------------------------------------ Balken / geteilte Bilder

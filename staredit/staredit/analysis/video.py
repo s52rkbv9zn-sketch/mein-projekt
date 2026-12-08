@@ -387,6 +387,29 @@ def camera_motion(prev, cur, ring=False):
     return float(dx), float(dy), sc, rot, float(np.percentile(resid, 75)) / w
 
 
+def phase_motion(a, b, sg=0.0, pad=False):
+    """Verschiebung zwischen zwei Graubildern per Phasenkorrelation: (dx, dy in Bildbreiten, Antwortstärke).
+    Funktioniert auch in verwischten oder fast schwarzen Bildern (Wisch von oben, Bild fällt herein), wo Merkmale und
+    optischer Fluss versagen. pad=True: mit Rand auffüllen statt Fenster (Inhalt direkt am Bildrand zählt mit)."""
+    a = np.asarray(a, np.float32)
+    b = np.asarray(b, np.float32)
+    if a.ndim == 3:
+        a = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)
+        b = cv2.cvtColor(b, cv2.COLOR_RGB2GRAY)
+    if sg > 0:
+        a = cv2.GaussianBlur(a, (0, 0), sg)
+        b = cv2.GaussianBlur(b, (0, 0), sg)
+    h, w = a.shape
+    if pad:
+        ph, pw = h // 2, w // 2
+        A = cv2.copyMakeBorder(a - float(np.median(a)), ph, ph, pw, pw, cv2.BORDER_CONSTANT, value=0)
+        B = cv2.copyMakeBorder(b - float(np.median(b)), ph, ph, pw, pw, cv2.BORDER_CONSTANT, value=0)
+        (dx, dy), r = cv2.phaseCorrelate(A, B)
+    else:
+        (dx, dy), r = cv2.phaseCorrelate(a, b, cv2.createHanningWindow((w, h), cv2.CV_32F))
+    return float(dx) / w, float(dy) / w, float(r)
+
+
 def analyze_clip(path, sample_fps=6, max_side=320, faces=True, person=None, crop=None):
     """Clip vermessen. crop = [x, y, w, h] erzwingt einen Bildbereich (sonst automatisch ohne Leisten); alle Lagen
     (Gesichter, Schrift) sind Anteile dieses Bereichs."""
