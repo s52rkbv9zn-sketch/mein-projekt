@@ -189,14 +189,15 @@ def light_plan(m, o):
                       {'position': pos, 'intensity': [(0, 0.0)] + [q for q in inten if q[0] > 0.05] + [(0.95, 0.0)], 'size': size}))
     front.append(light('Übergang 3,9 s: Licht-Blüte', o + 3.60, o + 4.30,
                        {'position': [0.52, 0.50], 'core': 0.8, 'haze': 0.6, 'seed': 9},
-                       {'intensity': [(0, 0.0), (0.12, 0.5), (0.30, 1.6), (0.36, 1.7), (0.55, 0.9), (0.70, 0.0)],
-                        'size': [(0, 0.08), (0.33, 0.22), (0.70, 0.12)],
+                       {'intensity': [(0, 0.0), (0.12, 0.45), (0.30, 1.25), (0.36, 1.35), (0.55, 0.7), (0.70, 0.0)],
+                        'size': [(0, 0.06), (0.33, 0.13), (0.70, 0.08)],
                         'position': [(0, [0.50, 0.50], 'linear'), (0.30, [0.55, 0.49], 'linear'), (0.55, [0.78, 0.40], 'linear')]}))
     # F2: Licht rechts hinten mit Reflexen (bis 4,2 s)
     pos, inten, size = measured(m, 3.95, 4.22, 3.933)
     back.append(light('Licht F2: rechts hinten', o + 3.933, o + 4.30,
                       {'core': 0.5, 'ghosts': 0.6, 'haze': 0.4, 'seed': 12},
-                      {'position': pos, 'intensity': [(0, 1.0)] + [q for q in inten if q[0] > 0.02] + [(0.367, 0.0)], 'size': size}))
+                      {'position': pos, 'intensity': [(0, 0.8)] + [(q[0], min(0.9, q[1]), 'linear') for q in inten if q[0] > 0.02] + [(0.367, 0.0)],
+                       'size': [(q[0], min(0.09, q[1]), 'linear') for q in size]}))
     # G -> nächste Runde: Strahlen von oben im Zoom-Übergang
     front.append(light('Übergang 5,2 s: Strahlen', o + 5.05, o + 5.45,
                        {'position': [0.5, -0.04], 'size': 0.05, 'core': 0.5, 'rays': 1.5, 'ray_count': 10, 'ray_dir': 90,
@@ -402,9 +403,12 @@ def main():
             tl = t + o - c['start']
             if -0.15 <= tl <= c['dur'] + 1e-6 and i % 2 == 0:
                 ks.append((max(0.0, tl), float(np.clip((m['glitter'][i][0] - 40) / 70.0, 0, 1)), 'linear'))
-        d['effects'].append(effect('particles', {'type': 'sparkle', 'count': 650, 'size': 2.2, 'speed': 25.0, 'direction': -90.0,
-                                                 'opacity': K(*ks) if len(ks) >= 2 else 1.0, 'color': [1.0, 1.0, 1.0],
-                                                 'twinkle': 0.85, 'seed': 11}))
+        op = K(*ks) if len(ks) >= 2 else 1.0
+        # dichte kleine Lichtpunkte (Pailletten) und wenige Funkel-Sterne, wie der Glitzer der Vorlage
+        d['effects'].append(effect('particles', {'type': 'dust', 'count': 600, 'size': 2.4, 'speed': 18.0, 'direction': -90.0,
+                                                 'opacity': op, 'color': [1.0, 1.0, 1.0], 'twinkle': 0.9, 'seed': 11}))
+        d['effects'].append(effect('particles', {'type': 'sparkle', 'count': 140, 'size': 1.6, 'speed': 18.0, 'direction': -90.0,
+                                                 'opacity': copy.deepcopy(op), 'color': [1.0, 1.0, 1.0], 'twinkle': 0.95, 'seed': 23}))
         d['effects'].append(effect('glow', {'threshold': 0.5, 'radius': 10.0, 'intensity': 0.8, 'color': [0.95, 0.98, 1.0], 'mode': 'screen'}))
         d['blend'] = 'screen'
         d['masks'] = []
