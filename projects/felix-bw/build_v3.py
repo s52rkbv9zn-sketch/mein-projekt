@@ -121,7 +121,7 @@ def framing(face, crop, s0, length, W, H):
 
 
 # ------------------------------------------------------------------------------------------------ Lichter
-def measured(m, t0, t1, off, pos_scale=1.0):
+def measured(m, t0, t1, off, pos_scale=1.0, imax=1.4, smax=0.5):
     """Keyframes (Lage, Stärke, Größe) des Scheinwerfers der Vorlage zwischen t0 und t1 (Sekunden der Vorlage),
     Zeiten relativ zum Clip (off = Clip-Start in der Vorlage)"""
     pos, inten, size = [], [], []
@@ -131,8 +131,8 @@ def measured(m, t0, t1, off, pos_scale=1.0):
         x, y, st, r = m['light'][i]
         # die Ebene liegt unter der Vorlage-Kamera (Randschutz-Zoom): Lage und Größe dafür zurückrechnen
         pos.append((t - off, [0.5 + (x - 0.5) / COVER, 0.5 + (y - 0.5) / COVER], 'linear'))
-        inten.append((t - off, min(1.4, st * 0.95), 'linear'))
-        size.append((t - off, max(0.025, r * 0.55 / COVER), 'linear'))
+        inten.append((t - off, min(imax, st * 0.95), 'linear'))
+        size.append((t - off, min(smax, max(0.025, r * 0.55 / COVER)), 'linear'))
     # Lage glätten (Messung springt in verwischten Bildern)
     if len(pos) > 4:
         xs = np.array([q[1] for q in pos])
@@ -183,9 +183,9 @@ def light_plan(m, o):
                        'ray_spread': 0.10, 'ray_length': 1.2, 'haze': 0.6, 'seed': 2},
                       {'intensity': [(0, 0.0), (0.06, 0.85), (0.40, 0.8), (0.467, 0.0)]}))
     # F: Spot hinter Felix wird stärker -> Licht-Blüte vor Felix deckt den Schnitt (3,93 s)
-    pos, inten, size = measured(m, 3.33, 4.20, 3.30)
+    pos, inten, size = measured(m, 3.33, 4.20, 3.30, imax=0.8, smax=0.07)
     back.append(light('Licht F: Spot', o + 3.30, o + 4.25,
-                      {'core': 0.6, 'ghosts': 0.4, 'haze': 0.4, 'seed': 9},
+                      {'core': 0.9, 'ghosts': 0.4, 'haze': 0.4, 'seed': 9},
                       {'position': pos, 'intensity': [(0, 0.0)] + [q for q in inten if q[0] > 0.05] + [(0.95, 0.0)], 'size': size}))
     front.append(light('Übergang 3,9 s: Licht-Blüte', o + 3.60, o + 4.30,
                        {'position': [0.52, 0.50], 'core': 0.5, 'haze': 0.5, 'seed': 9},
@@ -193,11 +193,10 @@ def light_plan(m, o):
                         'size': [(0, 0.06), (0.33, 0.13), (0.70, 0.08)],
                         'position': [(0, [0.50, 0.50], 'linear'), (0.30, [0.55, 0.49], 'linear'), (0.55, [0.78, 0.40], 'linear')]}))
     # F2: Licht rechts hinten mit Reflexen (bis 4,2 s)
-    pos, inten, size = measured(m, 3.95, 4.22, 3.933)
+    pos, inten, size = measured(m, 3.95, 4.22, 3.933, imax=0.75, smax=0.06)
     back.append(light('Licht F2: rechts hinten', o + 3.933, o + 4.30,
-                      {'core': 0.5, 'ghosts': 0.6, 'haze': 0.4, 'seed': 12},
-                      {'position': pos, 'intensity': [(0, 0.8)] + [(q[0], min(0.9, q[1]), 'linear') for q in inten if q[0] > 0.02] + [(0.367, 0.0)],
-                       'size': [(q[0], min(0.09, q[1]), 'linear') for q in size]}))
+                      {'core': 0.9, 'ghosts': 0.6, 'haze': 0.4, 'seed': 12},
+                      {'position': pos, 'intensity': [(0, 0.7)] + [q for q in inten if q[0] > 0.02] + [(0.367, 0.0)], 'size': size}))
     # G -> nächste Runde: Strahlen von oben im Zoom-Übergang
     front.append(light('Übergang 5,2 s: Strahlen', o + 5.05, o + 5.45,
                        {'position': [0.5, -0.04], 'size': 0.05, 'core': 0.5, 'rays': 1.5, 'ray_count': 10, 'ray_dir': 90,
@@ -210,11 +209,14 @@ def light_plan(m, o):
 # ------------------------------------------------------------------------------------------------ Übergänge
 def transitions_plan(o):
     out = []
-    # 0,50–0,73: senkrechte Pixel-Streifen, Schwarz, neue Szene löst sich aus Streifen
-    out.append(adjust_clip('Übergang 0,6 s: Streifen-Schwarz', o + 0.467, o + 0.75, [
-        effect('pixel_smear', {'amount': K((0, 0), (0.08, 0.7), (0.10, 1.0), (0.17, 1.0), (0.20, 0.8), (0.283, 0.0)),
-                               'length': 520.0, 'angle': 90.0, 'band': 16.0, 'variation': 0.85, 'mode': 'max', 'rate': 20.0, 'seed': 7}),
-        effect('exposure', {'stops': K((0, 0), (0.05, -0.4), (0.10, -4.0, 'linear'), (0.15, -4.0, 'linear'), (0.20, -1.2), (0.283, 0.0)),
+    # 0,50–0,73: alte Szene wird ab der Mitte nach unten gestreckt -> Schwarz -> neue Szene baut sich von oben auf
+    # (Startlinie wandert nach unten, darunter gestreckte Pixelstreifen), wie die Vorlage Bild für Bild
+    out.append(adjust_clip('Übergang 0,6 s: Streifen-Schwarz', o + 0.467, o + 0.767, [
+        effect('pixel_smear', {'amount': K((0, 0, 'linear'), (0.04, 0.0, 'linear'), (0.05, 1.0, 'linear'), (0.27, 1.0), (0.30, 0.0)),
+                               'start': K((0, 0.6, 'linear'), (0.05, 0.5), (0.12, 0.15, 'linear'), (0.18, 0.3), (0.30, 1.0)),
+                               'length': 900.0, 'angle': 90.0, 'band': 14.0, 'variation': 0.7, 'mode': 'mean', 'rate': 20.0,
+                               'start_jitter': 0.08, 'seed': 7}),
+        effect('exposure', {'stops': K((0, 0), (0.05, 0.0), (0.09, -4.0, 'linear'), (0.15, -4.0, 'linear'), (0.18, -0.5), (0.21, 0.0)),
                             'offset': 0.0})]))
     # 1,80–1,98: Schmier-Wischer schräg nach links oben (Pixel ziehen, weich)
     out.append(adjust_clip('Übergang 1,9 s: Schmier-Wischer', o + 1.783, o + 1.983, [
@@ -227,13 +229,14 @@ def transitions_plan(o):
                           'rgb_shift': 0.0, 'blocks': 0.9, 'rate': 30.0, 'seed': 5}),
         effect('pixel_smear', {'amount': K((0, 0), (0.08, 0.6), (0.183, 0.0)), 'length': 260.0, 'angle': 0.0, 'band': 26.0,
                                'variation': 0.9, 'mode': 'max', 'rate': 30.0, 'seed': 13})]))
-    # 2,97–3,20: waagerechter Schmier-Wischer durch Schwarz
+    # 2,97–3,20: waagerechter Schmier-Wischer durch Schwarz (beginnt erst bei 3,0 s, neue Szene noch kurz streifig)
     out.append(adjust_clip('Übergang 3,1 s: Wischer durch Schwarz', o + 2.967, o + 3.217, [
-        effect('pixel_smear', {'amount': K((0, 0), (0.033, 1.0), (0.13, 1.0), (0.25, 0.0)), 'length': 640.0, 'angle': 180.0,
-                               'band': 20.0, 'variation': 0.85, 'mode': 'max', 'rate': 30.0, 'seed': 17}),
-        effect('directional_blur', {'length': K((0, 0), (0.05, 90.0), (0.13, 90.0), (0.25, 0.0)), 'angle': 0.0}),
-        effect('exposure', {'stops': K((0, 0), (0.033, -1.5), (0.05, -4.0, 'linear'), (0.10, -4.0, 'linear'), (0.133, -0.8), (0.2, 0.0)),
-                            'offset': 0.0})]))
+        effect('pixel_smear', {'amount': K((0, 0, 'linear'), (0.03, 0.0, 'linear'), (0.05, 1.0), (0.15, 1.0), (0.20, 0.5), (0.25, 0.0)),
+                               'length': 480.0, 'angle': 180.0, 'band': 20.0, 'variation': 0.85, 'mode': 'max', 'rate': 30.0, 'seed': 17}),
+        effect('directional_blur', {'length': K((0, 0, 'linear'), (0.03, 0.0, 'linear'), (0.05, 90.0), (0.13, 90.0), (0.20, 20.0), (0.25, 0.0)),
+                                    'angle': 0.0}),
+        effect('exposure', {'stops': K((0, 0, 'linear'), (0.03, 0.0, 'linear'), (0.05, -1.5), (0.07, -4.0, 'linear'), (0.117, -4.0, 'linear'),
+                                       (0.15, -0.4), (0.2, 0.0)), 'offset': 0.0})]))
     # 3,70–4,10: Unschärfe unter der Licht-Blüte
     out.append(adjust_clip('Übergang 3,9 s: Unschärfe unter dem Licht', o + 3.70, o + 4.15, [
         effect('gaussian_blur', {'radius': K((0, 0), (0.23, 16.0), (0.30, 14.0), (0.45, 0.0)), 'horizontal': 1.3, 'vertical': 1.0})]))
@@ -242,7 +245,7 @@ def transitions_plan(o):
         effect('exposure', {'stops': K((0, 0), (0.05, -1.3), (0.12, 0.0)), 'offset': 0.0})]))
     # 5,05–5,30: Zoom-Unschärfe in die nächste Runde
     out.append(adjust_clip('Übergang 5,2 s: Zoom', o + 5.033, o + 5.317, [
-        effect('zoom_blur', {'amount': K((0, 0), (0.15, 0.45), (0.20, 0.35), (0.283, 0.0)), 'center': [0.5, 0.42]})]))
+        effect('zoom_blur', {'amount': K((0, 0, 'linear'), (0.10, 0.0, 'linear'), (0.15, 0.22), (0.19, 0.25), (0.283, 0.0)), 'center': [0.5, 0.42]})]))
     return out
 
 

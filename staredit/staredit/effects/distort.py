@@ -176,16 +176,23 @@ def glitch(rgba, p, ctx):
     return out
 
 
-def _smear_rows(img, lengths, mode):
-    """jede Zeile nach rechts verschmieren: Nachleuchten mit Zerfall exp(-1/L) (L je Zeile in Pixeln)"""
+def _smear_rows(img, lengths, mode, starts=None):
+    """jede Zeile nach rechts verschmieren: Nachleuchten mit Zerfall exp(-1/L) (L je Zeile in Pixeln).
+    starts (je Zeile, Spalte): erst ab dieser Spalte schmieren, davor bleibt das Bild unverändert."""
     a = np.exp(-1.0 / np.maximum(lengths, 1e-3)).astype(np.float32)[:, None]
     a = np.where(lengths[:, None] < 0.5, 0.0, a).astype(np.float32)
     out = np.empty_like(img)
     acc = img[:, 0].copy()
     out[:, 0] = acc
+    on = None
     for x in range(1, img.shape[1]):
         v = img[:, x]
-        acc = np.maximum(v, acc * a) if mode == 'max' else v * (1 - a) + acc * a
+        if starts is not None:
+            on = (starts <= x)[:, None]
+            ax = np.where(on, a, 0.0).astype(np.float32)          # vor der Startlinie: kein Nachleuchten
+        else:
+            ax = a
+        acc = np.maximum(v, acc * ax) if mode == 'max' else v * (1 - ax) + acc * ax
         out[:, x] = acc
     return out
 
@@ -193,8 +200,11 @@ def _smear_rows(img, lengths, mode):
 @register('pixel_smear', 'Pixel-Schmieren', 'distortion', kind='spatial', params=[
     P('amount', 0.0, 0.0, 1.0, 'Stärke'), P('length', 260.0, 0.0, 2000.0, 'Länge', unit='px'), P('angle', 0.0, -180.0, 180.0, 'Richtung', unit='°'),
     P('band', 14.0, 1.0, 200.0, 'Streifenbreite', unit='px'), P('variation', 0.8, 0.0, 1.0, 'Unterschied je Streifen'),
-    P('mode', 'max', label='Art', choices=['max', 'mean']), P('rate', 15.0, 0.0, 60.0, 'Wechsel pro Sekunde'), P('seed', 3, 0, 999, 'Zufall')],
-    desc='Pixel in eine Richtung ziehen (Streifen mit Treppenkanten, helle Teile bleiben als Spur stehen) – Glitch-Wischer')
+    P('mode', 'max', label='Art', choices=['max', 'mean']), P('rate', 15.0, 0.0, 60.0, 'Wechsel pro Sekunde'), P('seed', 3, 0, 999, 'Zufall'),
+    P('start', 0.0, 0.0, 1.0, 'Startlinie (0 = ganzes Bild, 0,5 = ab der Mitte in Richtung)'),
+    P('start_jitter', 0.0, 0.0, 0.5, 'Startlinie je Streifen versetzt')],
+    desc='Pixel in eine Richtung ziehen (Streifen mit Treppenkanten, helle Teile bleiben als Spur stehen) – Glitch-Wischer; '
+         'mit Startlinie: davor sauber, dahinter gestreckte Pixel (Pixel-Stretch-Auf-/Abbau)')
 def pixel_smear(rgba, p, ctx):
     """Streifen quer zur Richtung (Breite band, zufällig), jeder Streifen mit eigener Schmierlänge; 'max' lässt helle
     Teile als Spur stehen (Pixel-Stretch), 'mean' ist ein weicher Schmier (Bewegungsspur)."""
@@ -219,14 +229,19 @@ def pixel_smear(rgba, p, ctx):
     fr = int(ctx.get('t', 0.0) * p['rate']) if p['rate'] > 0 else 0
     band = max(1.0, _px(ctx, p['band']))
     lengths = np.zeros(H, np.float32)
+    st0, jit = float(p.get('start', 0.0)), float(p.get('start_jitter', 0.0))
+    starts = np.zeros(H, np.float32) if (st0 > 0 or jit > 0) else None
+    Wd = img.shape[1]
     y0, i = 0, 0
     while y0 < H:
         bh = max(1, int(round(band * (0.4 + 1.2 * noise.hash01(s, fr, i, 1)))))
         v = 1.0 - p['variation'] * noise.hash01(s, fr, i, 2)
         lengths[y0:y0 + bh] = L * v
+        if starts is not None:
+            starts[y0:y0 + bh] = (st0 + jit * (noise.hash01(s, fr, i, 3) - 0.5) * 2) * Wd
         y0 += bh
         i += 1
-    out = _smear_rows(img.astype(np.float32), lengths, p['mode'])
+    out = _smear_rows(img.astype(np.float32), lengths, p['mode'], starts)
     if k:
         out = np.ascontiguousarray(np.rot90(out, -k))
     if rot:

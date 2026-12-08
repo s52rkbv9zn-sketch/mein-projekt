@@ -34,3 +34,12 @@ def test_pixel_schmieren_richtung():
     assert o[30, 35] > 0.3 and o[30, 10] < 0.01                         # Spur nach rechts
     o = _run('pixel_smear', img, amount=1.0, length=20.0, angle=90.0, band=4.0, variation=0.0).mean(axis=2)
     assert o[42, 20] > 0.3 and o[20, 20] < 0.01                         # Spur nach unten
+
+
+def test_pixel_schmieren_startlinie():
+    img = np.zeros((60, 80, 3), np.float32)
+    img[10, 20] = 1.0                                                   # oben: vor der Startlinie
+    img[40, 20] = 1.0                                                   # unten: dahinter
+    o = _run('pixel_smear', img, amount=1.0, length=20.0, angle=90.0, band=4.0, variation=0.0, start=0.5).mean(axis=2)
+    assert o[14, 20] < 0.01 and o[10, 20] > 0.9                         # oben sauber
+    assert o[48, 20] > 0.3                                              # unten gestreckt
