@@ -191,3 +191,17 @@ def test_kamera_randumbruch_weich_ausblenden():
     assert np.allclose(off, plain, atol=1e-4)                   # Umbruch ganz aus = normales Bild
     b = (slice(77, 88), slice(60, 140))
     assert off[b].mean() < half[b].mean() < full[b].mean()
+
+
+def test_buehnenlicht_weich():
+    """Weichheit: Strahlen breiter und verlaufend (kleinere Helligkeitssprünge quer zum Strahl), Licht bleibt da"""
+    e = base.get('stage_light')
+    img = np.zeros((200, 300, 3), np.float32)
+    p = {q.name: q.default for q in e.params}
+    p.update(position=[0.5, 0.2], intensity=1.0, size=0.05, rays=1.4, ray_count=7, ray_spread=0.6, ray_length=1.0,
+             ray_dir=90.0, star=0.6, star_points=4)
+    hard = e.fn(img, dict(p, softness=0.0), {'t': 0.0})[..., 1]
+    soft = e.fn(img, dict(p, softness=1.0), {'t': 0.0})[..., 1]
+    row_h, row_s = hard[150], soft[150]                        # quer durch die Strahlen unterhalb der Lampe
+    assert np.abs(np.diff(row_s)).max() < 0.6 * np.abs(np.diff(row_h)).max()
+    assert soft.mean() > 0.4 * hard.mean()

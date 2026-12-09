@@ -133,7 +133,8 @@ def _wrap(a):
     P('haze', 0.0, 0.0, 2.0, 'Dunst aufhellen'), P('color', [0.92, 0.97, 1.0], label='Farbe', unit='color'), P('seed', 5, 0, 999, 'Zufall'),
     P('star_length', 2.2, 0.3, 10.0, 'Zackenlänge (x Schein)'), P('star_random', 0.0, 0.0, 1.0, 'Zacken ungleich (Länge, Stärke, Winkel)'),
     P('smoke', 0.0, 0.0, 1.0, 'Rauch im Licht (Schein und Strahlen mit Schwaden)'),
-    P('smoke_scale', 240.0, 20.0, 1200.0, 'Größe der Schwaden', unit='px'), P('smoke_speed', 1.0, 0.0, 5.0, 'Tempo der Schwaden')],
+    P('smoke_scale', 240.0, 20.0, 1200.0, 'Größe der Schwaden', unit='px'), P('smoke_speed', 1.0, 0.0, 5.0, 'Tempo der Schwaden'),
+    P('softness', 0.0, 0.0, 1.0, 'Weichheit (breite, verlaufende Strahlen und Zacken, weicher Kern)')],
     desc='Scheinwerfer wie auf der Bühne: greller Kern, Schein, Lichtstrahlen durch den Dunst (mit Rauchschwaden), '
          'Stern-Zacken (gleichmäßig oder als Sternfunkeln), Linsen-Reflexe')
 def stage_light(rgb, p, ctx):
@@ -151,9 +152,10 @@ def stage_light(rgb, p, ctx):
     dx, dy = x - cx, y - cy
     d = np.sqrt(dx * dx + dy * dy) + 1e-3
     lay = 0.85 * np.exp(-(d / R) ** 2) + 0.3 * np.exp(-(d / (2.6 * R)) ** 2) + 0.08 * np.exp(-d / (6.0 * R))
+    soft = float(np.clip(p.get('softness', 0.0), 0.0, 1.0))
     lens = np.zeros_like(d)                                    # Kern, Zacken, Reflexe: Linse, ohne Rauch
     if p['core'] > 0:
-        lens += 1.6 * p['core'] * np.exp(-(d / max(1.0, 0.22 * R)) ** 2)
+        lens += 1.6 * p['core'] * (1 - 0.4 * soft) * np.exp(-(d / max(1.0, 0.22 * R * (1 + 1.5 * soft))) ** 2)
     th = np.arctan2(dy, dx)
     rng = np.random.default_rng(int(p['seed']))
     if p['rays'] > 0:
@@ -161,14 +163,15 @@ def stage_light(rgb, p, ctx):
         spread = float(p['ray_spread']) * np.pi
         base = math.radians(p['ray_dir'] + p['ray_turn'])
         ang = base + (np.linspace(-1, 1, n) * spread * (1 - 1.0 / n) if n > 1 else np.zeros(1)) + rng.uniform(-0.5, 0.5, n) * spread / max(n, 1)
-        wid = rng.uniform(0.035, 0.11, n) * (0.4 + 0.6 * min(1.0, spread / np.pi) ** 0.5)
+        wid = rng.uniform(0.035, 0.11, n) * (0.4 + 0.6 * min(1.0, spread / np.pi) ** 0.5) * (1 + 2.0 * soft)
         stg = rng.uniform(0.45, 1.0, n)
         beam = np.zeros_like(d)
         for a, ww, ss in zip(ang, wid, stg):
             beam += ss * np.exp(-(_wrap(th - a) / ww) ** 2)
         L = max(1.0, p['ray_length'] * sw)
         radial = np.exp(-d / L) * (1 - np.exp(-(d / (0.6 * R)) ** 2))
-        lay += p['rays'] * 0.55 * cv2.GaussianBlur((beam * radial).astype(np.float32), (0, 0), 2.0)
+        bm = (beam * radial).astype(np.float32) / (1 + 1.2 * soft)             # breitere Strahlen, gleiche Lichtmenge
+        lay += p['rays'] * 0.55 * cv2.GaussianBlur(bm, (0, 0), 2.0 + 0.04 * sw * soft)
     if p['star'] > 0:
         k = int(p['star_points'])
         rr = float(p.get('star_random', 0.0))
@@ -183,8 +186,8 @@ def stage_light(rgb, p, ctx):
             along = np.cos(th - a) > 0
             wid = 1.1 * (1 - 0.4 * rr) + 0.004 * d * rr                          # Funkeln: zur Spitze hin weicher
             st += sg * along * np.exp(-(perp / wid) ** 2) * np.exp(-d / (ln * R))
-        if rr > 0:
-            st = cv2.GaussianBlur(st.astype(np.float32), (0, 0), 0.6)
+        if rr > 0 or soft > 0:
+            st = cv2.GaussianBlur(st.astype(np.float32), (0, 0), 0.6 + 0.6 * R * soft)
         lens += p['star'] * 1.2 * st
     if p['ghosts'] > 0:
         mx, my = sw / 2.0, sh / 2.0
