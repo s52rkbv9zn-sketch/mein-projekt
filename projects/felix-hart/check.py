@@ -32,9 +32,9 @@ def frames_gray(path, size=(180, 320)):
 
 def signalstats(path):
     r = subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-vf', 'signalstats,metadata=print:file=-', '-f', 'null', '-'], capture_output=True, text=True)
-    vals = {'YMIN': [], 'YMAX': [], 'YAVG': []}
+    vals = {'YMIN': [], 'YMAX': [], 'YAVG': [], 'YLOW': [], 'YHIGH': []}
     for line in r.stdout.splitlines():
-        m = re.search(r'lavfi\.signalstats\.(YMIN|YMAX|YAVG)=([\d.]+)', line)
+        m = re.search(r'lavfi\.signalstats\.(YMIN|YMAX|YAVG|YLOW|YHIGH)=([\d.]+)', line)
         if m:
             vals[m.group(1)].append(float(m.group(2)))
     return {k: np.array(v) for k, v in vals.items()}
@@ -100,7 +100,8 @@ def main():
     to_rgb = lambda y: max(0.0, (y - 16) * 255 / 219)
     rep['helligkeit'] = dict(YMIN_min=float(st['YMIN'].min()), YMAX_max=float(st['YMAX'].max()), YAVG_max=float(st['YAVG'].max()),
                              YAVG_mittel=round(float(st['YAVG'].mean()), 1),
-                             schwarz_rgb=round(to_rgb(float(np.median(st['YMIN']))), 1), weiss_rgb=round(min(255, to_rgb(float(np.median(st['YMAX'])))), 1),
+                             YLOW_median=float(np.median(st['YLOW'])), YHIGH_median=float(np.median(st['YHIGH'])),
+                             schwarz_rgb=round(to_rgb(float(np.median(st['YLOW']))), 1), weiss_rgb=round(min(255, to_rgb(float(np.median(st['YMAX'])))), 1),
                              bilder_mit_echtem_schwarz=f"{int((st['YMIN'] <= 17).sum())}/{len(st['YMIN'])}",
                              bilder_mit_vollem_weiss=f"{int((st['YMAX'] >= 234).sum())}/{len(st['YMAX'])}",
                              blitzbilder=len(flash))
