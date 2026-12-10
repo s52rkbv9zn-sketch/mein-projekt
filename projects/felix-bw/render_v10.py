@@ -405,7 +405,8 @@ def lights(shot, tl, t, face):
                 rb = rays(Pb, 120, 170, 11, HH * 0.9, t, seed + 3, (0.04, 0.11))
                 back += 2.4 * burst * rb * (0.5 + 0.5 * sm)
                 back += 0.6 * burst * blob(Pb, fh * 1.0)
-                front = 0.9 * burst * rb
+                front = 1.2 * burst * rb
+                bsrc = Pb
         shaft = env(tl, 5.05, 5.10, 5.17, 5.19)
         if shaft > 0:
             back += 1.3 * shaft * rays((HW * 0.95, -HH * 0.05), 150, 6, 2, HH * 1.6, t, seed + 7, (0.03, 0.05))
@@ -902,8 +903,8 @@ def fx_at(t, shot):
     if not r2:
         f['glitter'] = env(tl, 4.30, 4.36, 4.82, 5.02)
     else:
-        f['glitter'] = env(tl, 4.30, 4.36, 4.70, 4.86)
-        f['fly'] = env(tl, 4.66, 4.70, 4.76, 4.84)           # 9,87 s: Glitzer fliegt nach oben weg
+        f['glitter'] = env(tl, 4.30, 4.36, 4.80, 4.93)
+        f['fly'] = env(tl, 4.62, 4.70, 4.84, 4.92)           # 9,87 s: Glitzer fliegt nach oben weg
     # 5,1 s (Runde 1): Wisch + Datamosh in die Wiederholung
     if not r2:
         e = env(tl, 4.98, 5.10, 5.17, 5.20)
@@ -919,6 +920,9 @@ def fx_at(t, shot):
             f['dirblur'] = (150 * e, -25.0)
         f['mosh'] = max(f['mosh'], env(tl, 4.86, 4.89, 4.94, 4.99))
         f['dark'] = max(f['dark'], 0.12 * float(sstep(4.92, 5.03, tl)))
+        eb = env(tl, 4.79, 4.83, 4.92, 4.99)                  # Licht-Ausbruch überstrahlt den Körper
+        if eb > 0:
+            f['bloom'], f['bloom_r'] = 0.40 * eb, 0.30 + 0.25 * eb
     # Schläge: Glitch-Stoß auf jedem Schlag, leichter auf dem Halbschlag
     for b in BEATS:
         d = t - b
