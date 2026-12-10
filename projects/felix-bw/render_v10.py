@@ -229,6 +229,10 @@ def camera(t, shot):
     hx, hy, hr, hz = handheld(t, 7)
     dx = drift_x + hx
     dy = drift_y + hy
+    e = math.exp(-max(t - shot.start, 0.0) / 0.28)                # nach dem Schnitt: Kamera schwingt aus (Vorlage)
+    z += 0.07 * e
+    dx += (1 if shot.i % 2 else -1) * 55 * e
+    dy += (1 if shot.i % 3 else -1) * 18 * e
     rot += hr
     z += hz
     for b in BEATS:
@@ -588,7 +592,7 @@ class Glitter:
         X = (self.px * (w - 1)).astype(np.int32)
         Y = (self.py * (h - 1)).astype(np.int32)
         p = dens[Y, X]
-        tw = 0.5 + 0.5 * np.sin(t * 25 + self.ph)
+        tw = 0.5 + 0.5 * np.sin(t * 14 + self.ph)
         on = self.u < p * k * 0.45
         lay = np.zeros((h, w), np.float32)
         bri = (0.5 + 0.8 * tw[on] ** 2) * 1.6
@@ -815,7 +819,7 @@ def dir_blur(img, length, angle, n=11):
 # Sekunden lang hinein (zp), verwischt (sp) und wird dunkel (dp). xin = neuer Shot schon vorher doppelt belichtet.
 ZTRANS = [
     dict(cut=1.9000, pre=0.06, zp=0.14, sp=16, dp=0.00, z0=1.32, s0=24, dur=0.13, dx0=-0.05),
-    dict(cut=2.5333, pre=0.12, zp=0.30, sp=26, dp=0.00, z0=1.60, s0=36, dur=0.16, dx0=0.08, xin=0.75),
+    dict(cut=2.5333, pre=0.12, zp=0.26, sp=24, dp=0.00, z0=1.45, s0=30, dur=0.16, dx0=0.07, xin=0.65),
     dict(cut=3.0667, pre=0.10, zp=1.30, sp=70, dp=0.92, z0=2.60, s0=75, dur=0.27, dx0=0.10),            # Drop
     dict(cut=4.4000, pre=0.10, zp=0.20, sp=24, dp=0.30, z0=1.32, s0=30, dur=0.18, dx0=-0.04),
     dict(cut=5.1833, pre=0.10, zp=0.18, sp=30, dp=0.00, z0=1.45, s0=32, dur=0.16, dx0=0.06),
@@ -901,9 +905,9 @@ def fx_at(t, shot):
     # 4,31 s: Glitzer entsteht über 8 Bilder an der Kontur, füllt den Körper (Schnitt 4,4 s liegt darin)
     f['build'] = float(sstep(4.31, 4.45, tl))
     if not r2:
-        f['glitter'] = env(tl, 4.30, 4.36, 4.82, 5.02)
+        f['glitter'] = env(tl, 4.30, 4.42, 4.82, 5.02)
     else:
-        f['glitter'] = env(tl, 4.30, 4.36, 4.80, 4.93)
+        f['glitter'] = env(tl, 4.30, 4.42, 4.80, 4.93)
         f['fly'] = env(tl, 4.62, 4.70, 4.84, 4.92)           # 9,87 s: Glitzer fliegt nach oben weg
     # 5,1 s (Runde 1): Wisch + Datamosh in die Wiederholung
     if not r2:
