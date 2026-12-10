@@ -44,7 +44,7 @@ FACE_X = dict(A=0.50, B=0.50, C=0.46, D=0.50, E=0.47, F=0.50, F2=0.52, G=0.53)
 MAG_MAX = 1.75                               # höchstens so stark vergrößern (Ausgabepixel je Quellpixel)
 PAD_T = 0.30                                 # Quellbilder vor/nach jeder Szene (Übergänge)
 
-LOOK = dict(black=0.02, white=0.95, gamma=0.85, clahe=0.55, hi_boost=0.10, sharp=0.9, sharp_face=0.25, rim=0.95)
+LOOK = dict(black=0.02, white=0.95, gamma=0.85, clahe=0.55, hi_boost=0.10, sharp=1.25, sharp_face=0.25, rim=0.95)
 
 rng_global = np.random.default_rng(7)
 
@@ -212,6 +212,9 @@ def camera(t, shot):
     u = (t - shot.start) / max(shot.dur, 1e-3)
     z = 1.045 + 0.07 * u ** 1.6                                   # stetiges Heranfahren, zum Schnitt schneller
     rot = (1 if shot.i % 2 else -1) * (-0.8 + 1.6 * u)
+    dt = t - shot.start                                           # Zoom-Stoß beim Szenenanfang (Drop stärker)
+    if 0 <= dt < 0.35:
+        z += (0.35 if shot.slot == 'F' else 0.12) * (1 - ease_out(dt / 0.3))
     dx = 6 * math.sin(2 * math.pi * 0.55 * t + 1.0) + 3 * math.sin(2 * math.pi * 1.7 * t + 0.3)
     dy = 5 * math.sin(2 * math.pi * 0.43 * t + 2.0) + 2.5 * math.sin(2 * math.pi * 2.1 * t)
     rot += 0.35 * math.sin(2 * math.pi * 0.37 * t + 0.7)
@@ -362,7 +365,7 @@ def lights(shot, tl, t, face):
         ox, oy = fx + fh * 0.15, fy + fh * 2.3
         r = fh * (0.14 + 0.45 * g ** 1.5)
         orbs.append((ox, oy, r, 0.45 + 1.4 * g))
-        back += (0.15 + 0.6 * g) * blob((ox, oy), fh * (1.1 + 1.6 * g)) * (0.3 + 0.7 * sm)
+        back += (0.1 + 0.4 * g) * blob((ox, oy), fh * (1.1 + 1.6 * g)) * (0.3 + 0.7 * sm)
         rim_dir, rim = (0.1, 1.0), 0.9
     elif s == 'F2':
         d = 1 - sstep(3.95, 4.30, tl)
@@ -383,7 +386,7 @@ def lights(shot, tl, t, face):
     return back, orbs, back_orbs, rim_dir, rim
 
 
-def orb_layer(orbs, rmax=1e9, core=True):
+def orb_layer(orbs, rmax=1e9, core=True, rcore=1e9):
     """ausgebrannte Licht-Orbs (Kern weiß, harter Rand, großer Schein, kurzer Streifen) – keine Ringe.
     Rückgabe: Lichtschicht (Szenenpixel) zum Addieren"""
     if not orbs:
@@ -393,10 +396,10 @@ def orb_layer(orbs, rmax=1e9, core=True):
         if a <= 0:
             continue
         d = np.hypot(_XX - x, _YY - y)
-        rw = min(r * 6.0, rmax)
+        rw = min(r * 3.5, rmax)
         glow += a * (0.9 * np.exp(-(d / (r * 2.2)) ** 2) + 0.45 * np.exp(-(d / rw) ** 1.6))
         dy = np.abs(_YY - y)
-        glow += a * 0.35 * np.exp(-(dy / max(1.5, r * 0.06)) ** 2) * np.exp(-np.abs(_XX - x) / (r * 9))
+        glow += a * 0.22 * np.exp(-(dy / max(1.5, r * 0.05)) ** 2) * np.exp(-np.abs(_XX - x) / (r * 7))
     glow = 1.2 * (1 - np.exp(-glow / 1.2))
     lay = cv2.resize(glow, (WS, HS), interpolation=cv2.INTER_LINEAR)
     if not core:
@@ -405,8 +408,9 @@ def orb_layer(orbs, rmax=1e9, core=True):
     for (x, y, r, a) in orbs:
         if a <= 0.05:
             continue
-        cv2.circle(core, (int(x * 2 * 16), int(y * 2 * 16)), int(r * 0.9 * min(1.0, a) * 16), 1.0, -1, cv2.LINE_AA, 4)
-    core = cv2.GaussianBlur(core, (0, 0), 1.2)
+        rc = min(r, rcore) * 0.9 * min(1.0, a)
+        cv2.circle(core, (int(x * 2 * 16), int(y * 2 * 16)), int(rc * 16), 1.0, -1, cv2.LINE_AA, 4)
+    core = cv2.GaussianBlur(core, (0, 0), 2.0)
     return lay + core * 1.5
 
 
@@ -463,6 +467,8 @@ def scene_frame(shot, t, ghost=0.0):
     y = LUT[np.clip((y * 1023 + 0.5).astype(np.int32), 0, 1023)]
     y = y + sstep(0.5, 0.85, y) * LOOK['hi_boost'] * (1 - fm)
     y = np.where(y > 0.84, 0.84 + 0.16 * (1 - np.exp(-(y - 0.84) / 0.16)), y)
+    det = g - cv2.GaussianBlur(g, (0, 0), 3.0)
+    y = y + det * 1.6 * sstep(0.7, 0.95, y) * (1 - fm)          # Zeichnung in hellen Stellen (Hände)
     bl = cv2.GaussianBlur(y, (0, 0), 1.3)
     y = y + (y - bl) * (LOOK['sharp'] * (1 - fm) + LOOK['sharp_face'] * fm)
     # Kantenlicht: innerer Randstreifen, stärker auf der Seite zur Lichtquelle
@@ -493,13 +499,13 @@ def scene_frame(shot, t, ghost=0.0):
         rad = blob((HW * 0.5, HH * 0.45), HW * 0.42, 1.6)
         gimg = cv2.GaussianBlur(np.clip(gg * 2.0 + 0.2, 0, 1.2) * ga, (0, 0), 10) * cv2.resize(rad, (WS, HS)) * 1.3
         bg = 1 - (1 - bg) * (1 - ghost * gimg)
-    bo = orb_layer(back_orbs, rmax=fh / 2 * 3.0, core=False)
+    bo = orb_layer(back_orbs, rmax=fh / 2 * 2.0, core=False)
     if bo is not None:
         bg = bg + bo
     img = bg * (1 - a) + np.clip(y, 0, 1.3) * a
-    fo = orb_layer(orbs, rmax=fh / 2 * 3.0)
+    fo = orb_layer(orbs, rmax=fh / 2 * 1.6, rcore=fh / 2 * 0.13)
     if fo is not None:                                       # Orbs vorn, aber nie über dem Gesicht
-        img = img + fo * (1 - 0.8 * face_mask((HS, WS), tx, ty, fh, 1.5))
+        img = img + fo * (1 - 0.8 * face_mask((HS, WS), tx, ty, fh, 1.2) * a)
     img = img + 0.12 * cv2.resize(back, (WS, HS)) * a          # Dunst vor Felix (schwach)
     return img, a, (tx, ty, fh)
 
@@ -525,7 +531,14 @@ class Glitter:
             return img
         h, w = a.shape
         b2 = cv2.GaussianBlur(a, (0, 0), 2)
-        band = np.clip((b2 - cv2.GaussianBlur(a, (0, 0), 70)) * 2.2, 0, 1) * (b2 > 0.25)
+        q = 4
+        ins = cv2.distanceTransform((cv2.resize(a, (w // q, h // q)) > 0.5).astype(np.uint8), cv2.DIST_L2, 3) * q
+        ins = cv2.resize(ins, (w, h))
+        D = 0.07 * w
+        band = np.exp(-((ins - D * 0.7) / D) ** 2) * (b2 > 0.3)
+        ox = int(t * 30) % (SMOKE_A.shape[1] - w // 2)
+        patch = cv2.resize(SMOKE_A[:h // 2, ox:ox + w // 2], (w, h))
+        band = band * np.clip((patch - 0.15) * 2.5, 0, 1.2)
         gx = cv2.Sobel(cv2.GaussianBlur(a, (0, 0), 25), cv2.CV_32F, 1, 0, ksize=3)
         sidew = np.clip(0.12 + 0.88 * (-gx * side[0]) / (np.abs(gx) + 1e-3), 0, 1)
         dens = np.clip(band * sidew * (1 - fm), 0, 1)
@@ -602,6 +615,8 @@ def datamosh(mosh_prev, prev_clean, cur, m, fm, rng, bias=0.0, bs=24):
     # Blöcke mit Bewegung bevorzugt verschmieren
     mag = np.hypot(fb[..., 0], fb[..., 1])
     sel *= (mag > 1.5 + 2.0 * (1 - m))
+    lum = cv2.resize(cur, (nbx, nby), interpolation=cv2.INTER_AREA)
+    sel *= (lum > 0.10)
     selu = cv2.resize(sel, (nbx * bs, nby * bs), interpolation=cv2.INTER_NEAREST)
     selu = cv2.copyMakeBorder(selu, 0, H - selu.shape[0], 0, W - selu.shape[1], cv2.BORDER_REPLICATE)
     selu *= (1 - fm)
@@ -687,7 +702,7 @@ def hstretch(img, k, rng):
         band = img[y:y + h]
         out[y:y + h] = cv2.warpAffine(band, M, (W, band.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         y += h
-    sig = 6 + 22 * (k - 1)
+    sig = 3 + 9 * (k - 1)
     return cv2.GaussianBlur(out, (0, 0), sigmaX=sig, sigmaY=0.6)
 
 
@@ -764,14 +779,13 @@ def fx_at(t, shot):
     f['zoomblur'] = max(f['zoomblur'], 0.24 * env(tl, 2.49, 2.53, 2.54, 2.61))
     f['flash'] += hit(tl, 2.5333, 0.6, 0.05)
     # 3,07 s: Drop – waagerecht auseinander, dunkel, Datamosh, hell
-    k = env(tl, 2.96, 3.03, 3.11, 3.25)
+    k = env(tl, 2.96, 3.02, 3.06, 3.11)
     if k > 0:
-        f['hstretch'] = 1 + 5.0 * k
+        f['hstretch'] = 1 + 1.8 * k
     f['dark'] = max(f['dark'], 0.85 * env(tl, 3.00, 3.035, 3.06, 3.105))
     f['mosh'] = max(f['mosh'], env(tl, 3.09, 3.115, 3.19, 3.27))
     if 3.0 <= tl < 3.3:
         f['bias'] = 1.0
-    f['flash'] += hit(tl, 3.1167, 0.45, 0.07)
     # 3,93 s: Orb-Blitz (Licht), Pixelstreifen unten links, Doppelbelichtung, Zoom
     s = env(tl, 3.87, 3.90, 3.97, 4.01)
     if s > 0:
@@ -783,7 +797,6 @@ def fx_at(t, shot):
         f['dexp'] = 0.7 * env(tl, 3.92, 3.933, 3.96, 4.12)
     # 4,4 s: Zoom hinein, Blitz, Glitzer
     f['zoomblur'] = max(f['zoomblur'], 0.30 * env(tl, 4.33, 4.39, 4.40, 4.47))
-    f['flash'] += hit(tl, 4.4, 0.7, 0.05)
     f['glitter'] = env(tl, 4.33, 4.46, 4.78, 5.03)
     # 5,18 s: Wisch + Datamosh in die Wiederholung
     e = env(tl, 4.95, 5.10, 5.17, 5.20)
@@ -855,7 +868,7 @@ class Renderer:
         scene, a, face = scene_frame(shot, t, ghost=f['ghost'])
         fm_s = face_mask((HS, WS), face[0], face[1], face[2], 1.15)
         if f['glitter'] > 0:
-            side = (-1.0, 0.0) if shot.slot == 'G' else (1.0, 0.0)
+            side = (1.0, 0.0)
             scene = self.glitter.draw(scene, a, fm_s, f['glitter'], t, side)
         cam = camera(t, shot)
         if f['slide'] > 0:
@@ -906,9 +919,9 @@ class Renderer:
         if f['dark'] > 0:
             out = out * (1 - f['dark'])
         # Glühen der Lichter
-        hi = np.clip(out - 0.72, 0, None)
+        hi = np.clip(out - 0.80, 0, None)
         small = cv2.resize(hi, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
-        bloom = cv2.GaussianBlur(small, (0, 0), 6) * 0.9 + cv2.GaussianBlur(small, (0, 0), 22) * 0.8
+        bloom = cv2.GaussianBlur(small, (0, 0), 5) * 0.7 + cv2.GaussianBlur(small, (0, 0), 20) * 0.45
         out = out + cv2.resize(bloom, (W, H), interpolation=cv2.INTER_LINEAR)
         if f['flash'] > 0:
             fl = min(1.0, f['flash'])
