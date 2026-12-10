@@ -8,7 +8,7 @@ im Bild. Nimmt das v7-Projekt (Kopie, v7 bleibt) und ändert nur Felix:
 
 * Tonwerte ohne Abschneiden der Lichter, dazu eine S-Kurve (Kontrast wie Hyunjin: Haut mit Schattierung, kein weißes
   Gesicht), keine Schärfe/Klarheit, leichter Lichter-Schimmer (wie Bühnenvideo), echte Bewegungsunschärfe aus dem
-  Clip (Verschluss 720°, entspricht 1/60 s bei 0,5-facher Zeitlupe).
+  Clip (Verschluss 360°).
 * Felix 0,85-mal so groß (Gesichtshöhe wie Hyunjin, ca. 0,18 der Bildhöhe).
 * Szene D (1,9 s): statt Arme vor dem Gesicht (felix_b 1,10 s) Hand am Kopf mit sichtbarem Gesicht (felix_b 2,18 s,
   wie Hyunjin in der Vorlage). Die 120-fps-Datei muss das Fenster enthalten (interp60.py --only …, --media120).
@@ -31,10 +31,10 @@ from staredit.library import Library           # noqa: E402
 from staredit.tools import Session              # noqa: E402
 
 NAME = 'Felix_SW_v8'
-LEVELS = {'in_black': 0.08, 'in_white': 0.95, 'gamma': 0.9, 'out_black': 0.0, 'out_white': 1.0}
-S_CURVE = [[0, 0], [0.25, 0.17], [0.5, 0.5], [0.75, 0.84], [1, 1]]
+LEVELS = {'in_black': 0.08, 'in_white': 0.82, 'gamma': 1.0, 'out_black': 0.0, 'out_white': 1.0}
+S_CURVE = [[0, 0], [0.25, 0.15], [0.5, 0.5], [0.75, 0.88], [1, 1]]   # hell wie Hyunjin, aber Haut mit Schattierung
 GLOW = {'amount': 0.4, 'radius': 14.0, 'soft': 0.5}
-MOTION_BLUR = {'on': True, 'shutter': 720.0, 'samples': 6, 'content': True}
+MOTION_BLUR = {'on': True, 'shutter': 360.0, 'samples': 6, 'content': True}
 SIZE = 0.85
 D_START, D_SRC = 1.9, 2.18          # Szene D: neuer Quell-Ausschnitt (felix_b)
 
@@ -91,7 +91,8 @@ def main():
                 c['name'] = c['name'].replace('1.10 s', '%.2f s' % D_SRC)
                 c['transform']['anchor_x'] = keys(kx)
                 c['transform']['anchor_y'] = keys(ky)
-            mul_keys(c['transform'], 'scale', SIZE)
+            if abs(c['start'] - D_START) >= 0.01:          # D bleibt groß (Hyunjin füllt dort das Bild)
+                mul_keys(c['transform'], 'scale', SIZE)
 
     for c in front['clips']:
         c['effects'] = [e for e in c['effects'] if e['type'] not in ('sharpen', 'clarity')]
