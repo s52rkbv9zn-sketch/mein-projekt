@@ -1,0 +1,986 @@
+#!/usr/bin/env python3
+"""Felix-S/W v9: eigener Renderer, Look und Effekte neu nach der Hyunjin-Vorlage (TikTok 4494a0b0).
+
+Übernommen aus v8 (Projekt): Felix-Material (120-fps-Clips, 0,5x Zeitlupe), Schnittfolge mit Wiederholung ab 5,18 s,
+Länge, Format 1672x1080, 60 fps, Ton. Neu gebaut: Licht, Look, Glitch, Übergänge, Kamera.
+
+* Felix: KI-Freistellung (RVM, je Clip-Abschnitt zwischengespeichert), näher dran (Gesicht 0,21–0,25 Bildhöhe),
+  hell mit harten Lichtern auf Händen/Haaren, Pulli-Falten per lokalem Kontrast, kräftiges Kantenlicht von der
+  Lichtquelle, Schärfe. Gesicht bleibt unverändert: dort keine Glitches, kein Glitzer, nur leichte Schärfe,
+  keine Lichter-Anhebung.
+* Hintergrund schwarz mit harten Lichtstrahlen, beleuchtetem Dunst/Rauch und ausgebrannten Licht-Orbs (keine Ringe).
+* Auf jedem Schlag (94 BPM aus dem Ton): Zoom-Stoß, Shake, Pixelstreifen, weiße Scanline-Risse, Datamosh-Blöcke.
+* Übergänge wie die Vorlage: Streifen + Schwarz + Hereinfallen (0,6 s), Zoom-Unschärfe + Blitz + Doppelbelichtung
+  (1,17 s), Datamosh + Wisch-Unschärfe (1,9 s), Strahlen-Ausbruch + Datamosh (2,53 s), Drop mit waagerechtem
+  Auseinanderziehen + Datamosh (3,07 s), Orb wächst zum großen Blitz (3,93 s), Zoom-Blitz in den Glitzer-Teil (4,4 s),
+  Wisch + Datamosh in die Wiederholung (5,18 s). Runde 2 = Runde 1 (Vorlage wiederholt sich).
+* Glitzer-Partikel an der Körperkontur 4,33–5,0 s und 9,52–10,2 s.
+
+    STAREDIT_RVM=… python3 render_v9.py PROJEKT_DIR FACES.json OUT.mp4 --cache DIR [--audio V8.mp4] [--t0 3 --t1 3.9]
+    … --stills 3.1,4.5 --ref VORLAGE.mp4   (Einzelbilder neben der Vorlage, zum Prüfen)
+"""
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+
+import cv2
+import numpy as np
+
+W, H = 1672, 1080
+FPS = 60
+SS = 1.25                                    # Szene größer rechnen; die Kamera verkleinert danach (bleibt scharf)
+WS, HS = int(round(W * SS / 2)) * 2, int(round(H * SS / 2)) * 2
+LOOP = 311 / 60.0
+DUR = 613 / 60.0
+BEAT0, BEAT = 0.615, 0.638                   # gemessen aus dem Ton (94 BPM)
+SLOTS = ['A', 'B', 'C', 'D', 'E', 'F', 'F2', 'G']
+
+FACE_H = dict(A=0.17, B=0.22, C=0.21, D=0.25, E=0.21, F=0.23, F2=0.25, G=0.25)    # Gesichtshöhe / Bildhöhe
+FACE_Y = dict(A=0.36, B=0.40, C=0.30, D=0.34, E=0.30, F=0.30, F2=0.33, G=0.32)
+FACE_X = dict(A=0.50, B=0.50, C=0.46, D=0.50, E=0.47, F=0.50, F2=0.52, G=0.53)
+MAG_MAX = 1.75                               # höchstens so stark vergrößern (Ausgabepixel je Quellpixel)
+PAD_T = 0.30                                 # Quellbilder vor/nach jeder Szene (Übergänge)
+
+LOOK = dict(black=0.02, white=0.95, gamma=0.85, clahe=0.55, hi_boost=0.10, sharp=0.9, sharp_face=0.25, rim=0.95)
+
+rng_global = np.random.default_rng(7)
+
+
+# ------------------------------------------------------------------------------------------------ Hilfen
+def sstep(a, b, x):
+    t = np.clip((x - a) / (b - a), 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def env(t, t0, t1, t2, t3):
+    """0 vor t0, steigt bis t1 auf 1, hält bis t2, fällt bis t3 auf 0"""
+    if t < t0 or t >= t3:
+        return 0.0
+    if t < t1:
+        return float(sstep(t0, t1, t))
+    if t <= t2:
+        return 1.0
+    return float(1 - sstep(t2, t3, t))
+
+
+def hit(t, t0, amp, tau=0.05):
+    """harter Einsatz bei t0, danach abklingend (Blitz)"""
+    d = t - t0
+    if d < -0.5 / FPS or d > 8 * tau:
+        return 0.0
+    return amp * math.exp(-max(d, 0) / tau)
+
+
+def ease_out(x):
+    x = min(max(x, 0.0), 1.0)
+    return 1 - (1 - x) ** 3
+
+
+def beats():
+    b = []
+    t = BEAT0
+    while t > BEAT:
+        t -= BEAT
+    while t < DUR + BEAT:
+        b.append(t)
+        t += BEAT
+    return np.array(b)
+
+
+BEATS = beats()
+OFFBEATS = BEATS + BEAT / 2
+
+
+# ------------------------------------------------------------------------------------------------ Szenen
+class Shot:
+    def __init__(self, i, clip, media, faces):
+        self.i = i
+        self.slot = SLOTS[i % 8]
+        self.round = i // 8
+        self.start = clip['start']
+        self.dur = clip['dur']
+        self.src_in = clip['src_in']
+        self.speed = clip['time']['speed']
+        self.path = media['path']
+        self.fps = media['fps']
+        self.nfr = media['nb_frames']
+        self.sw, self.sh = media['width'], media['height']
+        base = os.path.basename(self.path).replace('_120', '').split('.')[0]
+        self.key = base
+        self.face = faces[base]
+        crop = self.face.get('crop') or [0, 0, self.sw, self.sh]
+        self.crop = crop
+        self.frames = None
+        self.alpha = None
+        self.f0 = None
+        # Gesicht (Quellpixel) über die ganze Szene geglättet
+        tt = np.array(self.face['t'])
+        s0 = self.src_t(self.start - PAD_T)
+        s1 = self.src_t(self.start + self.dur + PAD_T)
+        ts = np.linspace(s0, s1, 40)
+        cx = np.interp(ts, tt, self.face['cx']) * crop[2] + crop[0]
+        cy = np.interp(ts, tt, self.face['cy']) * crop[3] + crop[1]
+        fh = np.interp(ts, tt, self.face['h']) * crop[3]
+        k = np.ones(9) / 9.0
+        pad = lambda a: np.convolve(np.pad(a, 4, mode='edge'), k, mode='valid')
+        self.ft, self.fx, self.fy = ts, pad(cx), pad(cy)
+        sel = (ts >= self.src_t(self.start)) & (ts <= self.src_t(self.start + self.dur))
+        self.fh = float(np.median(fh[sel])) if sel.any() else float(np.median(fh))
+        self.mag = min(MAG_MAX, FACE_H[self.slot] * H / self.fh)
+
+    def src_t(self, t):
+        return self.src_in + (t - self.start) * self.speed
+
+    def src_index(self, t):
+        return int(np.clip(round(self.src_t(t) * self.fps), 0, self.nfr - 1))
+
+    def face_src(self, t):
+        s = self.src_t(t)
+        return float(np.interp(s, self.ft, self.fx)), float(np.interp(s, self.ft, self.fy))
+
+    def load(self, cache):
+        if self.frames is not None:
+            return
+        a = self.src_index(self.start - PAD_T)
+        b = self.src_index(self.start + self.dur + PAD_T)
+        n = b - a + 1
+        raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', '%.5f' % (a / self.fps - 0.25 / self.fps), '-i', self.path,
+                              '-frames:v', str(n), '-f', 'rawvideo', '-pix_fmt', 'gray', '-'],
+                             capture_output=True, check=True).stdout
+        fr = np.frombuffer(raw, np.uint8).reshape(-1, self.sh, self.sw)
+        self.frames, self.f0 = fr, a
+        cf = os.path.join(cache, 'alpha_%s_%d_%d.npz' % (self.key, a, a + len(fr) - 1))
+        if os.path.exists(cf):
+            self.alpha = np.load(cf)['a']
+        else:
+            self.alpha = rvm_sequence(fr)
+            np.savez_compressed(cf, a=self.alpha)
+        # Rand der gültigen Quelle weich ausblenden (keine harte Schnittkante am Körper)
+        x0, y0, cw, ch = self.crop
+        m = np.ones((self.sh, self.sw), np.float32)
+        yy = np.arange(self.sh, dtype=np.float32)[:, None]
+        xx = np.arange(self.sw, dtype=np.float32)[None, :]
+        fade = 40.0
+        m *= np.clip((yy - y0) / fade, 0, 1) * np.clip((y0 + ch - 1 - yy) / fade, 0, 1)
+        m *= np.clip((xx - x0) / fade, 0, 1) * np.clip((x0 + cw - 1 - xx) / fade, 0, 1)
+        self.valid = m
+
+    def unload(self):
+        self.frames = self.alpha = None
+
+    def get(self, t):
+        k = int(np.clip(self.src_index(t) - self.f0, 0, len(self.frames) - 1))
+        return self.frames[k], self.alpha[k]
+
+
+_RVM = None
+
+
+def rvm_sequence(frames):
+    """Alpha je Bild (uint8), RVM über die Bildfolge mit Gedächtnis (ruhiger als Einzelbilder)"""
+    global _RVM
+    if _RVM is None:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'staredit'))
+        from staredit import masks
+        _RVM = masks._rvm_session()
+    out = np.zeros(frames.shape, np.uint8)
+    rec = [np.zeros((1, 1, 1, 1), np.float32)] * 4
+    ratio = np.array([512.0 / max(frames.shape[1:])], np.float32)
+    for i, g in enumerate(frames):
+        src = np.repeat((g.astype(np.float32) / 255.0)[None, None], 3, axis=1)
+        for _ in range(3 if i == 0 else 1):
+            _, pha, *rec = _RVM.run(None, {'src': src, 'r1i': rec[0], 'r2i': rec[1], 'r3i': rec[2], 'r4i': rec[3],
+                                           'downsample_ratio': ratio})
+        out[i] = np.clip(pha[0, 0] * 255 + 0.5, 0, 255).astype(np.uint8)
+    return out
+
+
+def load_shots(proj_dir, faces_path):
+    p = json.load(open(os.path.join(proj_dir, 'project.json')))
+    faces = json.load(open(faces_path))
+    tr = [t for t in p['tracks'] if t.get('name') == 'Person vorn'][0]
+    clips = sorted(tr['clips'], key=lambda c: c['start'])
+    return [Shot(i, c, p['media'][c['media']], faces) for i, c in enumerate(clips)]
+
+
+# ------------------------------------------------------------------------------------------------ Kamera
+def camera(t, shot):
+    """Zoom, Drehung (Grad), Verschiebung (Ausgabepixel)"""
+    u = (t - shot.start) / max(shot.dur, 1e-3)
+    z = 1.045 + 0.07 * u ** 1.6                                   # stetiges Heranfahren, zum Schnitt schneller
+    rot = (1 if shot.i % 2 else -1) * (-0.8 + 1.6 * u)
+    dx = 6 * math.sin(2 * math.pi * 0.55 * t + 1.0) + 3 * math.sin(2 * math.pi * 1.7 * t + 0.3)
+    dy = 5 * math.sin(2 * math.pi * 0.43 * t + 2.0) + 2.5 * math.sin(2 * math.pi * 2.1 * t)
+    rot += 0.35 * math.sin(2 * math.pi * 0.37 * t + 0.7)
+    for b in BEATS:
+        d = t - b
+        if -2.5 / FPS <= d < 0.6:
+            a = ease_out((d + 2.5 / FPS) / (2.5 / FPS)) if d < 0 else math.exp(-d / 0.16)
+            z += 0.11 * a
+            if d >= 0:
+                k = math.exp(-d / 0.09)
+                dx += 16 * k * math.sin(2 * math.pi * 13 * d + b)
+                dy += 11 * k * math.sin(2 * math.pi * 11 * d + 2 * b)
+                rot += 1.1 * k * math.sin(2 * math.pi * 9 * d + b)
+    for b in OFFBEATS:
+        d = t - b
+        if -1.5 / FPS <= d < 0.4:
+            a = ease_out((d + 1.5 / FPS) / (1.5 / FPS)) if d < 0 else math.exp(-d / 0.12)
+            z += 0.045 * a
+    return z, rot, dx, dy
+
+
+def cam_matrix(c):
+    z, rot, dx, dy = c
+    a = math.radians(rot)
+    s = z / SS
+    ca, sa = math.cos(a) * s, math.sin(a) * s
+    # Szene -> Ausgabe: Szenenmitte auf Bildmitte
+    M = np.array([[ca, -sa, 0.0], [sa, ca, 0.0]], np.float32)
+    M[:, 2] = np.array([W / 2 + dx, H / 2 + dy]) - M[:, :2] @ np.array([WS / 2, HS / 2])
+    return M
+
+
+def apply_camera(scene, c_prev, c_now, extra=None):
+    """Kamera mit Bewegungsunschärfe (Unterbilder zwischen vorigem und aktuellem Bild)"""
+    M1, M0 = cam_matrix(c_now), cam_matrix(c_prev)
+    corners = np.array([[0, 0, 1], [WS, 0, 1], [0, HS, 1], [WS, HS, 1]], np.float32).T
+    disp = np.abs(M1 @ corners - M0 @ corners).max()
+    n = int(np.clip(math.ceil(disp / 3.0), 1, 7))
+    if n == 1:
+        return cv2.warpAffine(scene, M1, (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT)
+    acc = np.zeros((H, W), np.float32)
+    for k in range(n):
+        f = 0.5 + 0.5 * k / (n - 1)                                  # Verschluss 180°: zweite Hälfte des Wegs
+        c = tuple(a + (b - a) * f for a, b in zip(c_prev, c_now))
+        acc += cv2.warpAffine(scene, cam_matrix(c), (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    return acc / n
+
+
+# ------------------------------------------------------------------------------------------------ Hintergrund
+HW, HH = WS // 2, HS // 2
+_YY, _XX = np.mgrid[0:HH, 0:HW].astype(np.float32)
+
+
+def make_smoke(seed, w, h):
+    r = np.random.default_rng(seed)
+    acc = np.zeros((h, w), np.float32)
+    for sig, amp in [(90, 1.0), (40, 0.6), (16, 0.35), (6, 0.15)]:
+        n = r.standard_normal((h, w)).astype(np.float32)
+        n = cv2.GaussianBlur(n, (0, 0), sig)
+        acc += amp * n / (n.std() + 1e-6)
+    acc = (acc - acc.min()) / (acc.max() - acc.min())
+    return np.clip((acc - 0.35) / 0.5, 0, 1) ** 1.4
+
+
+SMOKE_A = make_smoke(11, HW * 2, HH * 2)
+SMOKE_B = make_smoke(23, HW * 2, HH * 2)
+
+
+def smoke_at(t, slot):
+    ox = int((t * 38 + 200 * SLOTS.index(slot)) % HW)
+    oy = int((t * 14 + 90 * SLOTS.index(slot)) % HH)
+    a = SMOKE_A[oy:oy + HH, ox:ox + HW]
+    ox2 = int((HW - t * 23 % HW) % HW)
+    oy2 = int((t * 9) % HH)
+    b = SMOKE_B[oy2:oy2 + HH, ox2:ox2 + HW]
+    return 0.55 * a + 0.45 * b
+
+
+def rays(P, phi, fan, n, reach, t, seed, width=(0.025, 0.075)):
+    """harte Lichtstrahlen von P (Halbbild-Koordinaten) in Richtung phi (Grad), Fächer fan (Grad)"""
+    r = np.random.default_rng(seed)
+    th = np.arctan2(_YY - P[1], _XX - P[0])
+    d = np.hypot(_XX - P[0], _YY - P[1])
+    ang = math.radians(phi) + math.radians(fan) * (r.random(n) - 0.5)
+    ph = r.random(n) * 6.28
+    wid = r.uniform(width[0], width[1], n)
+    amp = r.uniform(0.35, 1.0, n)
+    f = np.zeros((HH, HW), np.float32)
+    for k in range(n):
+        a = ang[k] + 0.04 * math.sin(t * 1.7 + ph[k])
+        dth = np.abs((th - a + np.pi) % (2 * np.pi) - np.pi)
+        w = wid[k] * (0.85 + 0.3 * math.sin(t * 3.1 + ph[k]))
+        f += amp[k] * (1 - sstep(w * 0.25, w, dth))
+    fall = np.exp(-d / reach) * sstep(2, 30, d)
+    return np.clip(f, 0, 1.4) * fall
+
+
+def blob(P, r, p=2.0):
+    d = np.hypot(_XX - P[0], _YY - P[1]) / max(r, 1e-3)
+    return np.exp(-d ** p)
+
+
+# ------------------------------------------------------------------------------------------------ Licht je Szene
+def lights(shot, tl, t, face):
+    """Licht der Szene: Strahlen/Dunst hinten, Orbs vorn, Richtung des Kantenlichts.
+    face = (x, y, h) in Szenenpixeln. Rückgabe: back (Halbbild), orbs [(x, y, r_kern, stärke)], rim_dir (dx, dy), rim"""
+    s = shot.slot
+    fx, fy, fh = face[0] / 2, face[1] / 2, face[2] / 2          # Halbbild
+    sm = smoke_at(t, s)
+    back = np.zeros((HH, HW), np.float32)
+    orbs, back_orbs = [], []
+    rim_dir, rim = (0.0, -1.0), 1.0
+    seed = 100 + shot.i
+    if s == 'A':
+        back += 0.40 * rays((HW * 0.5, -HH * 0.05), 90, 70, 6, HH * 0.7, t, seed) * (0.25 + 0.75 * sm)
+        back += 0.35 * blob((fx, fy + fh * 1.5), fh * 4.5) * (0.4 + 0.6 * sm)
+        rim_dir, rim = (0.0, -1.0), 0.8
+    elif s == 'B':
+        P = (fx, fy - fh * 0.9)
+        back += 0.9 * rays(P, -90, 200, 8, HH * 0.55, t, seed) * (0.3 + 0.7 * sm)
+        back += 0.45 * blob(P, fh * 1.3) * (0.5 + 0.5 * sm)
+        rim_dir, rim = (0.0, -1.0), 1.15
+    elif s == 'C':
+        grow = sstep(1.165, 1.24, tl) * (1 - 0.35 * sstep(1.3, 1.85, tl))
+        ox, oy = fx + fh * 1.05, fy + fh * 1.55
+        orbs.append((ox, oy, fh * 0.20, 1.25 * grow))
+        back += 0.4 * grow * blob((ox, oy), fh * 2.2) * (0.25 + 0.75 * sm)
+        back += 0.25 * rays((ox, oy), -150, 120, 6, HH * 0.5, t, seed) * grow * (0.25 + 0.75 * sm)
+        rim_dir, rim = (1.0, -0.2), 1.0
+    elif s == 'D':
+        burst = env(tl, 2.30, 2.40, 2.45, 2.55)
+        P = (fx - fh * 1.1, fy - fh * 0.6)
+        back += (0.2 + 1.1 * burst) * rays(P, -110, 300, 10, HH * (0.45 + 0.3 * burst), t, seed) * (0.3 + 0.7 * sm)
+        back += (0.15 + 0.5 * burst) * blob(P, fh * 1.4)
+        if burst > 0:
+            back_orbs.append((P[0], P[1], fh * 0.18, 1.1 * burst))
+        rim_dir, rim = (-0.6, -0.8), 1.0
+    elif s == 'E':
+        P = (HW * 0.97, HH * 0.92)
+        back += 0.9 * rays(P, -150, 60, 5, HH * 0.9, t, seed, (0.06, 0.13)) * (0.25 + 0.75 * sm)
+        back += 0.55 * blob(P, HW * 0.22) * (0.3 + 0.7 * sm)
+        back += 0.12 * sm * sstep(HW * 0.4, HW, _XX)
+        rim_dir, rim = (1.0, 0.4), 1.1
+    elif s == 'F':
+        g = sstep(3.25, 3.93, tl) ** 1.3
+        if shot.round == 1:                                       # Runde 2: Blitz größer und früher (Vorlage)
+            g = sstep(3.25, 3.90, tl) ** 1.1
+        ox, oy = fx + fh * 0.15, fy + fh * 2.3
+        r = fh * (0.14 + 0.45 * g ** 1.5)
+        orbs.append((ox, oy, r, 0.45 + 1.4 * g))
+        back += (0.15 + 0.6 * g) * blob((ox, oy), fh * (1.1 + 1.6 * g)) * (0.3 + 0.7 * sm)
+        rim_dir, rim = (0.1, 1.0), 0.9
+    elif s == 'F2':
+        d = 1 - sstep(3.95, 4.30, tl)
+        P = (HW * 0.80, HH * 0.36)
+        back += (0.3 + 0.7 * d) * blob(P, HW * (0.14 + 0.10 * d), 1.5) * (0.45 + 0.55 * sm)
+        back += 0.35 * rays(P, 180, 90, 6, HH * 0.6, t, seed) * (0.3 + 0.7 * sm)
+        back_orbs.append((P[0], P[1], fh * 0.16, 0.5 + 0.6 * d))
+        rim_dir, rim = (1.0, -0.3), 1.1
+    elif s == 'G':
+        P = (HW * 0.08, HH * 0.05)
+        back += 0.30 * blob(P, HW * 0.25, 1.5) * (0.3 + 0.7 * sm)
+        back += 0.12 * blob((fx, fy + fh * 2), fh * 5) * sm
+        shaft = env(tl, 5.05, 5.10, 5.17, 5.19)
+        if shaft > 0:
+            back += 1.3 * shaft * rays((HW * 0.95, -HH * 0.05), 150, 6, 2, HH * 1.6, t, seed + 7, (0.03, 0.05))
+        rim_dir, rim = (-1.0, -0.4), 1.05
+    back += 0.018 * sm                                            # Grunddunst
+    return back, orbs, back_orbs, rim_dir, rim
+
+
+def orb_layer(orbs, rmax=1e9, core=True):
+    """ausgebrannte Licht-Orbs (Kern weiß, harter Rand, großer Schein, kurzer Streifen) – keine Ringe.
+    Rückgabe: Lichtschicht (Szenenpixel) zum Addieren"""
+    if not orbs:
+        return None
+    glow = np.zeros((HH, HW), np.float32)
+    for (x, y, r, a) in orbs:
+        if a <= 0:
+            continue
+        d = np.hypot(_XX - x, _YY - y)
+        rw = min(r * 6.0, rmax)
+        glow += a * (0.9 * np.exp(-(d / (r * 2.2)) ** 2) + 0.45 * np.exp(-(d / rw) ** 1.6))
+        dy = np.abs(_YY - y)
+        glow += a * 0.35 * np.exp(-(dy / max(1.5, r * 0.06)) ** 2) * np.exp(-np.abs(_XX - x) / (r * 9))
+    glow = 1.2 * (1 - np.exp(-glow / 1.2))
+    lay = cv2.resize(glow, (WS, HS), interpolation=cv2.INTER_LINEAR)
+    if not core:
+        return lay
+    core = np.zeros((HS, WS), np.float32)
+    for (x, y, r, a) in orbs:
+        if a <= 0.05:
+            continue
+        cv2.circle(core, (int(x * 2 * 16), int(y * 2 * 16)), int(r * 0.9 * min(1.0, a) * 16), 1.0, -1, cv2.LINE_AA, 4)
+    core = cv2.GaussianBlur(core, (0, 0), 1.2)
+    return lay + core * 1.5
+
+
+# ------------------------------------------------------------------------------------------------ Felix
+_CLAHE = cv2.createCLAHE(clipLimit=2.6, tileGridSize=(10, 10))
+
+
+def tone_lut():
+    x = np.linspace(0, 1, 1024, dtype=np.float32)
+    y = np.clip((x - LOOK['black']) / (LOOK['white'] - LOOK['black']), 0, 1.2)
+    # S-Kurve: Schatten satt, Lichter hart
+    s = np.where(y < 0.5, 0.5 * (2 * y) ** 1.35, 1 - 0.5 * np.clip(2 - 2 * y, 0, None) ** 1.25)
+    return s.astype(np.float32)
+
+
+LUT = tone_lut()
+
+
+def face_mask(shape, cx, cy, fh, scale=1.0):
+    """weiche Gesichtsmaske (Ellipse), klein gerechnet und hochskaliert"""
+    h, w = shape
+    q = 8
+    m = np.zeros((h // q + 1, w // q + 1), np.float32)
+    ax, ay = fh * 0.62 * scale / q, fh * 0.80 * scale / q
+    cv2.ellipse(m, (int(cx / q * 16), int((cy - fh * 0.05) / q * 16)), (max(1, int(ax * 16)), max(1, int(ay * 16))), 0, 0, 360,
+                1.0, -1, cv2.LINE_AA, 4)
+    m = cv2.GaussianBlur(m, (0, 0), max(0.6, fh * 0.15 / q))
+    return cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)[:h, :w]
+
+
+def scene_frame(shot, t, ghost=0.0):
+    """Szene (ohne Kamera) in Szenenpixeln WSxHS: Hintergrund, Felix, Lichter. Rückgabe: Bild, Alpha, Gesicht"""
+    g8, a8 = shot.get(t)
+    a8 = cv2.erode(a8, np.ones((5, 5), np.uint8))
+    fxs, fys = shot.face_src(t)
+    s = shot.mag * SS
+    tx = FACE_X[shot.slot] * WS
+    ty = FACE_Y[shot.slot] * HS
+    M = np.array([[s, 0, tx - s * fxs], [0, s, ty - s * fys]], np.float32)
+    g = cv2.warpAffine(g8, M, (WS, HS), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT).astype(np.float32) / 255
+    a = cv2.warpAffine(a8, M, (WS, HS), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT).astype(np.float32) / 255
+    a *= cv2.warpAffine(shot.valid, M, (WS, HS), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    a = np.clip((a - 0.12) / 0.8, 0, 1)
+    fh = shot.fh * s
+    fm = face_mask((HS, WS), tx, ty, fh)
+    tl = t - shot.round * LOOP
+    back, orbs, back_orbs, rim_dir, rim_k = lights(shot, tl, t, (tx, ty, fh))
+
+    # --- Felix: Tonwerte, Pulli-Falten, Lichter, Schärfe, Kantenlicht
+    y = np.clip((g - LOOK['black']) / (LOOK['white'] - LOOK['black']), 0, 1) ** LOOK['gamma']
+    c = _CLAHE.apply((y * 255).astype(np.uint8)).astype(np.float32) / 255
+    wd = 1 - sstep(0.22, 0.55, y)
+    y = y + (c - y) * LOOK['clahe'] * wd * (1 - fm)
+    y = LUT[np.clip((y * 1023 + 0.5).astype(np.int32), 0, 1023)]
+    y = y + sstep(0.5, 0.85, y) * LOOK['hi_boost'] * (1 - fm)
+    y = np.where(y > 0.84, 0.84 + 0.16 * (1 - np.exp(-(y - 0.84) / 0.16)), y)
+    bl = cv2.GaussianBlur(y, (0, 0), 1.3)
+    y = y + (y - bl) * (LOOK['sharp'] * (1 - fm) + LOOK['sharp_face'] * fm)
+    # Kantenlicht: innerer Randstreifen, stärker auf der Seite zur Lichtquelle
+    small = cv2.resize(a, (HW, HH), interpolation=cv2.INTER_AREA)
+    wide = cv2.GaussianBlur(small, (0, 0), 7)
+    band = np.clip((small - cv2.GaussianBlur(small, (0, 0), 6)) * 2.6, 0, 1)
+    gx = cv2.Sobel(wide, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(wide, cv2.CV_32F, 0, 1, ksize=3)
+    nn = np.sqrt(gx * gx + gy * gy) + 1e-4
+    L = np.array(rim_dir, np.float32)
+    L /= np.linalg.norm(L) + 1e-6
+    dirk = np.clip((-gx * L[0] - gy * L[1]) / nn, 0, 1) ** 1.3
+    rim = band * dirk
+    band2 = np.clip((small - cv2.GaussianBlur(small, (0, 0), 22)) * 1.6, 0, 1)
+    rim = rim + 0.30 * band2 * dirk * (1 - sstep(0.35, 0.7, cv2.resize(y, (HW, HH))))
+    rim = cv2.resize(rim, (WS, HS), interpolation=cv2.INTER_LINEAR)
+    y = y + rim * LOOK['rim'] * rim_k * (1 - 0.75 * fm)
+
+    back = 1.1 * (1 - np.exp(-back / 1.1))
+    bg = cv2.resize(back, (WS, HS), interpolation=cv2.INTER_LINEAR)
+    if ghost > 0:                                            # Intro: riesiges helles Doppelbild hinter Felix
+        Mg = M.copy()
+        k = 1.9
+        Mg[:, :2] *= k
+        Mg[:, 2] = np.array([WS * 0.5, HS * 0.42]) - Mg[:, :2] @ np.array([fxs, fys + shot.fh * 1.6])
+        gg = cv2.warpAffine(g8, Mg, (WS, HS), flags=cv2.INTER_LINEAR).astype(np.float32) / 255
+        ga = cv2.warpAffine(a8, Mg, (WS, HS), flags=cv2.INTER_LINEAR).astype(np.float32) / 255
+        rad = blob((HW * 0.5, HH * 0.45), HW * 0.42, 1.6)
+        gimg = cv2.GaussianBlur(np.clip(gg * 2.0 + 0.2, 0, 1.2) * ga, (0, 0), 10) * cv2.resize(rad, (WS, HS)) * 1.3
+        bg = 1 - (1 - bg) * (1 - ghost * gimg)
+    bo = orb_layer(back_orbs, rmax=fh / 2 * 3.0, core=False)
+    if bo is not None:
+        bg = bg + bo
+    img = bg * (1 - a) + np.clip(y, 0, 1.3) * a
+    fo = orb_layer(orbs, rmax=fh / 2 * 3.0)
+    if fo is not None:                                       # Orbs vorn, aber nie über dem Gesicht
+        img = img + fo * (1 - 0.8 * face_mask((HS, WS), tx, ty, fh, 1.5))
+    img = img + 0.12 * cv2.resize(back, (WS, HS)) * a          # Dunst vor Felix (schwach)
+    return img, a, (tx, ty, fh)
+
+
+# ------------------------------------------------------------------------------------------------ Glitzer
+class Glitter:
+    """Glitzer an der Körperkontur: dichte funkelnde Punkte im Randstreifen (fest im Bild, blinken),
+    helle Klumpen (flüssiger Glitzer) und abspritzende Partikel"""
+
+    def __init__(self, seed):
+        self.r = np.random.default_rng(seed)
+        n = 70000
+        self.px = self.r.random(n).astype(np.float32)
+        self.py = self.r.random(n).astype(np.float32)
+        self.ph = self.r.random(n).astype(np.float32) * 6.28
+        self.u = self.r.random(n).astype(np.float32)
+        self.sz = self.r.choice([1, 1, 1, 2, 2, 3], n)
+        self.parts = np.zeros((0, 6), np.float32)              # x, y, vx, vy, leben, hell
+
+    def draw(self, img, a, fm, k, t, side=(-1.0, 0.0)):
+        if k <= 0.01:
+            self.parts = self.parts[:0]
+            return img
+        h, w = a.shape
+        b2 = cv2.GaussianBlur(a, (0, 0), 2)
+        band = np.clip((b2 - cv2.GaussianBlur(a, (0, 0), 70)) * 2.2, 0, 1) * (b2 > 0.25)
+        gx = cv2.Sobel(cv2.GaussianBlur(a, (0, 0), 25), cv2.CV_32F, 1, 0, ksize=3)
+        sidew = np.clip(0.12 + 0.88 * (-gx * side[0]) / (np.abs(gx) + 1e-3), 0, 1)
+        dens = np.clip(band * sidew * (1 - fm), 0, 1)
+        X = (self.px * (w - 1)).astype(np.int32)
+        Y = (self.py * (h - 1)).astype(np.int32)
+        p = dens[Y, X]
+        tw = 0.5 + 0.5 * np.sin(t * 25 + self.ph)
+        on = self.u < p * k * 0.95
+        lay = np.zeros((h, w), np.float32)
+        bri = (0.45 + 0.75 * tw[on] ** 2) * 1.5
+        for sz in (1, 2, 3):
+            sel = self.sz[on] == sz
+            if sel.any():
+                tmp = np.zeros((h, w), np.float32)
+                np.add.at(tmp, (Y[on][sel], X[on][sel]), bri[sel])
+                if sz > 1:
+                    tmp = cv2.dilate(tmp, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (sz * 2 - 1, sz * 2 - 1)))
+                lay += tmp
+        # helle Klumpen (fest im Bild, leuchten, wenn der Körperrand darüber liegt)
+        ci = np.arange(0, len(X), 60)
+        cp = dens[Y[ci], X[ci]]
+        for q, pv in zip(ci, cp):
+            if pv > 0.3 and self.u[q] < k * 0.8:
+                rr = 3 + int(11 * self.u[(q * 7) % len(self.u)])
+                cv2.circle(lay, (int(X[q]), int(Y[q])), rr, float(0.8 + 0.5 * tw[q]), -1, cv2.LINE_AA)
+        # Partikel, die von der Kontur abspritzen
+        ys, xs = np.nonzero(dens > 0.4)
+        if len(xs):
+            m = int(320 * k)
+            j = self.r.integers(0, len(xs), m)
+            vx = side[0] * self.r.uniform(1, 10, m) + self.r.normal(0, 3, m)
+            vy = -self.r.uniform(2, 11, m)
+            new = np.stack([xs[j], ys[j], vx, vy, self.r.uniform(6, 24, m), self.r.uniform(0.7, 1.5, m)], 1).astype(np.float32)
+            self.parts = np.concatenate([self.parts, new])
+        P = self.parts
+        P[:, 0] += P[:, 2]
+        P[:, 1] += P[:, 3]
+        P[:, 3] += 0.3
+        P[:, 4] -= 1
+        P = P[(P[:, 4] > 0) & (P[:, 0] >= 0) & (P[:, 0] < w - 1) & (P[:, 1] >= 0) & (P[:, 1] < h - 1)]
+        self.parts = P
+        pl = np.zeros((h, w), np.float32)
+        np.add.at(pl, (P[:, 1].astype(int), P[:, 0].astype(int)), P[:, 5] * np.clip(P[:, 4] / 8, 0, 1))
+        lay += cv2.dilate(pl, np.ones((2, 2), np.uint8))
+        lay = lay * (1 - fm)
+        glow = cv2.GaussianBlur(lay, (0, 0), 3) * 1.8 + cv2.GaussianBlur(lay, (0, 0), 12) * 2.0
+        return img + lay + glow
+
+
+# ------------------------------------------------------------------------------------------------ Glitch
+def block_flow(prev, cur, bs):
+    sp = cv2.resize(prev, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
+    sc = cv2.resize(cur, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
+    fl = cv2.calcOpticalFlowFarneback((np.clip(sp, 0, 1) * 255).astype(np.uint8), (np.clip(sc, 0, 1) * 255).astype(np.uint8),
+                                      None, 0.5, 3, 15, 3, 5, 1.2, 0)
+    nb = (W // bs, H // bs)
+    fb = cv2.resize(fl, nb, interpolation=cv2.INTER_AREA) * 4
+    return fb
+
+
+def datamosh(mosh_prev, prev_clean, cur, m, fm, rng, bias=0.0, bs=24):
+    """Datamosh: alte Bildpunkte werden mit den neuen Bewegungsvektoren blockweise weitergeschoben"""
+    fb = block_flow(prev_clean, cur, bs)
+    fb[..., 0] = fb[..., 0] * (1.6 + 2.5 * m) + bias * 45 * m
+    fb[..., 1] = fb[..., 1] * (1.6 + 2.5 * m)
+    nbx, nby = fb.shape[1], fb.shape[0]
+    fx = cv2.resize(fb[..., 0], (nbx * bs, nby * bs), interpolation=cv2.INTER_NEAREST)
+    fy = cv2.resize(fb[..., 1], (nbx * bs, nby * bs), interpolation=cv2.INTER_NEAREST)
+    fx = cv2.copyMakeBorder(fx, 0, H - fx.shape[0], 0, W - fx.shape[1], cv2.BORDER_REPLICATE)
+    fy = cv2.copyMakeBorder(fy, 0, H - fy.shape[0], 0, W - fy.shape[1], cv2.BORDER_REPLICATE)
+    gy, gx = np.mgrid[0:H, 0:W].astype(np.float32)
+    moved = cv2.remap(mosh_prev, gx - fx, gy - fy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    sel = (rng.random((nby, nbx)) < 0.25 + 0.7 * m).astype(np.float32)
+    # Blöcke mit Bewegung bevorzugt verschmieren
+    mag = np.hypot(fb[..., 0], fb[..., 1])
+    sel *= (mag > 1.5 + 2.0 * (1 - m))
+    selu = cv2.resize(sel, (nbx * bs, nby * bs), interpolation=cv2.INTER_NEAREST)
+    selu = cv2.copyMakeBorder(selu, 0, H - selu.shape[0], 0, W - selu.shape[1], cv2.BORDER_REPLICATE)
+    selu *= (1 - fm)
+    out = cur * (1 - selu) + moved * selu
+    return out
+
+
+def smear_blocks(img, g, fm, rng):
+    """verschmierte Blöcke: eine Spalte/Zeile über den ganzen Block gezogen"""
+    n = int(2 + 7 * g)
+    for _ in range(n):
+        bw, bh = int(rng.integers(30, 220)), int(rng.integers(12, 90))
+        x0, y0 = int(rng.integers(0, W - bw)), int(rng.integers(0, H - bh))
+        if fm[y0:y0 + bh, x0:x0 + bw].max() > 0.2:
+            continue
+        blk = img[y0:y0 + bh, x0:x0 + bw]
+        if rng.random() < 0.6:
+            col = blk[:, int(rng.integers(0, bw)):][:, :1]
+            img[y0:y0 + bh, x0:x0 + bw] = np.repeat(col, bw, axis=1)
+        else:
+            row = blk[int(rng.integers(0, bh)):][:1]
+            img[y0:y0 + bh, x0:x0 + bw] = np.repeat(row, bh, axis=0)
+    return img
+
+
+def pixel_strips(img, g, fm, rng, region=None):
+    """verschobene waagerechte Pixelstreifen (Gesicht geschützt)"""
+    n = int(3 + 9 * g)
+    src = img.copy()
+    for _ in range(n):
+        h = int(rng.integers(3, 46))
+        if region is None:
+            y0 = int(rng.integers(0, H - h))
+        else:
+            y0 = int(rng.integers(int(region[1] * H), max(int(region[1] * H) + 1, int(region[3] * H) - h)))
+        dx = int(rng.normal(0, 40 + 140 * g))
+        band = np.roll(src[y0:y0 + h], dx, axis=1)
+        if rng.random() < 0.35:                         # gestreckter Streifen
+            row = band[h // 2:h // 2 + 1]
+            x0 = int(rng.integers(0, W // 2))
+            x1 = int(min(W, x0 + rng.integers(W // 6, W)))
+            band = band.copy()
+            band[:, x0:x1] = np.repeat(row[:, x0:x1], h, axis=0)
+        f = fm[y0:y0 + h]
+        img[y0:y0 + h] = band * (1 - f) + img[y0:y0 + h] * f
+    return img
+
+
+def tears(img, g, fm, rng):
+    """weiße Scanline-Risse"""
+    n = int(1 + 5 * g)
+    for _ in range(n):
+        y = int(rng.integers(0, H - 3))
+        th = int(rng.choice([1, 1, 2, 3]))
+        x0 = int(rng.integers(0, W * 3 // 4))
+        x1 = int(min(W, x0 + rng.integers(W // 8, W)))
+        v = float(rng.uniform(0.75, 1.1))
+        ramp = np.ones(x1 - x0, np.float32)
+        e = min(40, (x1 - x0) // 3)
+        if e > 1:
+            ramp[:e] = np.linspace(0, 1, e)
+            ramp[-e:] = np.linspace(1, 0, e)
+        f = 1 - fm[y:y + th, x0:x1]
+        img[y:y + th, x0:x1] = np.maximum(img[y:y + th, x0:x1], v * ramp[None] * f)
+        # Zeilen darunter versetzt (Riss)
+        h2 = int(rng.integers(2, 14))
+        dx = int(rng.normal(0, 30))
+        seg = img[y + th:y + th + h2]
+        ff = fm[y + th:y + th + h2]
+        img[y + th:y + th + h2] = np.roll(seg, dx, axis=1) * (1 - ff) + seg * ff
+    return img
+
+
+def hstretch(img, k, rng):
+    """Drop: Bild waagerecht auseinanderziehen (Streifen unterschiedlich stark) + Wischunschärfe"""
+    out = np.empty_like(img)
+    y = 0
+    while y < H:
+        h = int(rng.integers(6, 48))
+        f = 1 + (k - 1) * float(rng.uniform(0.4, 1.6))
+        cx = W * float(rng.uniform(0.35, 0.65))
+        M = np.array([[f, 0, cx - f * cx], [0, 1, 0]], np.float32)
+        band = img[y:y + h]
+        out[y:y + h] = cv2.warpAffine(band, M, (W, band.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        y += h
+    sig = 6 + 22 * (k - 1)
+    return cv2.GaussianBlur(out, (0, 0), sigmaX=sig, sigmaY=0.6)
+
+
+def vstrips(img, g, rng, src=None):
+    """senkrechte Streifen: eine Zeile senkrecht durchgezogen (Übergang 0,6 s)"""
+    src = img if src is None else src
+    out = img.copy()
+    x = 0
+    while x < W:
+        w = int(rng.integers(4, 30))
+        if rng.random() < g:
+            yy = int(rng.integers(0, H))
+            y0 = int(rng.integers(0, H // 2))
+            y1 = int(rng.integers(y0 + H // 6, H + 1))
+            col = src[yy:yy + 1, x:x + w] * float(rng.uniform(0.7, 1.4))
+            out[y0:y1, x:x + w] = np.repeat(col, y1 - y0, axis=0)
+        x += w
+    return out
+
+
+def zoom_blur(img, s, center=None, n=9):
+    if s <= 0.003:
+        return img
+    cx, cy = center if center else (W / 2, H / 2)
+    acc = np.zeros_like(img)
+    for k in range(n):
+        z = 1 + s * k / (n - 1)
+        M = np.array([[z, 0, cx - z * cx], [0, z, cy - z * cy]], np.float32)
+        acc += cv2.warpAffine(img, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return acc / n
+
+
+def dir_blur(img, length, angle, n=11):
+    if length < 1:
+        return img
+    a = math.radians(angle)
+    acc = np.zeros_like(img)
+    for k in range(n):
+        d = length * (k / (n - 1) - 0.5)
+        M = np.array([[1, 0, d * math.cos(a)], [0, 1, d * math.sin(a)]], np.float32)
+        acc += cv2.warpAffine(img, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return acc / n
+
+
+# ------------------------------------------------------------------------------------------------ Ablauf je Bild
+def fx_at(t, shot):
+    """Effektstärken für Bild t (Vorlagen-Übergänge über die Zeit in der Runde, Glitch auf den Schlägen)"""
+    tl = t - shot.round * LOOP
+    f = dict(mosh=0.0, bias=0.0, strips=0.0, strip_region=None, tears=0.0, smear=0.0, hstretch=1.0, vstrips=0.0,
+             zoomblur=0.0, dirblur=(0.0, 0.0), flash=0.0, dark=0.0, slide=0.0, mirror=0.0, dexp=0.0, ghost=0.0,
+             glitter=0.0)
+    # Intro / A: Doppelbild
+    if shot.slot == 'A':
+        f['ghost'] = 0.85 * (1 - sstep(0.40, 0.55, tl)) if shot.round == 0 else 0.85 * (1 - sstep(0.42, 0.57, tl))
+    # 0,6 s: senkrechte Streifen, Schwarz, B fällt von oben herein
+    f['vstrips'] = env(tl, 0.50, 0.535, 0.60, 0.66)
+    f['dark'] = max(f['dark'], 0.93 * env(tl, 0.535, 0.565, 0.615, 0.645))
+    if shot.slot == 'B' and tl < 0.82:
+        u = (tl - 0.615) / 0.17
+        f['slide'] = 1 - ease_out(u) if u > 0 else 1.0
+        f['mirror'] = 0.75 * env(tl, 0.60, 0.62, 0.70, 0.79)
+    # 1,17 s: Zoom-Unschärfe, Blitz, Doppelbelichtung
+    f['zoomblur'] = max(f['zoomblur'], 0.20 * env(tl, 1.10, 1.16, 1.17, 1.27))
+    f['flash'] += hit(tl, 1.1667, 0.85, 0.05)
+    if shot.slot == 'C':
+        f['dexp'] = 0.65 * env(tl, 1.16, 1.167, 1.18, 1.26)
+    # 1,9 s: Datamosh + Wisch
+    f['mosh'] = max(f['mosh'], env(tl, 1.79, 1.86, 1.93, 2.00))
+    e = env(tl, 1.84, 1.88, 1.91, 1.96)
+    if e > 0:
+        f['dirblur'] = (90 * e, -35.0)
+    # 2,53 s: Strahlen-Ausbruch (Licht), Datamosh, Zoom, Blitz
+    f['mosh'] = max(f['mosh'], env(tl, 2.42, 2.47, 2.53, 2.60))
+    f['zoomblur'] = max(f['zoomblur'], 0.24 * env(tl, 2.49, 2.53, 2.54, 2.61))
+    f['flash'] += hit(tl, 2.5333, 0.6, 0.05)
+    # 3,07 s: Drop – waagerecht auseinander, dunkel, Datamosh, hell
+    k = env(tl, 2.96, 3.03, 3.11, 3.25)
+    if k > 0:
+        f['hstretch'] = 1 + 5.0 * k
+    f['dark'] = max(f['dark'], 0.85 * env(tl, 3.00, 3.035, 3.06, 3.105))
+    f['mosh'] = max(f['mosh'], env(tl, 3.09, 3.115, 3.19, 3.27))
+    if 3.0 <= tl < 3.3:
+        f['bias'] = 1.0
+    f['flash'] += hit(tl, 3.1167, 0.45, 0.07)
+    # 3,93 s: Orb-Blitz (Licht), Pixelstreifen unten links, Doppelbelichtung, Zoom
+    s = env(tl, 3.87, 3.90, 3.97, 4.01)
+    if s > 0:
+        f['strips'] = max(f['strips'], s)
+        f['strip_region'] = (0.0, 0.55, 0.6, 1.0)
+    f['zoomblur'] = max(f['zoomblur'], 0.18 * env(tl, 3.89, 3.93, 3.94, 4.01))
+    f['flash'] += hit(tl, 3.9333, 0.9 if shot.round == 0 else 1.0, 0.08)
+    if shot.slot == 'F2':
+        f['dexp'] = 0.7 * env(tl, 3.92, 3.933, 3.96, 4.12)
+    # 4,4 s: Zoom hinein, Blitz, Glitzer
+    f['zoomblur'] = max(f['zoomblur'], 0.30 * env(tl, 4.33, 4.39, 4.40, 4.47))
+    f['flash'] += hit(tl, 4.4, 0.7, 0.05)
+    f['glitter'] = env(tl, 4.33, 4.46, 4.78, 5.03)
+    # 5,18 s: Wisch + Datamosh in die Wiederholung
+    e = env(tl, 4.95, 5.10, 5.17, 5.20)
+    if e > 0:
+        f['dirblur'] = (110 * e, 0.0)
+    f['mosh'] = max(f['mosh'], env(tl, 5.10, 5.13, 5.18, 5.215), env(tl + LOOP, 5.10, 5.13, 5.18, 5.215))
+    # Schläge: Glitch-Stoß auf jedem Schlag, leichter auf dem Halbschlag
+    for b in BEATS:
+        d = t - b
+        if -0.5 / FPS <= d < 0.14:
+            gk = math.exp(-max(d, 0) / 0.05)
+            f['strips'] = max(f['strips'], gk)
+            f['tears'] = max(f['tears'], gk)
+            f['smear'] = max(f['smear'], gk)
+            f['flash'] += hit(t, b, 0.22, 0.025)
+    for b in OFFBEATS:
+        d = t - b
+        if -0.5 / FPS <= d < 0.08:
+            gk = 0.5 * math.exp(-max(d, 0) / 0.04)
+            f['strips'] = max(f['strips'], gk)
+            f['tears'] = max(f['tears'], gk)
+    if tl > 5.0 and shot.round == 1:                      # Ende: Glitzer bis zum Schluss
+        f['glitter'] = max(f['glitter'], env(tl, 4.33, 4.46, 5.2, 5.4))
+    return f
+
+
+def tint(y):
+    """kühles Schwarz-Weiß wie die Vorlage (Schatten/Mitten leicht blaugrün)"""
+    y = np.clip(y, 0, 1)
+    r = y * (1 - 0.11 * (1 - y))
+    b = y * (1 + 0.03 * (1 - y))
+    return np.dstack([r, y, np.clip(b, 0, 1)])
+
+
+class Renderer:
+    def __init__(self, shots, cache):
+        self.shots, self.cache = shots, cache
+        self.glitter = Glitter(5)
+        self.prev_clean = None
+        self.mosh = None
+        self.cam_prev = None
+        self.last_shot = -1
+        self.grain_r = np.random.default_rng(3)
+
+    def shot_at(self, t):
+        k = 0
+        for i, s in enumerate(self.shots):
+            if s.start <= t + 1e-6:
+                k = i
+        return k
+
+    def ensure(self, idxs):
+        for i, s in enumerate(self.shots):
+            if i in idxs:
+                s.load(self.cache)
+            elif s.frames is not None:
+                s.unload()
+
+    def frame(self, n):
+        t = n / FPS
+        k = self.shot_at(t)
+        shot = self.shots[k]
+        need = {k}
+        f = fx_at(t, shot)
+        if f['dexp'] > 0 and k > 0:
+            need.add(k - 1)
+        self.ensure(need)
+        rng = np.random.default_rng(1000 + n)
+        scene, a, face = scene_frame(shot, t, ghost=f['ghost'])
+        fm_s = face_mask((HS, WS), face[0], face[1], face[2], 1.15)
+        if f['glitter'] > 0:
+            side = (-1.0, 0.0) if shot.slot == 'G' else (1.0, 0.0)
+            scene = self.glitter.draw(scene, a, fm_s, f['glitter'], t, side)
+        cam = camera(t, shot)
+        if f['slide'] > 0:
+            z, r, dx, dy = cam
+            cam = (z, r, dx, dy - 0.6 * H * f['slide'])
+        cp = self.cam_prev if (self.cam_prev is not None and self.last_shot == k) else cam
+        self.last_shot = k
+        out = apply_camera(scene, cp, cam)
+        self.cam_prev = cam
+        Mc = cam_matrix(cam)
+        fxo, fyo = Mc @ np.array([face[0], face[1], 1.0])
+        fm = face_mask((H, W), fxo, fyo, face[2] * cam[0] / SS, 1.2)
+        if f['slide'] > 0.02:                                     # senkrechte Wischunschärfe beim Hereinfallen
+            vel = 0.6 * H * 3 * (1 - f['slide']) ** 0.67 * (1 / 0.17) / FPS * 0.5
+            out = dir_blur(out, min(140, vel + 40 * f['slide']), 90.0)
+        if f['mirror'] > 0:
+            mir = np.maximum(out, out[:, ::-1])
+            out = out * (1 - f['mirror']) + mir * f['mirror']
+        if f['dexp'] > 0 and k > 0:
+            prev_shot = self.shots[k - 1]
+            sc2, _, _ = scene_frame(prev_shot, t)
+            o2 = cv2.warpAffine(sc2, cam_matrix((camera(t, prev_shot)[0] * 1.12,) + camera(t, prev_shot)[1:]), (W, H),
+                                flags=cv2.INTER_LINEAR)
+            scr = 1 - (1 - np.clip(out, 0, 1)) * (1 - f['dexp'] * np.clip(o2, 0, 1))
+            out = scr * (1 - fm) + out * fm
+        clean = out.copy()
+        # Glitch
+        if f['mosh'] > 0.02 and self.prev_clean is not None and self.mosh is not None:
+            out = datamosh(self.mosh, self.prev_clean, out, f['mosh'], fm, rng, f['bias'])
+        if f['hstretch'] > 1.01:
+            hs = hstretch(out, f['hstretch'], rng)
+            w = min(1.0, (f['hstretch'] - 1) / 1.5)
+            out = out * (1 - w) + hs * w
+        if f['vstrips'] > 0:
+            out = vstrips(out, f['vstrips'], rng)
+        if f['smear'] > 0.15:
+            out = smear_blocks(out, f['smear'], fm, rng)
+        if f['strips'] > 0.15:
+            out = pixel_strips(out, f['strips'], fm, rng, f['strip_region'])
+        if f['tears'] > 0.15:
+            out = tears(out, f['tears'], fm, rng)
+        if f['zoomblur'] > 0:
+            out = zoom_blur(out, f['zoomblur'], (fxo, fyo))
+        if f['dirblur'][0] > 1:
+            out = dir_blur(out, *f['dirblur'])
+        self.mosh = out.copy()
+        self.prev_clean = clean
+        if f['dark'] > 0:
+            out = out * (1 - f['dark'])
+        # Glühen der Lichter
+        hi = np.clip(out - 0.72, 0, None)
+        small = cv2.resize(hi, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
+        bloom = cv2.GaussianBlur(small, (0, 0), 6) * 0.9 + cv2.GaussianBlur(small, (0, 0), 22) * 0.8
+        out = out + cv2.resize(bloom, (W, H), interpolation=cv2.INTER_LINEAR)
+        if f['flash'] > 0:
+            fl = min(1.0, f['flash'])
+            out = out + fl * (1.15 - out)
+        out = out + self.grain_r.normal(0, 0.012, (H, W)).astype(np.float32) * (0.4 + 0.6 * np.clip(out, 0, 1))
+        return (tint(out) * 255 + 0.5).astype(np.uint8)
+
+
+# ------------------------------------------------------------------------------------------------ Hauptprogramm
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('project')
+    ap.add_argument('faces')
+    ap.add_argument('out')
+    ap.add_argument('--cache', required=True)
+    ap.add_argument('--audio')
+    ap.add_argument('--t0', type=float, default=0.0)
+    ap.add_argument('--t1', type=float, default=DUR)
+    ap.add_argument('--stills')
+    ap.add_argument('--ref')
+    ap.add_argument('--bitrate', default='24M')
+    ap.add_argument('--prep', action='store_true')
+    a = ap.parse_args()
+    os.makedirs(a.cache, exist_ok=True)
+    shots = load_shots(a.project, a.faces)
+    R = Renderer(shots, a.cache)
+    if a.prep:
+        for s in shots:
+            s.load(a.cache)
+            print('Alpha', s.i, s.key, flush=True)
+            s.unload()
+        return
+    if a.stills:
+        ts = [float(x) for x in a.stills.split(',')]
+        rows = []
+        for tt in ts:
+            n = int(round(tt * FPS))
+            for m in range(max(0, n - 6), n):                      # Vorlauf (Datamosh, Kamera)
+                R.frame(m)
+            img = R.frame(n)[..., ::-1]
+            if a.ref:
+                raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', '%.4f' % (n / FPS), '-i', a.ref, '-frames:v', '1',
+                                      '-vf', 'scale=%d:%d' % (W, H), '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'],
+                                     capture_output=True).stdout
+                ref = np.frombuffer(raw, np.uint8).reshape(H, W, 3)
+                img = np.hstack([ref, img])
+            img = cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2), interpolation=cv2.INTER_AREA)
+            cv2.putText(img, '%.3f' % tt, (8, 24), 0, 0.8, (0, 255, 255), 2)
+            rows.append(img)
+        cv2.imwrite(a.out, np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 88])
+        return
+    n0, n1 = int(round(a.t0 * FPS)), min(int(round(a.t1 * FPS)), int(round(DUR * FPS)))
+    cmd = ['ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '%dx%d' % (W, H), '-r', str(FPS),
+           '-i', '-']
+    if a.audio:
+        cmd += ['-ss', '%.4f' % (n0 / FPS), '-t', '%.4f' % ((n1 - n0) / FPS), '-i', a.audio, '-map', '0:v', '-map', '1:a',
+                '-c:a', 'aac', '-b:a', '256k']
+    cmd += ['-c:v', 'libx264', '-preset', 'slow', '-b:v', a.bitrate, '-maxrate', '40M', '-bufsize', '60M',
+            '-pix_fmt', 'yuv420p', '-profile:v', 'high', '-movflags', '+faststart', '-shortest', a.out]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    for m in range(max(0, n0 - 6), n0):
+        R.frame(m)
+    import time
+    t_start = time.time()
+    for n in range(n0, n1):
+        p.stdin.write(R.frame(n).tobytes())
+        if (n - n0) % 30 == 0:
+            print('Bild %d/%d  %.1f s' % (n, n1, time.time() - t_start), flush=True)
+    p.stdin.close()
+    p.wait()
+    print('FERTIG', a.out)
+
+
+if __name__ == '__main__':
+    main()
