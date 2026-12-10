@@ -1177,6 +1177,8 @@ class Renderer:
         if self.curve is not None:
             tgt = float(self.curve[min(n, len(self.curve) - 1)])
             out = match_brightness(out, fm, tgt)
+        # Schärfe wie v9 (der stärkere Kamerazoom macht weicher): leicht nachschärfen, Gesicht kaum
+        out = out + (out - cv2.GaussianBlur(out, (0, 0), 1.6)) * (0.55 - 0.30 * fm)
         if self.fade is not None:                                # Schnitt: altes Bild läuft vergrößert + verwischt aus
             fd = self.fade
             fd['n'] += 1
