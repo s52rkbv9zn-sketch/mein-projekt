@@ -211,10 +211,10 @@ def handheld(t, seed):
     """Handkamera: weiche Zufallsbewegung aus mehreren Sinus (Ausgabepixel / Grad / Zoomfaktor)"""
     r = np.random.default_rng(seed)
     ph = r.random(12) * 6.283
-    dx = 15 * math.sin(6.283 * 1.3 * t + ph[0]) + 9 * math.sin(6.283 * 2.5 * t + ph[1]) + 4.5 * math.sin(6.283 * 4.1 * t + ph[2])
-    dy = 11 * math.sin(6.283 * 1.05 * t + ph[3]) + 7 * math.sin(6.283 * 2.1 * t + ph[4]) + 3.5 * math.sin(6.283 * 3.7 * t + ph[5])
-    rot = 0.6 * math.sin(6.283 * 0.8 * t + ph[6]) + 0.35 * math.sin(6.283 * 1.7 * t + ph[7]) + 0.18 * math.sin(6.283 * 3.2 * t + ph[8])
-    z = 0.016 * math.sin(6.283 * 0.7 * t + ph[9]) + 0.008 * math.sin(6.283 * 1.9 * t + ph[10])
+    dx = 21 * math.sin(6.283 * 1.3 * t + ph[0]) + 12.5 * math.sin(6.283 * 2.5 * t + ph[1]) + 6.3 * math.sin(6.283 * 4.1 * t + ph[2])
+    dy = 15 * math.sin(6.283 * 1.05 * t + ph[3]) + 9.8 * math.sin(6.283 * 2.1 * t + ph[4]) + 4.9 * math.sin(6.283 * 3.7 * t + ph[5])
+    rot = 0.8 * math.sin(6.283 * 0.8 * t + ph[6]) + 0.48 * math.sin(6.283 * 1.7 * t + ph[7]) + 0.25 * math.sin(6.283 * 3.2 * t + ph[8])
+    z = 0.024 * math.sin(6.283 * 0.7 * t + ph[9]) + 0.012 * math.sin(6.283 * 1.9 * t + ph[10])
     return dx, dy, rot, z
 
 
@@ -399,7 +399,7 @@ def lights(shot, tl, t, face):
         back += 0.30 * blob(P, HW * 0.25, 1.5) * (0.3 + 0.7 * sm)
         back += 0.12 * blob((fx, fy + fh * 2), fh * 5) * sm
         if shot.round == 1:                                       # Schluss: Strahlen-Ausbruch aus dem Körper
-            burst = env(tl, 4.80, 4.84, 4.90, 4.96)
+            burst = env(tl, 4.74, 4.82, 4.90, 4.96)
             if burst > 0:
                 Pb = (fx - fh * 1.0, fy + fh * 2.0)
                 rb = rays(Pb, 120, 170, 11, HH * 0.9, t, seed + 3, (0.04, 0.11))
@@ -920,7 +920,7 @@ def fx_at(t, shot):
             f['dirblur'] = (150 * e, -25.0)
         f['mosh'] = max(f['mosh'], env(tl, 4.86, 4.89, 4.94, 4.99))
         f['dark'] = max(f['dark'], 0.12 * float(sstep(4.92, 5.03, tl)))
-        eb = env(tl, 4.79, 4.83, 4.92, 4.99)                  # Licht-Ausbruch überstrahlt den Körper
+        eb = env(tl, 4.74, 4.82, 4.92, 4.99)                  # Licht-Ausbruch überstrahlt den Körper
         if eb > 0:
             f['bloom'], f['bloom_r'] = 0.40 * eb, 0.30 + 0.25 * eb
     # Schläge: Glitch-Stoß auf jedem Schlag, leichter auf dem Halbschlag
@@ -997,6 +997,8 @@ class Renderer:
         self.prev_clean = None
         self.mosh = None
         self.cam_prev = None
+        self.last_out = None
+        self.fade = None
         self.last_shot = -1
         self.grain_r = np.random.default_rng(3)
         self.hot = {}
@@ -1099,6 +1101,9 @@ class Renderer:
             cp = self.cam_prev
         else:                                                   # erstes Bild des Shots: Bewegung aus dem Vorbild davor
             cp, _ = self.cam_full(t - 1.0 / FPS, shot, P)
+        if self.last_shot != k and self.last_out is not None:
+            stl = shot.start - shot.round * LOOP
+            self.fade = None if abs(stl - 3.0667) < 0.02 else dict(img=self.last_out, n=0)
         self.last_shot = k
         out = apply_camera(scene, cp, cam)
         self.cam_prev = cam
@@ -1164,10 +1169,24 @@ class Renderer:
             lay = f['bloom'] * (np.exp(-d ** 1.4) * 0.85 + 0.25 * np.exp(-d * 0.6))
             lay = cv2.resize(lay.astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR) * (1 - 0.5 * fm)
             out = 1 - (1 - np.clip(out, 0, 1)) * (1 - lay)
-        out = np.clip((out - 0.03) / 0.97, 0, None)                # Schwarz tiefer
+        out = np.clip((out - 0.04) / 0.96, 0, None)                # Schwarz tiefer
         if self.curve is not None:
             tgt = float(self.curve[min(n, len(self.curve) - 1)])
             out = match_brightness(out, fm, tgt)
+        if self.fade is not None:                                # Schnitt: altes Bild läuft vergrößert + verwischt aus
+            fd = self.fade
+            fd['n'] += 1
+            NF = 5
+            if fd['n'] > NF:
+                self.fade = None
+            else:
+                z = 1 + 0.035 * fd['n']
+                Mz = np.float32([[z, 0, W / 2 * (1 - z)], [0, z, H / 2 * (1 - z)]])
+                old = cv2.warpAffine(fd['img'], Mz, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                old = cv2.GaussianBlur(old, (0, 0), sigmaX=4 + 5 * fd['n'], sigmaY=1 + fd['n'])
+                wn = sstep(0.0, 1.0, fd['n'] / (NF + 1))
+                out = out * wn + old * (1 - wn)
+        self.last_out = out
         out = out + self.grain_r.normal(0, 0.010, (H, W)).astype(np.float32) * (0.3 + 0.7 * np.clip(out, 0, 1))
         return (tint(out) * 255 + 0.5).astype(np.uint8)
 
@@ -1224,7 +1243,7 @@ def main():
         cmd += ['-ss', '%.4f' % (n0 / FPS), '-t', '%.4f' % ((n1 - n0) / FPS), '-i', a.audio, '-map', '0:v', '-map', '1:a',
                 '-c:a', 'aac', '-b:a', '256k']
     cmd += ['-c:v', 'libx264', '-preset', 'slow', '-b:v', a.bitrate, '-maxrate', '40M', '-bufsize', '60M',
-            '-pix_fmt', 'yuv420p', '-profile:v', 'high', '-movflags', '+faststart', '-shortest', a.out]
+            '-pix_fmt', 'yuv420p', '-profile:v', 'high', '-movflags', '+faststart', a.out]
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     for m in range(max(0, n0 - 6), n0):
         R.frame(m)
