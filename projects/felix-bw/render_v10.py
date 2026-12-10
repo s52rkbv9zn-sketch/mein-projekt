@@ -343,7 +343,7 @@ def lights(shot, tl, t, face):
     back = np.zeros((HH, HW), np.float32)
     orbs, back_orbs = [], []
     rim_dir, rim = (0.0, -1.0), 1.0
-    bsrc = None
+    bsrc = rpos = None
     seed = 100 + shot.i
     if s == 'A':
         back += 0.40 * rays((HW * 0.5, -HH * 0.05), 90, 70, 6, HH * 0.7, t, seed) * (0.25 + 0.75 * sm)
@@ -353,14 +353,14 @@ def lights(shot, tl, t, face):
         P = (fx, fy - fh * 0.9)
         back += 1.15 * rays(P, -90, 200, 8, HH * 0.6, t, seed) * (0.3 + 0.7 * sm)
         back += 0.6 * blob(P, fh * 1.4) * (0.5 + 0.5 * sm)
-        rim_dir, rim = (0.0, -1.0), 1.15
+        rim_dir, rim, rpos = (0.0, -1.0), 1.15, P
     elif s == 'C':
         grow = sstep(1.165, 1.24, tl) * (1 - 0.35 * sstep(1.3, 1.85, tl))
         ox, oy = fx + fh * 1.05, fy + fh * 1.55
         orbs.append((ox, oy, fh * 0.20, 1.25 * grow))
         back += 0.4 * grow * blob((ox, oy), fh * 2.2) * (0.25 + 0.75 * sm)
         back += 0.25 * rays((ox, oy), -150, 120, 6, HH * 0.5, t, seed) * grow * (0.25 + 0.75 * sm)
-        rim_dir, rim = (1.0, -0.2), 1.0
+        rim_dir, rim, rpos = (1.0, -0.2), 1.0, (ox, oy)
     elif s == 'D':
         burst = env(tl, 2.30, 2.40, 2.45, 2.55)
         P = (fx - fh * 1.1, fy - fh * 0.6)
@@ -368,13 +368,13 @@ def lights(shot, tl, t, face):
         back += (0.15 + 0.5 * burst) * blob(P, fh * 1.4)
         if burst > 0:
             back_orbs.append((P[0], P[1], fh * 0.18, 1.1 * burst))
-        rim_dir, rim = (-0.6, -0.8), 1.0
+        rim_dir, rim, rpos = (-0.6, -0.8), 1.0, P
     elif s == 'E':
         P = (HW * 0.97, HH * 0.92)
         back += 0.9 * rays(P, -150, 60, 5, HH * 0.9, t, seed, (0.06, 0.13)) * (0.25 + 0.75 * sm)
         back += 0.55 * blob(P, HW * 0.22) * (0.3 + 0.7 * sm)
         back += 0.12 * sm * sstep(HW * 0.4, HW, _XX)
-        rim_dir, rim = (1.0, 0.4), 1.1
+        rim_dir, rim, rpos = (1.0, 0.4), 1.1, P
     elif s == 'F':
         g = 0.55 * sstep(3.30, 3.48, tl) + 0.45 * sstep(3.48, 3.93, tl) ** 1.3
         if shot.round == 1:                                       # Runde 2: Blitz größer und früher (Vorlage)
@@ -383,8 +383,9 @@ def lights(shot, tl, t, face):
         r = fh * (0.12 + 0.30 * g ** 1.5)
         orbs.append((ox, oy, r, 0.6 + 0.6 * g))
         back += (0.25 + 0.35 * g) * blob((ox, oy), fh * (1.3 + 1.4 * g)) * (0.3 + 0.7 * sm)
+        back += 0.30 * sm * blob((ox, oy - fh * 1.5), fh * 7, 1.5)   # Rauch links/rechts angestrahlt
         bsrc = (ox, oy)
-        rim_dir, rim = (0.1, 1.0), 0.9
+        rim_dir, rim, rpos = (0.1, 1.0), 0.9, (ox, oy)
     elif s == 'F2':
         d = 1 - sstep(3.95, 4.30, tl)
         P = (HW * 0.80, HH * 0.36)
@@ -392,7 +393,7 @@ def lights(shot, tl, t, face):
         back += 0.35 * rays(P, 180, 90, 6, HH * 0.6, t, seed) * (0.3 + 0.7 * sm)
         back_orbs.append((P[0], P[1], fh * 0.16, 0.5 + 0.6 * d))
         bsrc = P
-        rim_dir, rim = (1.0, -0.3), 1.1
+        rim_dir, rim, rpos = (1.0, -0.3), 1.1, P
     elif s == 'G':
         P = (HW * 0.08, HH * 0.05)
         back += 0.30 * blob(P, HW * 0.25, 1.5) * (0.3 + 0.7 * sm)
@@ -400,15 +401,14 @@ def lights(shot, tl, t, face):
         if shot.round == 1:                                       # Schluss: Strahlen-Ausbruch aus dem Körper
             burst = env(tl, 4.80, 4.84, 4.90, 4.96)
             if burst > 0:
-                Pb = (fx - fh * 0.3, fy + fh * 1.9)
+                Pb = (fx - fh * 1.0, fy + fh * 2.0)
                 back += 1.3 * burst * rays(Pb, 120, 170, 11, HH * 0.9, t, seed + 3, (0.03, 0.08)) * (0.4 + 0.6 * sm)
-                back += 0.5 * burst * blob(Pb, fh * 1.2)
         shaft = env(tl, 5.05, 5.10, 5.17, 5.19)
         if shaft > 0:
             back += 1.3 * shaft * rays((HW * 0.95, -HH * 0.05), 150, 6, 2, HH * 1.6, t, seed + 7, (0.03, 0.05))
-        rim_dir, rim = (-1.0, -0.4), 1.05
+        rim_dir, rim, rpos = (-1.0, -0.4), 0.9, P
     back += 0.008 * sm                                            # Grunddunst (wenig: Schwarz bleibt schwarz)
-    return back, orbs, back_orbs, rim_dir, rim, bsrc
+    return back, orbs, back_orbs, rim_dir, rim, bsrc, rpos
 
 
 def orb_layer(orbs, rmax=1e9, core=True, rcore=1e9):
@@ -482,7 +482,7 @@ def scene_frame(shot, t, ghost=0.0):
     fh = shot.fh * s
     fm = face_mask((HS, WS), tx, ty, fh)
     tl = t - shot.round * LOOP
-    back, orbs, back_orbs, rim_dir, rim_k, bsrc = lights(shot, tl, t, (tx, ty, fh))
+    back, orbs, back_orbs, rim_dir, rim_k, bsrc, info_rp = lights(shot, tl, t, (tx, ty, fh))
 
     # --- Felix: Tonwerte, Pulli-Falten, Lichter, Schärfe, Kantenlicht
     y = np.clip((g - LOOK['black']) / (LOOK['white'] - LOOK['black']), 0, 1) ** LOOK['gamma']
@@ -502,7 +502,7 @@ def scene_frame(shot, t, ghost=0.0):
     # Kantenlicht: innerer Randstreifen, stärker auf der Seite zur Lichtquelle
     small = cv2.resize(a, (HW, HH), interpolation=cv2.INTER_AREA)
     wide = cv2.GaussianBlur(small, (0, 0), 7)
-    band = np.clip((small - cv2.GaussianBlur(small, (0, 0), 6)) * 2.6, 0, 1)
+    band = np.clip((small - cv2.GaussianBlur(small, (0, 0), 10)) * 1.8, 0, 1)
     gx = cv2.Sobel(wide, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(wide, cv2.CV_32F, 0, 1, ksize=3)
     nn = np.sqrt(gx * gx + gy * gy) + 1e-4
@@ -510,6 +510,9 @@ def scene_frame(shot, t, ghost=0.0):
     L /= np.linalg.norm(L) + 1e-6
     dirk = np.clip((-gx * L[0] - gy * L[1]) / nn, 0, 1) ** 1.3
     rim = band * dirk
+    if info_rp is not None:                                       # nur nahe der Lichtquelle (kein Umriss)
+        dl = np.hypot(_XX - info_rp[0], _YY - info_rp[1])
+        rim = rim * np.clip(1.3 * np.exp(-(dl / (0.75 * HW)) ** 1.5), 0, 1)
     band2 = np.clip((small - cv2.GaussianBlur(small, (0, 0), 22)) * 1.6, 0, 1)
     rim = rim + 0.30 * band2 * dirk * (1 - sstep(0.35, 0.7, cv2.resize(y, (HW, HH))))
     rim = cv2.resize(rim, (WS, HS), interpolation=cv2.INTER_LINEAR)
@@ -591,10 +594,10 @@ class Glitter:
                 if sz > 1:
                     tmp = cv2.dilate(tmp, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (sz * 2 - 1, sz * 2 - 1)))
                 lay += tmp
-        lay = cv2.GaussianBlur(lay, (0, 0), 0.9) * 2.2                  # Punkte weich (nicht nadelscharf)
+        lay = cv2.GaussianBlur(lay, (0, 0), 1.6) * 3.5                  # Punkte weich (nicht nadelscharf)
         # flüssig helle Stellen (dichter Glitzer verschmilzt)
-        liq = sstep(0.62, 0.95, cv2.GaussianBlur(dens, (0, 0), 3)) * k * (0.5 + 0.5 * bu)
-        lay += liq * 0.5
+        liq = sstep(0.40, 0.85, cv2.GaussianBlur(dens, (0, 0), 4)) * k * (0.5 + 0.5 * bu)
+        lay += liq * 0.8
         # Klumpen
         ci = np.arange(0, len(X), 80)
         cp = dens[Y[ci], X[ci]]
@@ -612,12 +615,12 @@ class Glitter:
             nx, ny = -gx[ey, ex] / nn[ey, ex], -gy[ey, ex] / nn[ey, ex]
             sp = self.r.uniform(1.5, 9, m)
             vx = vel[0] * self.r.uniform(0.6, 1.4, m) + nx * sp + self.r.normal(0, 1.5, m)
-            vy = vel[1] * self.r.uniform(0.6, 1.4, m) + ny * sp - self.r.uniform(0.5, 3, m) - fly * self.r.uniform(12, 30, m)
+            vy = vel[1] * self.r.uniform(0.6, 1.4, m) + ny * sp - self.r.uniform(0.5, 3, m) - fly * self.r.uniform(20, 45, m)
             new = np.stack([ex, ey, vx, vy, self.r.uniform(6, 22, m), self.r.uniform(0.7, 1.6, m)], 1).astype(np.float32)
             self.parts = np.concatenate([self.parts, new])
         P = self.parts
         if fly > 0:
-            P[:, 3] -= fly * 2.5
+            P[:, 3] -= fly * 4.0
         P[:, 0] += P[:, 2]
         P[:, 1] += P[:, 3]
         P[:, 2] *= 0.96
@@ -629,7 +632,7 @@ class Glitter:
         np.add.at(pl, (P[:, 1].astype(int), P[:, 0].astype(int)), P[:, 5] * np.clip(P[:, 4] / 8, 0, 1))
         lay += cv2.GaussianBlur(pl, (0, 0), 1.0) * 3.0
         lay = lay * (1 - fm)
-        glow = cv2.GaussianBlur(lay, (0, 0), 3) * 1.2 + cv2.GaussianBlur(lay, (0, 0), 14) * 1.0
+        glow = cv2.GaussianBlur(lay, (0, 0), 4) * 1.4 + cv2.GaussianBlur(lay, (0, 0), 16) * 1.2
         return img + lay + glow
 
 
@@ -885,7 +888,7 @@ def fx_at(t, shot):
         f['bloom'] = 0.32 * env(tl, 3.78, 3.925, 3.95, 4.16)
         f['bloom_r'] = 0.22 + 0.30 * env(tl, 3.78, 3.925, 3.95, 4.16)
     else:                                                   # Runde 2: größer und früher (8,92 s)
-        f['bloom'] = 0.85 * env(tl, 3.70, 3.84, 3.925, 4.18)
+        f['bloom'] = 0.72 * env(tl, 3.72, 3.86, 3.925, 4.16)
         f['bloom_r'] = 0.25 + 0.42 * env(tl, 3.70, 3.84, 3.925, 4.18)
     if shot.slot == 'F2':
         f['dexp'] = 0.45 * env(tl, 3.92, 3.933, 3.96, 4.12)
@@ -910,7 +913,7 @@ def fx_at(t, shot):
         if e > 0:
             f['dirblur'] = (150 * e, -25.0)
         f['mosh'] = max(f['mosh'], env(tl, 4.86, 4.89, 4.94, 4.99))
-        f['dark'] = max(f['dark'], 0.55 * float(sstep(4.92, 5.03, tl)))
+        f['dark'] = max(f['dark'], 0.30 * float(sstep(4.92, 5.03, tl)))
     # Schläge: Glitch-Stoß auf jedem Schlag, leichter auf dem Halbschlag
     for b in BEATS:
         d = t - b
@@ -1126,6 +1129,8 @@ class Renderer:
             out = pixel_strips(out, f['strips'], fm, rng, f['strip_region'])
         if f['tears'] > 0.15:
             out = tears(out, f['tears'], fm, rng)
+        if f['mosh'] > 0.02 or f['vstrips'] > 0 or max(f['smear'], f['strips'], f['tears']) > 0.15:   # Glitch-Kanten weich
+            out = clean + cv2.GaussianBlur(out - clean, (0, 0), 1.4)
         if f['zoomblur'] > 0:
             out = zoom_blur(out, f['zoomblur'], (fxo, fyo))
         if f['dirblur'][0] > 1:
