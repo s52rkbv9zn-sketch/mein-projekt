@@ -229,9 +229,10 @@ def camera(t, shot):
     hx, hy, hr, hz = handheld(t, 7)
     dx = drift_x + hx
     dy = drift_y + hy
-    e = math.exp(-max(t - shot.start, 0.0) / 0.28)                # nach dem Schnitt: Kamera schwingt aus (Vorlage)
-    z += 0.07 * e
-    dx += (1 if shot.i % 2 else -1) * 55 * e
+    drop = shot.slot == 'F'                                       # nach dem Drop schwingt die Kamera stärker und länger aus
+    e = math.exp(-max(t - shot.start, 0.0) / (0.40 if drop else 0.28))   # nach dem Schnitt: Kamera schwingt aus (Vorlage)
+    z += (0.10 if drop else 0.07) * e
+    dx += (1 if shot.i % 2 else -1) * (110 if drop else 55) * e
     dy += (1 if shot.i % 3 else -1) * 18 * e
     rot += hr
     z += hz
@@ -916,7 +917,7 @@ def dir_blur(img, length, angle, n=11):
 ZTRANS = [
     dict(cut=1.9000, pre=0.06, zp=0.06, sp=8, dp=0.00, z0=1.12, s0=10, dur=0.13, dx0=-0.02),
     dict(cut=2.5333, pre=0.12, zp=0.26, sp=24, dp=0.00, z0=1.45, s0=30, dur=0.16, dx0=0.07, xin=0.65),
-    dict(cut=3.0667, pre=0.10, zp=1.30, sp=70, dp=0.92, z0=2.60, s0=75, dur=0.27, dx0=0.10),            # Drop
+    dict(cut=3.0667, pre=0.10, zp=1.30, sp=70, dp=0.92, z0=2.60, s0=75, dur=0.22, dx0=0.10),            # Drop
     dict(cut=4.4000, pre=0.10, zp=0.12, sp=10, dp=0.20, z0=1.15, s0=10, dur=0.15, dx0=-0.03),       # Glitzer: Vorlage scharf
     dict(cut=5.1833, pre=0.10, zp=0.12, sp=22, dp=0.00, z0=1.25, s0=22, dur=0.16, dx0=0.03),
 ]
@@ -942,6 +943,9 @@ def ztrans(t, shot):
             r['zx'] = 1 + (tr['z0'] - 1) * zshape(u)
             r['sig'] = tr['s0'] * max(0.0, 1 - u) ** 1.8
             r['dx'] = tr['dx0'] * W * max(0.0, 1 - u) ** 2
+            if tr['dp'] > 0.5:                                     # Drop: Bild springt Bild für Bild waagerecht (Vorlage)
+                kf = int(round((tl - c) * FPS))
+                r['dx'] += (1 if kf % 2 else -1) * 0.05 * W * max(0.0, 1 - u) ** 0.7
             r['active'] = True
         if abs(en - c) < 0.02 and c - tr['pre'] <= tl < c + 1.5 / FPS:      # alter Shot: zoomt verwischt hinein
             v = min(1.0, (tl - (c - tr['pre'])) / tr['pre'])
@@ -960,7 +964,7 @@ TRW = [(0.53, 11, 0.0, None, None), (1.20, 5, 0.0, None, None), (2.42, 9, 1.0, (
        (8.19, 19, 1.0, (4, 13), None), (8.92, 13, 0.45, (0, 6), (0.0, 0.5, 0.6, 1.0)), (9.51, 14, 0.0, None, None),
        (9.91, 15, 0.0, None, None)]
 # zusätzliche waagerechte Unschärfe (sigma Ausgabepixel) je Übergang
-TBLUR = {0.53: 7, 1.20: 3, 3.87: 5, 5.16: 4, 5.71: 7, 6.38: 3, 8.92: 6, 9.91: 4}
+TBLUR = {0.53: 3.5, 1.20: 1.5, 3.87: 2.5, 5.16: 2, 5.71: 3.5, 6.38: 1.5, 8.92: 2.5, 9.91: 2}
 # überbelichtete, waagerecht verwischte Körperteile in diesen Übergängen (Vorlage: fast weiß vor tiefem Schwarz)
 HOT = {0.53: 0.6, 2.42: 1.0, 3.01: 1.0, 5.16: 0.8, 5.71: 0.6, 7.60: 1.0, 8.19: 1.0}
 
@@ -1002,7 +1006,7 @@ def fx_at(t, shot):
     # 1,2 s: Doppelbelichtung (alter Shot scheint durch), leichte Zoom-Unschärfe – kein Blitz
     f['zoomblur'] = max(f['zoomblur'], 0.10 * env(tl, 1.12, 1.167, 1.18, 1.26))
     if shot.slot == 'C':
-        f['dexp'] = 0.85 * env(tl, 1.15, 1.167, 1.19, 1.27)
+        f['dexp'] = 0.60 * env(tl, 1.14, 1.167, 1.20, 1.31)
     # v11: Block-Datamosh nur in den 14 Übergängen der Vorlage (TRW), kein Glitch in ruhigen Shots
     f['mosh'], f['strip_region'], f['trq'], f['tra'], f['tblur'] = trans_glitch(t)
     if 3.0 <= tl < 3.32:
@@ -1085,6 +1089,23 @@ def ref_quant(path, cache):
     return Q
 
 
+def ref_diff(path, cache):
+    """Bildänderung der Vorlage je Bild (160x100 grau, ohne rechte 20 %, mittlere absolute Differenz 0..255)"""
+    cf = os.path.join(cache, 'refdiff.npy')
+    if os.path.exists(cf):
+        return np.load(cf)
+    pr = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0',
+                         path], capture_output=True, text=True).stdout.strip().split(',')
+    w, h = int(pr[0]), int(pr[1])
+    cw = int(w * 0.8) // 2 * 2
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-vf', 'fps=60,crop=%d:%d:0:0,scale=160:100:flags=area,format=gray' % (cw, h),
+                          '-f', 'rawvideo', '-'], capture_output=True).stdout
+    fr = np.frombuffer(raw, np.uint8).reshape(-1, 100, 160).astype(np.float32)
+    d = np.concatenate([[0.0], np.abs(np.diff(fr, axis=0)).mean(axis=(1, 2))]).astype(np.float32)
+    np.save(cf, d)
+    return d
+
+
 def match_hist(out, fm, qref, qprev=None, strength=0.85):
     """Tonwerte wie die Vorlage: Rang im eigenen Bild -> Wert der Vorlage (außerhalb des Gesichts).
     Damit stimmen Schwarzanteil, Mittelgrau und Spitzlichter je Bild mit der Vorlage überein."""
@@ -1130,7 +1151,7 @@ def match_brightness(out, fm, target, w=0.95, cap=0.36):
 
 
 class Renderer:
-    def __init__(self, shots, cache, curve=None, qref=None):
+    def __init__(self, shots, cache, curve=None, qref=None, refd=None):
         self.shots, self.cache = shots, cache
         self.glitter = Glitter(5)
         self.prev_clean = None
@@ -1142,6 +1163,8 @@ class Renderer:
         self.fade = None
         self.last_shot = -1
         self.last_shot_q = -1
+        self.refd = refd
+        self.prev_final = None
         self.grain_r = np.random.default_rng(3)
         self.hot = {}
         self.cent = None
@@ -1156,11 +1179,11 @@ class Renderer:
             from scipy.ndimage import median_filter
             Q = median_filter(qref, size=(5, 1), mode='nearest')
             c = 80 / 255.0                                       # Mittelgrau (40–120) etwas zu den Enden schieben
-            Q = np.clip(Q + 0.30 * (Q - c) * np.exp(-((Q - c) / 0.13) ** 2), 0, 1)
+            Q = np.clip(Q + 0.38 * (Q - c) * np.exp(-((Q - c) / 0.13) ** 2), 0, 1)
             for i in range(len(Q)):                             # kein Blitz außerhalb der zwei Schluss-Flashes
                 tt = i / FPS
-                if 9.95 <= tt < 10.10:
-                    Q[i] = np.clip(Q[i] * 1.06, 0, 1)
+                if 9.975 <= tt < 10.09:
+                    Q[i] = np.clip(Q[i] * 1.08, 0, 1)
                 if not any(a <= tt < b for a, b in FLASH_OK):
                     m = float(Q[i].mean())
                     if m > 0.25:
@@ -1199,7 +1222,7 @@ class Renderer:
         f = fx_at(t, shot)
         cam = camera(t, shot)
         if f['slide'] > 0:
-            cam[3] -= 0.6 * H * f['slide']
+            cam[3] -= 0.38 * H * f['slide']
         tr = ztrans(t, shot)
         if tr['active']:
             Mb = cam_matrix(cam)
@@ -1261,7 +1284,8 @@ class Renderer:
             cp, _ = self.cam_full(t - 1.0 / FPS, shot, P)
         if self.last_shot != k and self.last_out is not None:
             stl = shot.start - shot.round * LOOP
-            self.fade = None if abs(stl - 3.0667) < 0.02 else dict(img=self.last_pre, n=0)
+            self.fade = None if abs(stl - 3.0667) < 0.02 else dict(img=self.last_pre, n=0,
+                                                                   nf=9 if min(abs(stl - 1.1667), abs(stl - 1.9)) < 0.02 else 5)
         self.last_shot = k
         out = apply_camera(scene, cp, cam)
         self.cam_prev = cam
@@ -1278,7 +1302,7 @@ class Renderer:
             scr = 1 - (1 - np.clip(out, 0, 1)) * (1 - tr['xin'] * np.clip(o2, 0, 1))
             out = scr * (1 - fm) + out * fm
         if f['slide'] > 0.02:                                     # senkrechte Wischunschärfe beim Hereinfallen
-            vel = 0.6 * H * 3 * (1 - f['slide']) ** 0.67 * (1 / 0.11) / FPS * 0.5
+            vel = 0.38 * H * 3 * (1 - f['slide']) ** 0.67 * (1 / 0.11) / FPS * 0.5
             out = dir_blur(out, min(140, vel + 40 * f['slide']), 90.0)
         if f['mirror'] > 0:
             mir = np.maximum(out, out[:, ::-1])
@@ -1356,7 +1380,7 @@ class Renderer:
         if self.fade is not None:                                # Schnitt (vor dem Tonwert-Abgleich, sonst Grauschleier): altes Bild läuft vergrößert + verwischt aus
             fd = self.fade
             fd['n'] += 1
-            NF = 5
+            NF = fd.get('nf', 5)
             if fd['n'] > NF:
                 self.fade = None
             else:
@@ -1379,9 +1403,33 @@ class Renderer:
             tgt = float(self.curve[min(n, len(self.curve) - 1)])
             out = match_brightness(out, fm, tgt)
         # Schärfe wie v9 (der stärkere Kamerazoom macht weicher): leicht nachschärfen, Gesicht kaum
-        out = out + (1.0 - out) * 0.65 * sstep(0.84, 0.97, out) * (1 - fm)          # Spitzlichter ausbrennen (Vorlage)
-        sk = (0.95 - 0.55 * fm) * (1 - 0.9 * f['tra'])              # v11: schärfer, Übergänge nicht
+        out = out + (1.0 - out) * 0.65 * (1 - 0.3 * f['tra']) * sstep(0.84, 0.97, out) * (1 - fm)   # Spitzlichter ausbrennen
+        sk = (0.75 - 0.45 * fm) * (1 - 0.6 * f['tra'])              # v11: schärfer, Übergänge nicht
         out = out + (out - cv2.GaussianBlur(out, (0, 0), 1.3)) * sk
+        if dark > 0.3:
+            q4 = cv2.resize(np.clip(clean, 0, 1.2), (W // 4, H // 4), interpolation=cv2.INTER_AREA)
+            prof = np.sort(q4, axis=1)[:, -max(4, W // 40):].mean(axis=1)           # hellste Stellen je Zeile
+            prof = cv2.GaussianBlur(prof[:, None], (0, 0), 3)[:, 0]
+            prof = prof / (prof.max() + 1e-4)
+            xx = np.arange(W // 4, dtype=np.float32)[None] / (W // 4)
+            band = sstep(0.80, 0.985, xx) if (n // 9) % 2 else sstep(0.80, 0.985, 1 - xx)
+            streak = cv2.resize((prof[:, None] * band).astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR)
+            m = float(cv2.resize(np.clip(out, 0, 1), (160, 100), interpolation=cv2.INTER_AREA).mean())
+            sm_ = float(cv2.resize(streak, (160, 100), interpolation=cv2.INTER_AREA).mean())
+            want = 5.5 / 255
+            if m < want and sm_ > 1e-4:
+                out = out + streak * (1 - fm) * min(1.2 / max(float(streak.max()), 1e-3), (want - m) / sm_)
+        if self.refd is not None and self.prev_final is not None:
+            rd = float(self.refd[min(n, len(self.refd) - 1)])
+            if rd <= 12.0:                                         # Vorlage ruhig: unser Sprung höchstens Vorlage + 2 (weich nachziehen)
+                cur_s = cv2.resize(np.clip(out, 0, 1), (160, 100), interpolation=cv2.INTER_AREA)
+                prv_s = cv2.resize(np.clip(self.prev_final, 0, 1), (160, 100), interpolation=cv2.INTER_AREA)
+                dd = float(np.abs(cur_s - prv_s).mean()) * 255
+                lim = max(11.5, rd + 2.0)
+                if dd > lim:
+                    al = lim / dd
+                    out = self.prev_final + (out - self.prev_final) * al
+        self.prev_final = out
         self.last_out = out
         self.last_body = (Mc, a)
         out = out + self.grain_r.normal(0, 0.010, (H, W)).astype(np.float32) * (0.3 + 0.7 * np.clip(out, 0, 1))
@@ -1408,7 +1456,8 @@ def main():
     shots = load_shots(a.project, a.faces)
     curve = ref_curve(a.ref_curve, a.cache) if a.ref_curve else None
     qref = ref_quant(a.ref_curve, a.cache) if a.ref_curve else None
-    R = Renderer(shots, a.cache, curve, qref)
+    refd = ref_diff(a.ref_curve, a.cache) if a.ref_curve else None
+    R = Renderer(shots, a.cache, curve, qref, refd)
     if a.prep:
         for s in shots:
             s.load(a.cache)

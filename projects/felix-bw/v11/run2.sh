@@ -1,0 +1,5 @@
+#!/bin/bash
+# run2.sh NAME T0 T1 : Teststück rendern + messen
+cd /tmp/claude-0/-home-user-mein-projekt/76d9ce0a-98dc-58e6-a780-8724a9822ba8/scratchpad/v11
+STAREDIT_RVM=/tmp/claude-0/-home-user-mein-projekt/76d9ce0a-98dc-58e6-a780-8724a9822ba8/scratchpad/models_rvm/rvm_resnet50_fp32.onnx python3 /home/user/mein-projekt/projects/felix-bw/render_v11.py /tmp/claude-0/-home-user-mein-projekt/76d9ce0a-98dc-58e6-a780-8724a9822ba8/scratchpad/staredit_lib/projects/paa463625 /tmp/claude-0/-home-user-mein-projekt/76d9ce0a-98dc-58e6-a780-8724a9822ba8/scratchpad/felixedit/clips120_v4/faces.json out/$1.mp4 --cache /tmp/claude-0/-home-user-mein-projekt/76d9ce0a-98dc-58e6-a780-8724a9822ba8/scratchpad/v9/cache --ref-curve /tmp/claude-0/-home-user-mein-projekt/76d9ce0a-98dc-58e6-a780-8724a9822ba8/scratchpad/felixedit/vorlage_clean.mp4 --audio /tmp/claude-0/-home-user-mein-projekt/76d9ce0a-98dc-58e6-a780-8724a9822ba8/scratchpad/v9/out/felix_bw_v9.mp4 --t0 $2 --t1 $3 > $1.log 2>&1
+python3 stats.py out/$1.mp4 s_$1.npy 2>/dev/null && echo "MESS $1 fertig" >> $1.log
