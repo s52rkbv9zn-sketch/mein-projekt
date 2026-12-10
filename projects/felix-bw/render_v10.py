@@ -204,7 +204,7 @@ def load_shots(proj_dir, faces_path):
 
 # ------------------------------------------------------------------------------------------------ Kamera
 # Schwenk je Szene am Shot-Ende (Ausgabepixel); startet bei 0, wächst mit dem Zoom (Rand bleibt im Bild)
-DRIFT = dict(A=(40, 50), B=(-60, 80), C=(70, 60), D=(-70, -50), E=(60, 70), F=(-50, 60), F2=(60, -50), G=(-60, -70))
+DRIFT = dict(A=(60, 75), B=(-90, 115), C=(105, 90), D=(-105, -75), E=(90, 105), F=(-75, 95), F2=(90, -75), G=(-90, -105))
 
 
 def handheld(t, seed):
@@ -222,7 +222,7 @@ def camera(t, shot):
     """Grund-Kamera: Zoom, Drehung (Grad), Verschiebung (Ausgabepixel). Übergangs-Zoom kommt in Renderer.frame dazu."""
     u = (t - shot.start) / max(shot.dur, 1e-3)
     uu = min(max(u, 0.0), 1.15)
-    z = 1.08 + 0.15 * uu ** 1.4                                   # stetiges Heranfahren, zum Schnitt schneller
+    z = 1.12 + 0.15 * uu ** 1.4                                   # stetiges Heranfahren, zum Schnitt schneller
     rot = (1 if shot.i % 2 else -1) * (-0.5 + 1.0 * uu)
     ex, ey = DRIFT[shot.slot]                                     # Schwenk je Szene (Vorlage: 5–10 px je Bild)
     drift_x, drift_y = ex * uu ** 1.25, ey * uu ** 1.25
@@ -343,7 +343,7 @@ def lights(shot, tl, t, face):
     back = np.zeros((HH, HW), np.float32)
     orbs, back_orbs = [], []
     rim_dir, rim = (0.0, -1.0), 1.0
-    bsrc = rpos = None
+    bsrc = rpos = front = None
     seed = 100 + shot.i
     if s == 'A':
         back += 0.40 * rays((HW * 0.5, -HH * 0.05), 90, 70, 6, HH * 0.7, t, seed) * (0.25 + 0.75 * sm)
@@ -402,13 +402,16 @@ def lights(shot, tl, t, face):
             burst = env(tl, 4.80, 4.84, 4.90, 4.96)
             if burst > 0:
                 Pb = (fx - fh * 1.0, fy + fh * 2.0)
-                back += 1.3 * burst * rays(Pb, 120, 170, 11, HH * 0.9, t, seed + 3, (0.03, 0.08)) * (0.4 + 0.6 * sm)
+                rb = rays(Pb, 120, 170, 11, HH * 0.9, t, seed + 3, (0.04, 0.11))
+                back += 2.4 * burst * rb * (0.5 + 0.5 * sm)
+                back += 0.6 * burst * blob(Pb, fh * 1.0)
+                front = 0.9 * burst * rb
         shaft = env(tl, 5.05, 5.10, 5.17, 5.19)
         if shaft > 0:
             back += 1.3 * shaft * rays((HW * 0.95, -HH * 0.05), 150, 6, 2, HH * 1.6, t, seed + 7, (0.03, 0.05))
         rim_dir, rim, rpos = (-1.0, -0.4), 0.9, P
     back += 0.008 * sm                                            # Grunddunst (wenig: Schwarz bleibt schwarz)
-    return back, orbs, back_orbs, rim_dir, rim, bsrc, rpos
+    return back, orbs, back_orbs, rim_dir, rim, bsrc, rpos, front
 
 
 def orb_layer(orbs, rmax=1e9, core=True, rcore=1e9):
@@ -482,7 +485,7 @@ def scene_frame(shot, t, ghost=0.0):
     fh = shot.fh * s
     fm = face_mask((HS, WS), tx, ty, fh)
     tl = t - shot.round * LOOP
-    back, orbs, back_orbs, rim_dir, rim_k, bsrc, info_rp = lights(shot, tl, t, (tx, ty, fh))
+    back, orbs, back_orbs, rim_dir, rim_k, bsrc, info_rp, front = lights(shot, tl, t, (tx, ty, fh))
 
     # --- Felix: Tonwerte, Pulli-Falten, Lichter, Schärfe, Kantenlicht
     y = np.clip((g - LOOK['black']) / (LOOK['white'] - LOOK['black']), 0, 1) ** LOOK['gamma']
@@ -538,6 +541,8 @@ def scene_frame(shot, t, ghost=0.0):
     if fo is not None:                                       # Orbs vorn, aber nie über dem Gesicht
         img = img + fo * (1 - 0.8 * face_mask((HS, WS), tx, ty, fh, 1.2) * a)
     img = img + 0.12 * cv2.resize(back, (WS, HS)) * a          # Dunst vor Felix (schwach)
+    if front is not None:                                    # Strahlen brechen durch den Körper (nicht übers Gesicht)
+        img = img + cv2.resize(front, (WS, HS)) * a * (1 - face_mask((HS, WS), tx, ty, fh, 1.3))
     info = dict(bsrc=None if bsrc is None else (bsrc[0] * 2, bsrc[1] * 2))
     return img, a, (tx, ty, fh), info
 
@@ -568,7 +573,7 @@ class Glitter:
         ins = cv2.resize(ins4, (w, h))
         inside = cv2.resize((a4 > 0.3).astype(np.float32), (w, h))
         bu = float(np.clip(build, 0, 1))
-        depth = 5 + 0.075 * w * bu ** 1.2                        # erst dünn an der Kontur, dann tiefer in den Körper
+        depth = 5 + 0.15 * w * bu ** 1.2                        # erst dünn an der Kontur, dann tiefer in den Körper
         dens = np.exp(-(ins / depth) ** 1.6) * inside * (0.35 + 0.65 * sstep(0.0, 3 + 0.3 * depth, ins))   # Maximum etwas innen
         ox = int(t * 30) % (SMOKE_A.shape[1] - w // 2)
         patch = cv2.resize(SMOKE_A[:h // 2, ox:ox + w // 2], (w, h))
@@ -596,8 +601,8 @@ class Glitter:
                 lay += tmp
         lay = cv2.GaussianBlur(lay, (0, 0), 1.6) * 3.5                  # Punkte weich (nicht nadelscharf)
         # flüssig helle Stellen (dichter Glitzer verschmilzt)
-        liq = sstep(0.40, 0.85, cv2.GaussianBlur(dens, (0, 0), 4)) * k * (0.5 + 0.5 * bu)
-        lay += liq * 0.8
+        liq = sstep(0.22, 0.70, cv2.GaussianBlur(dens, (0, 0), 6)) * k * bu
+        lay += liq * 1.0
         # Klumpen
         ci = np.arange(0, len(X), 80)
         cp = dens[Y[ci], X[ci]]
@@ -609,11 +614,11 @@ class Glitter:
         edge = (ins > 2) & (ins < 6 + 30 * bu) & (dens > 0.05)
         ys, xs = np.nonzero(edge)
         if len(xs):
-            m = int((180 + 320 * bu) * k)
+            m = int((120 + 220 * bu) * k)
             j = self.r.integers(0, len(xs), m)
             ex, ey = xs[j], ys[j]
             nx, ny = -gx[ey, ex] / nn[ey, ex], -gy[ey, ex] / nn[ey, ex]
-            sp = self.r.uniform(1.5, 9, m)
+            sp = self.r.uniform(0.5, 4, m)
             vx = vel[0] * self.r.uniform(0.6, 1.4, m) + nx * sp + self.r.normal(0, 1.5, m)
             vy = vel[1] * self.r.uniform(0.6, 1.4, m) + ny * sp - self.r.uniform(0.5, 3, m) - fly * self.r.uniform(20, 45, m)
             new = np.stack([ex, ey, vx, vy, self.r.uniform(6, 22, m), self.r.uniform(0.7, 1.6, m)], 1).astype(np.float32)
@@ -888,7 +893,7 @@ def fx_at(t, shot):
         f['bloom'] = 0.32 * env(tl, 3.78, 3.925, 3.95, 4.16)
         f['bloom_r'] = 0.22 + 0.30 * env(tl, 3.78, 3.925, 3.95, 4.16)
     else:                                                   # Runde 2: größer und früher (8,92 s)
-        f['bloom'] = 0.72 * env(tl, 3.72, 3.86, 3.925, 4.16)
+        f['bloom'] = 0.62 * env(tl, 3.72, 3.86, 3.925, 4.12)
         f['bloom_r'] = 0.25 + 0.42 * env(tl, 3.70, 3.84, 3.925, 4.18)
     if shot.slot == 'F2':
         f['dexp'] = 0.45 * env(tl, 3.92, 3.933, 3.96, 4.12)
@@ -913,7 +918,7 @@ def fx_at(t, shot):
         if e > 0:
             f['dirblur'] = (150 * e, -25.0)
         f['mosh'] = max(f['mosh'], env(tl, 4.86, 4.89, 4.94, 4.99))
-        f['dark'] = max(f['dark'], 0.30 * float(sstep(4.92, 5.03, tl)))
+        f['dark'] = max(f['dark'], 0.12 * float(sstep(4.92, 5.03, tl)))
     # Schläge: Glitch-Stoß auf jedem Schlag, leichter auf dem Halbschlag
     for b in BEATS:
         d = t - b
