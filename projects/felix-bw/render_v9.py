@@ -359,9 +359,9 @@ def lights(shot, tl, t, face):
         back += 0.12 * sm * sstep(HW * 0.4, HW, _XX)
         rim_dir, rim = (1.0, 0.4), 1.1
     elif s == 'F':
-        g = sstep(3.25, 3.93, tl) ** 1.3
+        g = 0.55 * sstep(3.30, 3.48, tl) + 0.45 * sstep(3.48, 3.93, tl) ** 1.3
         if shot.round == 1:                                       # Runde 2: Blitz größer und früher (Vorlage)
-            g = sstep(3.25, 3.90, tl) ** 1.1
+            g = 0.6 * sstep(3.28, 3.45, tl) + 0.4 * sstep(3.45, 3.90, tl) ** 1.1
         ox, oy = fx + fh * 0.15, fy + fh * 2.3
         r = fh * (0.14 + 0.45 * g ** 1.5)
         orbs.append((ox, oy, r, 0.45 + 1.4 * g))
@@ -466,7 +466,7 @@ def scene_frame(shot, t, ghost=0.0):
     y = y + (c - y) * LOOK['clahe'] * wd * (1 - fm)
     y = LUT[np.clip((y * 1023 + 0.5).astype(np.int32), 0, 1023)]
     y = y + sstep(0.5, 0.85, y) * LOOK['hi_boost'] * (1 - fm)
-    y = np.where(y > 0.84, 0.84 + 0.16 * (1 - np.exp(-(y - 0.84) / 0.16)), y)
+    y = np.where(y > 0.80, 0.80 + 0.14 * (1 - np.exp(-(y - 0.80) / 0.14)), y)   # Hände behalten Form
     det = g - cv2.GaussianBlur(g, (0, 0), 3.0)
     y = y + det * 1.6 * sstep(0.7, 0.95, y) * (1 - fm)          # Zeichnung in hellen Stellen (Hände)
     bl = cv2.GaussianBlur(y, (0, 0), 1.3)
@@ -534,11 +534,11 @@ class Glitter:
         q = 4
         ins = cv2.distanceTransform((cv2.resize(a, (w // q, h // q)) > 0.5).astype(np.uint8), cv2.DIST_L2, 3) * q
         ins = cv2.resize(ins, (w, h))
-        D = 0.07 * w
+        D = 0.09 * w
         band = np.exp(-((ins - D * 0.7) / D) ** 2) * (b2 > 0.3)
         ox = int(t * 30) % (SMOKE_A.shape[1] - w // 2)
         patch = cv2.resize(SMOKE_A[:h // 2, ox:ox + w // 2], (w, h))
-        band = band * np.clip((patch - 0.15) * 2.5, 0, 1.2)
+        band = band * np.clip((patch - 0.05) * 2.2, 0, 1.2)
         gx = cv2.Sobel(cv2.GaussianBlur(a, (0, 0), 25), cv2.CV_32F, 1, 0, ksize=3)
         sidew = np.clip(0.12 + 0.88 * (-gx * side[0]) / (np.abs(gx) + 1e-3), 0, 1)
         dens = np.clip(band * sidew * (1 - fm), 0, 1)
@@ -811,7 +811,6 @@ def fx_at(t, shot):
             f['strips'] = max(f['strips'], gk)
             f['tears'] = max(f['tears'], gk)
             f['smear'] = max(f['smear'], gk)
-            f['flash'] += hit(t, b, 0.22, 0.025)
     for b in OFFBEATS:
         d = t - b
         if -0.5 / FPS <= d < 0.08:
