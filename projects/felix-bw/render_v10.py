@@ -204,7 +204,7 @@ def load_shots(proj_dir, faces_path):
 
 # ------------------------------------------------------------------------------------------------ Kamera
 # Schwenk je Szene am Shot-Ende (Ausgabepixel); startet bei 0, wächst mit dem Zoom (Rand bleibt im Bild)
-DRIFT = dict(A=(60, 75), B=(-90, 115), C=(105, 90), D=(-105, -75), E=(90, 105), F=(-75, 95), F2=(90, -75), G=(-90, -105))
+DRIFT = dict(A=(75, 90), B=(-110, 130), C=(130, 110), D=(-130, -60), E=(110, 130), F=(-95, 120), F2=(110, -60), G=(-120, -60))
 
 
 def handheld(t, seed):
@@ -222,7 +222,7 @@ def camera(t, shot):
     """Grund-Kamera: Zoom, Drehung (Grad), Verschiebung (Ausgabepixel). Übergangs-Zoom kommt in Renderer.frame dazu."""
     u = (t - shot.start) / max(shot.dur, 1e-3)
     uu = min(max(u, 0.0), 1.15)
-    z = 1.12 + 0.15 * uu ** 1.4                                   # stetiges Heranfahren, zum Schnitt schneller
+    z = 1.13 + 0.18 * uu ** 1.1                                   # stetiges Heranfahren, zum Schnitt schneller
     rot = (1 if shot.i % 2 else -1) * (-0.5 + 1.0 * uu)
     ex, ey = DRIFT[shot.slot]                                     # Schwenk je Szene (Vorlage: 5–10 px je Bild)
     drift_x, drift_y = ex * uu ** 1.25, ey * uu ** 1.25
@@ -817,7 +817,7 @@ ZTRANS = [
     dict(cut=1.9000, pre=0.06, zp=0.14, sp=16, dp=0.00, z0=1.32, s0=24, dur=0.13, dx0=-0.05),
     dict(cut=2.5333, pre=0.12, zp=0.30, sp=26, dp=0.00, z0=1.60, s0=36, dur=0.16, dx0=0.08, xin=0.75),
     dict(cut=3.0667, pre=0.10, zp=1.30, sp=70, dp=0.92, z0=2.60, s0=75, dur=0.27, dx0=0.10),            # Drop
-    dict(cut=4.4000, pre=0.10, zp=0.25, sp=30, dp=0.30, z0=1.45, s0=40, dur=0.18, dx0=-0.05),
+    dict(cut=4.4000, pre=0.10, zp=0.20, sp=24, dp=0.30, z0=1.32, s0=30, dur=0.18, dx0=-0.04),
     dict(cut=5.1833, pre=0.10, zp=0.18, sp=30, dp=0.00, z0=1.45, s0=32, dur=0.16, dx0=0.06),
 ]
 
@@ -894,7 +894,7 @@ def fx_at(t, shot):
         f['bloom'] = 0.32 * env(tl, 3.78, 3.925, 3.95, 4.16)
         f['bloom_r'] = 0.22 + 0.30 * env(tl, 3.78, 3.925, 3.95, 4.16)
     else:                                                   # Runde 2: größer und früher (8,92 s)
-        f['bloom'] = 0.62 * env(tl, 3.72, 3.86, 3.925, 4.12)
+        f['bloom'] = 0.62 * env(tl, 3.74, 3.87, 3.92, 4.10)
         f['bloom_r'] = 0.25 + 0.42 * env(tl, 3.70, 3.84, 3.925, 4.18)
     if shot.slot == 'F2':
         f['dexp'] = 0.45 * env(tl, 3.92, 3.933, 3.96, 4.12)
@@ -964,7 +964,7 @@ def ref_curve(path, cache):
     return m
 
 
-def match_brightness(out, fm, target, w=0.8, cap=0.36):
+def match_brightness(out, fm, target, w=0.95, cap=0.36):
     """Helligkeit an die Vorlage angleichen: Gamma außerhalb des Gesichts (Schwarz bleibt schwarz, Weiß weiß)"""
     o = np.clip(out, 0, 1)
     sm = cv2.resize(o, (160, 100), interpolation=cv2.INTER_AREA)
@@ -976,7 +976,7 @@ def match_brightness(out, fm, target, w=0.8, cap=0.36):
     want = min(want, cap)
     b0 = 0.045                                                   # Schwarz (< 12) bleibt, wo es ist
     lift = lambda x, g: np.where(x > b0, b0 + (1 - b0) * (np.clip(x - b0, 0, None) / (1 - b0)) ** g, x)
-    lo, hi = 0.65, 1.9
+    lo, hi = 0.55, 1.9
     g = 1.0
     for _ in range(14):
         g = 0.5 * (lo + hi)
