@@ -639,6 +639,7 @@ def glide15(t, shot):
 
 IMP_SLOT = dict(A=0.0, B=1.3, C=1.3, D=1.0, E=0.5, F=0.6, F2=1.0, G=1.5)          # Runde 1
 IMP_SLOT2 = dict(A=0.0, B=1.5, C=1.5, D=1.3, E=0.5, F=0.5, F2=0.8, G=0.9)         # Runde 2
+IMP_XYM = {(0, 'G'): 1.8}                                                          # nur Versatz stärker (Zoom bleibt)
 
 
 _IMP_T = sorted([(float(b), 1.0) for b in BEATS] + [(float(b), 0.6) for b in OFFBEATS])
@@ -653,6 +654,7 @@ def impulses(t, shot):
         return 0.0, 0.0, 0.0
     iz = ix = iy = 0.0
     sgn = 1.0
+    kx = k * IMP_XYM.get((shot.round, shot.slot), 1.0)
     for j, (b, wb) in enumerate(_IMP_T):                          # Schläge (1,0) und Halbschläge (0,6)
         if b < shot.start + 3.0 / FPS or b > shot.start + shot.dur + 0.5 / FPS:
             continue
@@ -662,8 +664,8 @@ def impulses(t, shot):
         e = 1 - math.exp(-d / IMP_TAU)
         ph = 2.399 * j
         iz += IMP_Z * k * wb * e
-        ix += sgn * IMP_XY * k * wb * e * math.cos(ph)
-        iy += sgn * 0.6 * IMP_XY * k * wb * e * math.sin(ph)
+        ix += sgn * IMP_XY * kx * wb * e * math.cos(ph)
+        iy += sgn * 0.6 * IMP_XY * kx * wb * e * math.sin(ph)
         sgn = -sgn
     return iz, ix, iy
 
@@ -933,6 +935,8 @@ def lights(shot, tl, t, face):
         back += 0.38 * blob(P, HW * 0.15, 2.0) * (0.3 + 0.7 * sm)
         back += 1.00 * blob(P, HW * 0.035, 1.3) + 0.12 * blob(P, HW * 0.32, 1.1) * (0.5 + 0.5 * sm)   # r2: heller Kern, weicher Abfall (keine Scheibe)
         back += 0.10 * blob((fx + fh * 0.4, fy + fh * 2.2), fh * 4.0, 1.1) * (0.5 + 0.5 * sm)        # leichter Schein hinter Felix
+        if shot.round == 0:                                       # v16: schwache Strahlen von oben links, schwenken langsam
+            back += 0.30 * rays(P, 50, 60, 6, HH * 0.9, t, seed + 7) * (0.4 + 0.6 * sm)
         if shot.round == 1:                                       # Schluss: Strahlen-Ausbruch aus dem Körper
             burst = env(tl - FLASH_SHIFT / FPS, 4.70, 4.82, 4.90, 4.96)
             if burst > 0:
@@ -2299,7 +2303,7 @@ FWINS = [0.53, 0.66, 1.20, 2.42, 3.01, 3.87, 4.33, 5.16, 5.71, 6.38, 7.60, 8.19,
 FINTRO = [(0, 32), (311, 343)]                                     # Anfang und Wiederholung: Verlauf der Vorlage
 
 
-def follow_targets(ref, N, pre=3, post=22, taper=5):
+def follow_targets(ref, N, pre=3, post=22, taper=12):
     """Ziel je Bild (0..255 wie die Messung) und ob es ein Übergangsbild ist. Fenster = ab int(t*60) 20 Bilder
     (+3 davor, +3 danach), dort und im Anfang die Vorlage selbst; sonst Mittel + FOLLOW_PULL * (geglättete Vorlage - Mittel)
     (wird im Bild als Gewicht umgesetzt). Weiche Ränder über `taper` Bilder."""
@@ -2344,11 +2348,14 @@ def follow_apply(out, tgt, inwin, hm, pmb, dbg=None, n=0):
     """Mittel auf das Ziel bringen. Abdunkeln: Multiplizieren (im Übergang alles, sonst Kopf/Pulli nur schwach).
     Aufhellen: weicher Bloom (Screen mit großem Weichzeichner), Kopf und Pulli halb geschützt."""
     m0 = lum160(out)
-    goal = tgt if inwin else m0 + FOLLOW_PULL * (tgt - m0)
+    w = float(inwin)                                               # 1 = Übergang, 0 = frei, dazwischen weicher Rand
+    pull = FOLLOW_PULL + (1 - FOLLOW_PULL) * w
+    goal = m0 + pull * (tgt - m0)
     if abs(goal - m0) < 0.15:
         return out
+    inwin = w >= 0.999
     if goal < m0:
-        wm = np.ones_like(out) if inwin else np.clip(1 - 0.8 * np.maximum(hm, pmb), 0, 1)
+        wm = np.ones_like(out) if inwin else np.clip(1 - 0.8 * (1 - w) * np.maximum(hm, pmb), 0, 1)
         res = out
         for _ in range(4):                                         # linear in k, wegen Clipping 2-3 Schritte
             m1 = lum160(res)
@@ -2383,7 +2390,7 @@ def follow_apply(out, tgt, inwin, hm, pmb, dbg=None, n=0):
                     hi = a
             out = f(hi)
     if dbg:
-        print('FOLLOW %d tgt %.1f goal %.1f m0 %.1f m1 %.1f win %d' % (n, tgt, goal, m0, lum160(out), int(inwin)), file=sys.stderr)
+        print('FOLLOW %d tgt %.1f goal %.1f m0 %.1f m1 %.1f w %.2f' % (n, tgt, goal, m0, lum160(out), w), file=sys.stderr)
     return out
 
 
@@ -2992,7 +2999,7 @@ class Renderer:
         out = out + self.grain_r.normal(0, GRAIN, (H, W)).astype(np.float32) * (0.6 + 0.4 * np.clip(out, 0, 1)) * (1 - hm) * (1 - pmb)   # feines Korn, nicht im Kopf/Pulli
         self.pmb = pmb
         if FOLLOW and self.ftgt is not None and n < len(self.ftgt):  # v16: Helligkeit je Bild wie die Vorlage
-            out = follow_apply(out, float(self.ftgt[n]), bool(self.fwin[n]), hm, pmb, self.fdbg, n)
+            out = follow_apply(out, float(self.ftgt[n]), float(self.fwin[n]), hm, pmb, self.fdbg, n)
         if os.environ.get('SHARP_DEBUG'):
             print('FIN %d %.1f' % (n, sharp_measure(out)), file=sys.stderr)
         return (tint(out) * 255 + 0.5).astype(np.uint8)
