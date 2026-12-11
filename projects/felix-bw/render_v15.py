@@ -354,10 +354,11 @@ class Shot:
         from scipy.ndimage import gaussian_filter1d
         n0 = int(math.floor((self.start - PAD_T) * FPS))
         n1 = int(math.ceil((self.start + self.dur + PAD_T) * FPS))
-        tag = ('' if (STAB_LIN, STAB_PX) == (0.03, 5.0) else '_%.3f_%.1f' % (STAB_LIN, STAB_PX)) + ('_t' if STAB_TONE else '')
+        tag = ('' if (STAB_LIN, STAB_PX) == (0.03, 5.0) else '_%.3f_%.1f' % (STAB_LIN, STAB_PX)) + ('_t' if STAB_TONE else '') + '_lf'
         cf = os.path.join(cache, 'stab15_%s_%d_%d_%d_%.2f_%d_%d%s.npz' % (self.key, self.i, n0, n1, STAB_SIG, int(INTRO), int(SMOOTH_SRC > 0), tag))
         if os.path.exists(cf):
             d = np.load(cf)
+            self.stab_lf = {int(n): v for n, v in zip(d['n'], d['LF'])}
             return {int(n): C for n, C in zip(d['n'], d['C'])}
         cw = int(W * 0.8) // 2 * 2
         Sm = np.diag([256.0 / cw, 160.0 / H, 1.0])
@@ -368,7 +369,7 @@ class Shot:
         if SMOOTH_SRC > 0 and getattr(self, 'cpath', None) is None:
             from smoothsrc import CubicPath
             self.cpath = CubicPath(self.frames, self.alpha, self.f0, phase=0, gain=SMOOTH_SRC)
-        imgs = []
+        imgs, fpos = [], []
         for n in range(n0, n1):
             t = n / FPS
             k = int(np.clip(self.src_index(t) - self.f0, 0, len(self.frames) - 1))
@@ -382,7 +383,8 @@ class Shot:
             x = cv2.resize(fr_ * al, (self.sw // q, self.sh // q), interpolation=cv2.INTER_AREA)
             corr = self.cpath.corr(k) if SMOOTH_SRC > 0 else None
             c4 = None if corr is None else cv2.resize(corr, (self.sw // q, self.sh // q), interpolation=cv2.INTER_AREA) / q
-            M, _, _, _ = scene_M(self, t)
+            M, tx_, ty_, _ = scene_M(self, t)
+            fpos.append((tx_, ty_))
             imgs.append(warp_corr(x, (K @ a3(M) @ Q)[:2], c4, (256, 160)))
         crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-5)
         T = [np.eye(3)]
@@ -418,7 +420,14 @@ class Shot:
             C = np.eye(3) + STAB * (C - np.eye(3))
             out_n.append(n)
             out_C.append(Ki @ C @ K)                              # Messraster -> Szenenpixel
-        np.savez(cf, n=np.array(out_n), C=np.array(out_C))
+        # r2: Lichter hängen am Gesicht. Gesicht nach der Korrektur zeitlich glätten, sonst bekommen die Lichter das
+        # Gegen-Zittern der Korrektur ab (Messung: Bild-zu-Bild-Zittern im fertigen Video, Felix allein ist ruhig)
+        fp = np.array(fpos)
+        fc = np.array([(Cs @ np.array([f_[0], f_[1], 1.0]))[:2] for Cs, f_ in zip(out_C, fp)])
+        fcs = gaussian_filter1d(fc, 4.0, axis=0, mode='nearest')
+        LF = (fcs - fp).astype(np.float32)
+        np.savez(cf, n=np.array(out_n), C=np.array(out_C), LF=LF)
+        self.stab_lf = dict(zip(out_n, LF))
         return dict(zip(out_n, out_C))
 
     def alpha_src(self, k):
@@ -1204,21 +1213,24 @@ def scene_M(shot, t):
     return M, tx, ty, s
 
 
-def scene_parts(shot, t, ghost, frame, asrc, corr=None, C=None):
+def scene_parts(shot, t, ghost, frame, asrc, corr=None, C=None, lf=None):
     """v14: Szenen-Ebenen ohne Felix-Bild (Szenenpixel): Hintergrund, Lichtkugeln vorn, Dunst, Strahlen vorn,
     Kantenlicht; dazu Alpha (für Glitzer/Bewegung), Gesicht und die Abbildung Quelle -> Szene.
     v15: C = Glättung der Körperbahn (3x3, Szenenpixel), wird vor die Abbildung gesetzt"""
     fxs, fys = shot.face_src(t)
     M, tx, ty, s = scene_M(shot, t)
+    txl, tyl = (tx + float(lf[0]), ty + float(lf[1])) if lf is not None else (None, None)   # r2: Lichter am geglätteten Gesicht
     if C is not None:
         M = (C @ a3(M))[:2]
         tx, ty = (C @ np.array([tx, ty, 1.0]))[:2]
+    if txl is None:
+        txl, tyl = tx, ty
     a = warp_corr(asrc, M, corr, (WS, HS))                   # v14: mit Bahn-Korrektur (sonst springt das Kantenlicht)
     a = np.clip((a - 0.12) / 0.8, 0, 1)
     fh = shot.fh * s
     fm = face_mask((HS, WS), tx, ty, fh)
     tl = t - shot.round * LOOP
-    back, orbs, back_orbs, rim_dir, rim_k, bsrc, info_rp, front = lights(shot, tl, t, (tx, ty, fh))
+    back, orbs, back_orbs, rim_dir, rim_k, bsrc, info_rp, front = lights(shot, tl, t, (txl, tyl, fh))
     # Kantenlicht wie v13 (Halbbild), Stofftextur direkt aus der Quelle
     small = cv2.resize(a, (HW, HH), interpolation=cv2.INTER_AREA)
     wide = cv2.GaussianBlur(small, (0, 0), 7)
@@ -2045,6 +2057,7 @@ TR_HI = 0.10
 SH1, SH2, CLAR, GRAIN = 1.0, 0.5, 0.25, float(os.environ.get('GRAIN_V12', 2.0)) / 255
 FLASH_OK = [(8.85, 9.25), (9.90, 10.30)]                         # nur hier darf das Bild im Mittel über 70 gehen (Vorlagen-Zeit)
 FLASH_WIN = [(8.80, 9.35), (9.85, 10.40)]                        # v15: hier Tonwerte der Vorlage FLASH_SHIFT Bilder später
+FLASH_PH = [(536 + 2, 547 + 2), (599 + 2, 605 + 2)]              # r2: Blitz-Phasen von v14 (12 und 7 Bilder > 70), 2 Bilder später
 
 
 def qidx(n):
@@ -2123,6 +2136,12 @@ def sharp_measure(img):
     return float(cv2.Laplacian(cv2.medianBlur(x, 3), cv2.CV_64F).var())
 
 
+QPREV_W = float(os.environ.get('QPREV_W', 0.75))                 # Anteil der eigenen Tonwerte des Bilds davor
+GAMMA_EMA = float(os.environ.get('GAMMA_EMA', 0.7))              # Helligkeits-Gamma zeitlich nachführen (0 = je Bild neu)
+QSMOOTH = float(os.environ.get('QSMOOTH', 2.5))                  # Vorlagen-Tonwerte zeitlich glätten (Bilder, außerhalb der Blitze)
+_MB = {'g': None}
+
+
 def match_hist(out, fm, qref, qprev=None, strength=0.85, keep=None, rcap=True):
     """Tonwerte wie die Vorlage: Rang im eigenen Bild -> Wert der Vorlage (außerhalb des Gesichts).
     Damit stimmen Schwarzanteil, Mittelgrau und Spitzlichter je Bild mit der Vorlage überein."""
@@ -2130,7 +2149,7 @@ def match_hist(out, fm, qref, qprev=None, strength=0.85, keep=None, rcap=True):
     sm = cv2.resize(o, (320, 200), interpolation=cv2.INTER_AREA)
     qo = np.quantile(sm, QLEV).astype(np.float32)
     if qprev is not None:
-        qo = 0.35 * qprev + 0.65 * qo
+        qo = QPREV_W * qprev + (1 - QPREV_W) * qo
     qs = qo + QLEV.astype(np.float32) * 1e-4                     # streng steigend
     xs = np.linspace(0, 1.6, 1024, dtype=np.float32)
     rank = np.interp(xs, qs, QLEV)
@@ -2187,6 +2206,10 @@ def match_brightness(out, fm, target, w=0.95, cap=0.36, keep=None):
             lo = g
         else:
             hi = g
+    if GAMMA_EMA > 0:                                            # r2: Gamma gleitet (Lichthöfe pumpen sonst von Bild zu Bild = Schein-Zoom)
+        if _MB['g'] is not None:
+            g = GAMMA_EMA * _MB['g'] + (1 - GAMMA_EMA) * g
+        _MB['g'] = g
     if abs(g - 1) < 0.01:
         return o
     return lift(o, g) * (1 - fm) + o * fm
@@ -2234,6 +2257,12 @@ class Renderer:
         if qref is not None:                                    # Tonwertverteilung: Vorlage, 5 Bilder Median
             from scipy.ndimage import median_filter
             Q = median_filter(qref, size=(5, 1), mode='nearest')
+            if QSMOOTH > 0:                                      # r2: außerhalb der Blitze zeitlich glätten (kein Pumpen der Lichthöfe)
+                from scipy.ndimage import gaussian_filter1d
+                Qs = gaussian_filter1d(Q, QSMOOTH, axis=0, mode='nearest')
+                for i in range(len(Q)):
+                    if not any(a - 0.1 <= i / FPS < b + 0.1 for a, b in FLASH_WIN):
+                        Q[i] = Qs[i]
             c = 80 / 255.0                                       # Mittelgrau (40–120) etwas zu den Enden schieben
             Q = np.clip(Q + 0.38 * (Q - c) * np.exp(-((Q - c) / 0.13) ** 2), 0, 1)
             trf = set()
@@ -2396,7 +2425,8 @@ class Renderer:
             Kt = _SM_CL @ a3(cam_matrix(cq))
             Ccl = np.linalg.inv(Kt) @ _CL[n] @ Kt                 # Messraster -> Szenenpixel
             Cst = Ccl if Cst is None else Ccl @ Cst
-        sp = scene_parts(shot, t, f['ghost'], frame_f, asrc, corr, C=Cst)
+        lf = shot.stab_lf.get(n) if (Cst is not None and getattr(shot, 'stab_lf', None)) else None
+        sp = scene_parts(shot, t, f['ghost'], frame_f, asrc, corr, C=Cst, lf=lf)
         a, face, info = sp['a'], sp['face'], sp['info']
         fm_s = face_mask((HS, WS), face[0], face[1], face[2], 1.15)
         # Körperbewegung (für die Glitzer-Partikel)
@@ -2631,6 +2661,7 @@ class Renderer:
         if self.qref is not None:
             if self.last_shot_q != k:
                 self.qprev = None
+                _MB['g'] = None
             self.last_shot_q = k
             qn = self.qref[min(qidx(n), len(self.qref) - 1)]
             fm_t = face_mask((H, W), fxo, fyo, face[2] * cam[0] * cam[4] / SS, 0.9)
@@ -2751,6 +2782,13 @@ class Renderer:
                 if dd > lim:
                     al = lim / dd
                     out = self.prev_final + (out - self.prev_final) * al
+        if self.qref is not None and any(a_ / FPS - 0.2 <= t <= b_ / FPS + 0.2 for a_, b_ in FLASH_PH):   # r2: Phasen genau halten
+            m_ = float(cv2.resize(np.clip(out, 0, 1), (160, 100), interpolation=cv2.INTER_AREA).mean())
+            inph = any(a_ <= n <= b_ for a_, b_ in FLASH_PH)
+            if inph and m_ < 73 / 255:
+                out = out + (1 - np.clip(out, 0, 1)) * ((73 / 255 - m_) / max(1 - m_, 1e-3))
+            elif not inph and m_ > 67 / 255:
+                out = out * (67 / 255 / m_)
         self.prev_final = out
         self.prev_small = small_gray(out)
         self.last_out = out
