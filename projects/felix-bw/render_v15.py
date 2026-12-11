@@ -96,9 +96,10 @@ STRIPS15 = os.environ.get('BLOCKS14') is None                   # Glitch als hel
 GLIT15 = os.environ.get('GLIT14') is None                       # Glitzer nur Strom + Kontur
 FLASH_SHIFT = int(os.environ.get('FLASH_SHIFT', 2))             # Blitze so viele Bilder später
 HOT240 = float(os.environ.get('HOT240', 1.0))                   # Licht-Kerne heller (0 = aus)
-HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.36)), float(os.environ.get('HOT_HI', 0.78))
+HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.36)), float(os.environ.get('HOT_HI', 0.68))
 INTRO_SIL, INTRO_SIL_F = 0.22, 0.30                              # Silhouette: Helligkeit Körper / Gesicht
 RAISE_CAP0, RAISE_CAP1 = float(os.environ.get('RAISE_CAP0', 0.05)), float(os.environ.get('RAISE_CAP1', 0.9))
+MIDC_C, MIDC_A = float(os.environ.get('MIDC_C', 0.25)), float(os.environ.get('MIDC_A', 0.42))
 BR_T = float(os.environ.get('BR_T', 1.07))                        # v15: Mittel etwas unter der Vorlage (Pulli dunkel -> Rest würde sonst grau)
 INTRO_MEAN = float(os.environ.get('INTRO_MEAN', 42.5)) / 255      # mittlere Helligkeit der Bühne (Nutzer: ~44)
 PULLI_LIGHT = float(os.environ.get('PULLI_LIGHT', 0.30))       # 7,15–7,5 s: Licht auf dem Pulli (weich)
@@ -2767,6 +2768,9 @@ class Renderer:
             if m < want and sm_ > 1e-4:
                 out = out + streak * (1 - fm) * min(1.2 / max(float(streak.max()), 1e-3), (want - m) / sm_)
         self._dbg('B_hot', out, t)
+        if MIDC_A > 0:                                           # r5: weniger Mittelgrau (Vorlage ~11 %): Dunst/Licht um 0,25 gespreizt, Kopf und Pulli nicht
+            wv = sstep(0.07, 0.15, out) * (1 - sstep(0.42, 0.56, out))
+            out = out + (MIDC_C - out) * (-MIDC_A * wv) * (1 - hm) * (1 - pmb)
         if HOT240 > 0:                                           # v15: Licht-Kerne heller (Flares, Lichtquellen, Funken), nie Pulli/Haut/Kopf
             lsrc = np.clip((1 - body_o) * sstep(0.30, 0.75, bg_o) + lm_o + (1 - body_o) * gl_o, 0, 1) * (1 - hm) * (1 - pmb)
             core = sstep(HOT_LO, HOT_HI, out) * lsrc
