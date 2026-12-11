@@ -134,6 +134,9 @@ IMP_Z = float(os.environ.get('IMP_Z', 0.030))                    # v16: Zoom-Sch
 IMP_XY = float(os.environ.get('IMP_XY', 46.0))                   # v16: Versatz je Schlag (Ausgabepixel)
 IMP_TAU = float(os.environ.get('IMP_TAU', 7.0)) / 60             # v16: Zeitkonstante (nach ~22 Bildern ausgeklungen)
 RAY_SWAY = float(os.environ.get('RAY_SWAY', 0.11))               # v16: Strahlen schwenken (rad)
+RAY_M = {(0, 'B'): 1.3, (0, 'C'): 1.6, (0, 'D'): 1.6, (0, 'E'): 1.6, (0, 'F'): 1.3, (0, 'G'): 1.6,
+         (1, 'D'): 1.5, (1, 'E'): 1.4, (1, 'F'): 1.2, (1, 'G'): 1.6}       # je Szene: Ausschlag und Tempo des Schwenks
+_RAY_M = [1.0]
 INTRO16_Z = float(os.environ.get('INTRO16_Z', 1.04))             # v16: Zoom des Anfangs 1,00 -> 1,04
 POST_CL = os.environ.get('POST_CL')                              # v15: Bildstabilisierung (wie Warp-Stabilizer) aus der Messung des fertigen Videos
 _PCL = np.load(POST_CL)['D'] if POST_CL else None                # (v15/clbuild.py): Ganzbild-Warp je Bild gegen das Rest-Wackeln von Felix' Tanz
@@ -379,6 +382,8 @@ class Shot:
         n0 = int(math.floor((self.start - PAD_T) * FPS))
         n1 = int(math.ceil((self.start + self.dur + PAD_T) * FPS))
         tag = ('' if (STAB_LIN, STAB_PX) == (0.03, 5.0) else '_%.3f_%.1f' % (STAB_LIN, STAB_PX)) + ('_t' if STAB_TONE else '') + '_lf'
+        if '_v16' in self.key:                                    # v16: neue Schnittpunkte -> eigener Cache je Quellstelle
+            tag += '_s%.3f_%.2f' % (self.src_in, self.speed)
         cf = os.path.join(cache, 'stab15_%s_%d_%d_%d_%.2f_%d_%d%s.npz' % (self.key, self.i, n0, n1, STAB_SIG, int(INTRO), int(SMOOTH_SRC > 0), tag))
         if os.path.exists(cf):
             d = np.load(cf)
@@ -510,9 +515,9 @@ def rvm_sequence(frames):
 
 # v16: lebendigere Quellstellen (Runde, Slot) -> (Clip, Start in der Quelle s, Tempo); 120-fps-Fenster in clips120_v16
 # Tempo nur 0,5 oder 1,0 (ganze Schritte im 120-fps-Fenster: gleichmäßige Bewegung, kein Ruckeln)
-SRC16 = {(0, 'A'): ('felix_a', 1.40, 1.0), (0, 'B'): ('felix_b', 5.62, 0.5), (0, 'C'): ('felix_a', 5.40, 1.0),
-         (0, 'G'): ('felix_c3', 0.15, 1.0), (1, 'A'): ('felix_c1', 1.20, 1.0), (1, 'B'): ('felix_b', 1.30, 1.0),
-         (1, 'C'): ('felix_a', 4.85, 1.0), (1, 'D'): ('felix_c1', 0.55, 1.0)}
+SRC16 = {(0, 'A'): ('felix_a', 1.40, 1.0), (0, 'B'): ('felix_b', 5.62, 0.5), (0, 'C'): ('felix_a', 4.75, 1.0),
+         (0, 'G'): ('felix_c3', 0.15, 1.0), (1, 'A'): ('felix_c1', 1.20, 1.0), (1, 'B'): ('felix_b', 1.55, 1.0),
+         (1, 'C'): ('felix_a', 5.40, 1.0), (1, 'D'): ('felix_c1', 0.55, 1.0)}
 SRC16_DIR = os.environ.get('SRC16_DIR')
 
 
@@ -637,9 +642,9 @@ def glide15(t, shot):
     return dx, dy, dz
 
 
-IMP_SLOT = dict(A=0.0, B=1.3, C=1.3, D=1.0, E=0.5, F=0.6, F2=1.0, G=1.5)          # Runde 1
-IMP_SLOT2 = dict(A=0.0, B=1.5, C=1.5, D=1.3, E=0.5, F=0.5, F2=0.8, G=0.9)         # Runde 2
-IMP_XYM = {(0, 'G'): 1.8}                                                          # nur Versatz stärker (Zoom bleibt)
+IMP_SLOT = dict(A=0.0, B=1.3, C=1.3, D=1.0, E=1.0, F=0.6, F2=1.0, G=1.5)          # Runde 1
+IMP_SLOT2 = dict(A=0.0, B=1.5, C=1.5, D=1.3, E=1.0, F=0.5, F2=0.8, G=0.9)         # Runde 2
+IMP_XYM = {(0, 'G'): 3.0}                                                          # nur Versatz stärker (Zoom bleibt)
 
 
 _IMP_T = sorted([(float(b), 1.0) for b in BEATS] + [(float(b), 0.6) for b in OFFBEATS])
@@ -803,7 +808,8 @@ def rays(P, phi, fan, n, reach, t, seed, width=(0.025, 0.075)):
     amp = r.uniform(0.35, 1.0, n)
     f = np.zeros((HH, HW), np.float32)
     for k in range(n):
-        a = ang[k] + RAY_SWAY * math.sin(t * 1.7 + ph[k]) + 0.5 * RAY_SWAY * math.sin(t * 0.9 + 2 * ph[k])   # v16: Strahlen schwenken
+        m = _RAY_M[0]
+        a = ang[k] + m * RAY_SWAY * math.sin(m * t * 1.7 + ph[k]) + 0.5 * m * RAY_SWAY * math.sin(m * t * 0.9 + 2 * ph[k])   # v16: Strahlen schwenken
         dth = np.abs((th - a + np.pi) % (2 * np.pi) - np.pi)
         w = wid[k] * (0.85 + 0.3 * math.sin(t * 3.1 + ph[k]))
         f += amp[k] * (1 - sstep(w * 0.25, w, dth))
@@ -868,6 +874,7 @@ def lights(shot, tl, t, face):
     """Licht der Szene: Strahlen/Dunst hinten, Orbs vorn, Richtung des Kantenlichts.
     face = (x, y, h) in Szenenpixeln. Rückgabe: back (Halbbild), orbs [(x, y, r_kern, stärke)], rim_dir (dx, dy), rim"""
     s = shot.slot
+    _RAY_M[0] = RAY_M.get((shot.round, s), 1.0)
     fx, fy, fh = face[0] / 2, face[1] / 2, face[2] / 2          # Halbbild
     sm = 0.72 + 0.28 * smoke_at(t, s)                            # v11: kein Wolkenmuster mehr, nur leichtes Leben
     back = np.zeros((HH, HW), np.float32)
@@ -883,7 +890,7 @@ def lights(shot, tl, t, face):
         back += 0.45 * blob(P, fh * 3.2, 1.6) * (0.4 + 0.6 * sm)
         back += 0.22 * rays((fx + fh * 1.2, -HH * 0.05), 100, 50, 4, HH * 0.75, t, seed) * (0.3 + 0.7 * sm)
         back += 0.12 * blob((fx, fy + fh * 2.5), fh * 4.5, 1.2) * (0.5 + 0.5 * sm)
-        rim_dir, rim, rpos = (0.3, -1.0), 0.9, P
+        rim_dir, rim, rpos = (0.3, -1.0), 0.45, P
     elif s == 'B':
         P = (fx, fy - fh * 0.9)
         back += 1.15 * rays(P, -90, 200, 8, HH * 0.6, t, seed) * (0.3 + 0.7 * sm)
@@ -892,6 +899,8 @@ def lights(shot, tl, t, face):
     elif s == 'C':
         grow = sstep(1.165, 1.24, tl) * (1 - 0.35 * sstep(1.3, 1.85, tl))
         ox, oy = fx + fh * 1.05, fy + fh * 1.55
+        ox += fh * 0.45 * math.sin(2.4 * tl + 0.7 * shot.round)       # v16: Lichtkugel schwebt (Bewegung)
+        oy += fh * 0.25 * math.sin(1.7 * tl + 1.0)
         orbs.append((ox, oy, fh * 0.20, 1.25 * grow))
         back += 0.4 * grow * blob((ox, oy), fh * 1.4) * (0.25 + 0.75 * sm)
         back += 0.25 * rays((ox, oy), -150, 120, 6, HH * 0.5, t, seed) * grow * (0.25 + 0.75 * sm)
@@ -2336,15 +2345,30 @@ def lum160(out):
     return float((y - 0.0295 * y * (1 - y)).mean() * 255)
 
 
-def _bloom_base(out):
+def _bloom_base(out, c, R):
+    """v16: Aufheller = weiches Licht um die hellste Stelle (Lichtquelle) + Bloom der Lichter, ohne Grundschleier"""
     sm = cv2.resize(np.clip(out, 0, 1), (W // 4, H // 4), interpolation=cv2.INTER_AREA)
-    b = 0.65 * cv2.GaussianBlur(sm, (0, 0), 14) + 0.35 * cv2.GaussianBlur(sm, (0, 0), 45)
+    hl = np.clip(sm - 0.45, 0, None)
+    b = 0.6 * cv2.GaussianBlur(hl, (0, 0), 8) + 0.4 * cv2.GaussianBlur(hl, (0, 0), 24)
     b = b / max(float(b.max()), 1e-3)
-    g = 0.25 + 0.75 * b ** 0.8                                      # Licht blüht, dunkle Stellen bekommen leichten Schleier
+    ys, xs = np.mgrid[0:H // 4, 0:W // 4].astype(np.float32)
+    rad = np.exp(-((xs * 4 - c[0]) ** 2 + (ys * 4 - c[1]) ** 2) / (2 * (R * H) ** 2))
+    g = np.clip(0.55 * b ** 0.8 + 0.85 * rad, 0, 1)
     return cv2.resize(g.astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR)
 
 
-def follow_apply(out, tgt, inwin, hm, pmb, dbg=None, n=0):
+def light_center(out, prev=None, k=0.8):
+    """hellste Gegend des Bildes (stark weichgezeichnet), zeitlich geglättet"""
+    sm = cv2.resize(np.clip(out, 0, 1), (W // 16, H // 16), interpolation=cv2.INTER_AREA)
+    sm = cv2.GaussianBlur(sm, (0, 0), 3)
+    y, x = np.unravel_index(int(np.argmax(sm)), sm.shape)
+    c = (x * 16 + 8.0, y * 16 + 8.0)
+    if prev is None:
+        return c
+    return (k * prev[0] + (1 - k) * c[0], k * prev[1] + (1 - k) * c[1])
+
+
+def follow_apply(out, tgt, inwin, hm, pmb, dbg=None, n=0, lc=None):
     """Mittel auf das Ziel bringen. Abdunkeln: Multiplizieren (im Übergang alles, sonst Kopf/Pulli nur schwach).
     Aufhellen: weicher Bloom (Screen mit großem Weichzeichner), Kopf und Pulli halb geschützt."""
     m0 = lum160(out)
@@ -2367,9 +2391,14 @@ def follow_apply(out, tgt, inwin, hm, pmb, dbg=None, n=0):
             res = res * (1 - (1 - k) * wm)
         out = res
     else:
-        g = _bloom_base(out) * (1 - 0.5 * np.clip(np.maximum(hm, pmb), 0, 1))
+        prot = 1 - 0.5 * np.clip(np.maximum(hm, pmb), 0, 1)
+        lc = lc if lc is not None else light_center(out)
         o1 = np.clip(out, 0, 1)
-        f = lambda a: o1 + (1 - o1) * a * g
+        for R in (0.42, 0.62, 0.90):                               # erst enges Licht, nur wenn nötig breiter
+            g = _bloom_base(out, lc, R) * prot
+            f = lambda a, g=g: o1 + (1 - o1) * a * g
+            if lum160(f(1.0)) >= goal:
+                break
         if lum160(f(1.0)) < goal:                                  # Bloom reicht nicht: zusätzlich Gamma
             base = f(1.0)
             lo, hi = 0.25, 1.0
@@ -2440,6 +2469,7 @@ class Renderer:
         self.qref = None
         self.qprev = None
         self.ftgt = self.fwin = None
+        self.f_lc = None
         self.fdbg = os.environ.get('FOLLOW_DEBUG')
         if FOLLOW and FOLLOW_REF:
             self.ftgt, self.fwin = follow_targets(np.load(FOLLOW_REF)['m'], int(round(DUR * FPS)))
@@ -2999,7 +3029,9 @@ class Renderer:
         out = out + self.grain_r.normal(0, GRAIN, (H, W)).astype(np.float32) * (0.6 + 0.4 * np.clip(out, 0, 1)) * (1 - hm) * (1 - pmb)   # feines Korn, nicht im Kopf/Pulli
         self.pmb = pmb
         if FOLLOW and self.ftgt is not None and n < len(self.ftgt):  # v16: Helligkeit je Bild wie die Vorlage
-            out = follow_apply(out, float(self.ftgt[n]), float(self.fwin[n]), hm, pmb, self.fdbg, n)
+            self.f_lc = light_center(out, self.f_lc if getattr(self, 'f_shot', None) == k else None)
+            self.f_shot = k
+            out = follow_apply(out, float(self.ftgt[n]), float(self.fwin[n]), hm, pmb, self.fdbg, n, self.f_lc)
         if os.environ.get('SHARP_DEBUG'):
             print('FIN %d %.1f' % (n, sharp_measure(out)), file=sys.stderr)
         return (tint(out) * 255 + 0.5).astype(np.uint8)
