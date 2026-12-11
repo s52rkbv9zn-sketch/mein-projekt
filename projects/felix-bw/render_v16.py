@@ -642,9 +642,9 @@ def glide15(t, shot):
     return dx, dy, dz
 
 
-IMP_SLOT = dict(A=0.0, B=1.3, C=1.3, D=1.0, E=1.0, F=0.6, F2=1.0, G=1.5)          # Runde 1
-IMP_SLOT2 = dict(A=0.0, B=1.5, C=1.5, D=1.3, E=1.0, F=0.5, F2=0.8, G=0.9)         # Runde 2
-IMP_XYM = {(0, 'G'): 3.0}                                                          # nur Versatz stärker (Zoom bleibt)
+IMP_SLOT = dict(A=0.0, B=1.5, C=1.3, D=1.0, E=1.0, F=1.0, F2=1.0, G=1.5)          # Runde 1
+IMP_SLOT2 = dict(A=0.0, B=1.5, C=1.5, D=2.0, E=1.5, F=0.8, F2=0.8, G=1.5)         # Runde 2
+IMP_XYM = {(0, 'G'): 3.0, (0, 'F'): 1.5, (1, 'G'): 2.0}                                                          # nur Versatz stärker (Zoom bleibt)
 
 
 _IMP_T = sorted([(float(b), 1.0) for b in BEATS] + [(float(b), 0.6) for b in OFFBEATS])
@@ -887,7 +887,7 @@ def lights(shot, tl, t, face):
         return back, orbs, back_orbs, (0.0, -1.0), 1.3, None, (INTRO_X * HW, 0.45 * HH), None
     if s == 'A':                                                   # v16: weicher Lichtschimmer hinter Felix, wandert langsam
         P = (fx + fh * (0.9 * math.sin(0.9 * t + 0.5)), fy - fh * 0.6 + fh * 0.4 * math.cos(0.7 * t))
-        back += 0.45 * blob(P, fh * 3.2, 1.6) * (0.4 + 0.6 * sm)
+        back += 0.45 * blob(P, fh * 3.2, 1.6) * (0.85 + 0.15 * sm)       # glatter Schimmer (kein Wolkenrand)
         back += 0.22 * rays((fx + fh * 1.2, -HH * 0.05), 100, 50, 4, HH * 0.75, t, seed) * (0.3 + 0.7 * sm)
         back += 0.12 * blob((fx, fy + fh * 2.5), fh * 4.5, 1.2) * (0.5 + 0.5 * sm)
         rim_dir, rim, rpos = (0.3, -1.0), 0.45, P
@@ -1944,6 +1944,7 @@ def dir_blur(img, length, angle, n=11):
 # verwischt herein und wird über `dur` scharf (Zoom mit leichtem Überschwingen). Vorher zoomt der alte Shot `pre`
 # Sekunden lang hinein (zp), verwischt (sp) und wird dunkel (dp). xin = neuer Shot schon vorher doppelt belichtet.
 ZTRANS = [
+    dict(cut=1.1667, pre=0.05, zp=0.05, sp=6, dp=0.00, z0=1.22, s0=6, dur=0.30, dx0=0.03),           # v16: C gleitet aus (Bewegung wie Vorlage)
     dict(cut=1.9000, pre=0.06, zp=0.06, sp=8, dp=0.00, z0=1.12, s0=10, dur=0.13, dx0=-0.02),
     dict(cut=2.5333, pre=0.12, zp=0.26, sp=24, dp=0.00, z0=1.45, s0=30, dur=0.16, dx0=0.07, xin=0.0),   # v16: kein Durchscheinen
     dict(cut=3.0667, pre=0.10, zp=1.30, sp=70, dp=0.92, z0=2.60, s0=75, dur=0.22, dx0=0.10),            # Drop
@@ -2846,7 +2847,10 @@ class Renderer:
             ang = np.arctan2(ys * q4 - cy, xs * q4 - cx)
             ox = int(t * 40) % (WS // 2)
             nz = cv2.resize(SMOKE_A[:HS // 2, ox:ox + WS // 2], (wq, hq), interpolation=cv2.INTER_AREA)
-            rr = 0.80 + 0.30 * np.sin(3 * ang + t * 2.1 + 0.7) + 0.20 * np.sin(5 * ang - t * 3.3 + 1.3) + 1.0 * (nz - 0.35)
+            if BLOOM16:                                          # v16: runder, weicher Bloom (kein ausgefranster Wolkenrand)
+                rr = 0.90 + 0.10 * np.sin(3 * ang + t * 2.1 + 0.7) + 0.06 * np.sin(5 * ang - t * 3.3 + 1.3) + 0.25 * (nz - 0.35)
+            else:
+                rr = 0.80 + 0.30 * np.sin(3 * ang + t * 2.1 + 0.7) + 0.20 * np.sin(5 * ang - t * 3.3 + 1.3) + 1.0 * (nz - 0.35)
             shape = np.exp(-(d / np.clip(rr, 0.30, None)) ** 0.9)     # spitz: heller Kern, langer weicher Auslauf
             bq = cv2.resize(np.clip(out, 0, 1) * body_o, (wq, hq), interpolation=cv2.INTER_AREA)
             shape = np.maximum(shape, np.clip(cv2.GaussianBlur(bq, (0, 0), 4) * 2.2, 0, 1) * np.exp(-(d / 1.5) ** 2))   # wächst über das Motiv
@@ -3001,7 +3005,7 @@ class Renderer:
                 dd = float(np.abs(cur_s - prv_s).mean()) * 255
                 lim = max(11.5, rd + 2.0) if rd <= 12.0 else rd * 1.1 + 2.0
                 if shot.slot == 'F2' and t - shot.start < 4.0 / FPS:   # Schnitt 3,93 s: Vorlage schneidet hart (sonst zieht sich der Wechsel über 8 Bilder)
-                    lim = max(lim, 30.0)
+                    lim = max(lim, 30.0) if not BLOOM16 else 1e9      # v16: harter Schnitt im Aufheller, kein Doppelbild
                 if os.environ.get('SHARP_DEBUG'):
                     print('LIM %d dd %.1f lim %.1f rd %.1f fade %s' % (n, dd, lim, rd, None if self.fade is None else self.fade['n']), file=sys.stderr)
                 if dd > lim:
