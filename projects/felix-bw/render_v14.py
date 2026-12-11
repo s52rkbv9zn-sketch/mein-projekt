@@ -63,6 +63,7 @@ HEAD_SHARP_SLOT = dict(C=0.25)                                 # Profil-Shot (we
 HEAD_SIG = float(os.environ.get('HEAD_SIG', 1.0))
 TEMP_W = float(os.environ.get('TEMP_W', 0.5))                  # v14: zeitlicher Filter im Kopf (Anteil Vorbild)
 ROT_TR_ONLY = os.environ.get('ROT_ALL') is None                # v14: Kamera-Drehung nur in Übergängen
+ROT_RAMP = float(os.environ.get('ROT_RAMP', 0.15))             # v14: Ein-/Ausblenden der Drehung am Übergang (s)
 # v13: Schärfe-Ziel nach Bildtempo (px je Bild bei 320 px Breite, gemessen wie die Prüfung: ECC affin 256x160).
 # Ruhige Bilder schärfer, 1,5-4 px weicher (Bewegungsunschärfe wird nicht mehr weggeschärft) -> Vorlage: 58/60/30 %
 SPD_V = [0.0, 1.1, 1.9, 3.6, 4.6, 99.0]
@@ -800,6 +801,22 @@ def src_maps(M, corr):
     return sx - cs[..., 0], sy - cs[..., 1]
 
 
+def warp_corr(img, M, corr, size, interp=cv2.INTER_LINEAR):
+    """v14: Quelle -> Zielgröße mit Affin-Abbildung M UND CubicPath-Korrektur in einem Schritt (wie felix_direct),
+    damit Maske/Kantenlicht genau auf derselben glatten Bahn liegen wie Felix"""
+    M = np.asarray(M, np.float64)
+    if corr is None:
+        return cv2.warpAffine(img, M.astype(np.float32), size, flags=interp, borderMode=cv2.BORDER_CONSTANT)
+    w, h = size
+    Mi = cv2.invertAffineTransform(M)
+    xs = np.arange(w, dtype=np.float32)[None, :]
+    ys = np.arange(h, dtype=np.float32)[:, None]
+    sx = (Mi[0, 0] * xs + Mi[0, 1] * ys + Mi[0, 2]).astype(np.float32)
+    sy = (Mi[1, 0] * xs + Mi[1, 1] * ys + Mi[1, 2]).astype(np.float32)
+    cs = cv2.remap(corr, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return cv2.remap(img, sx - cs[..., 0], sy - cs[..., 1], interp, borderMode=cv2.BORDER_CONSTANT)
+
+
 def felix_direct(frame, asrc, corr, mats):
     """v14: Felix aus dem Originalbild ins Ausgabebild, je Bewegungs-Unterbild EINE Abbildung (Lanczos).
     Rückgabe: Grauwert (Mittel der Unterbilder, 0..1) und Alpha (wie v13: (a-0.12)/0.8 je Unterbild)"""
@@ -891,7 +908,7 @@ def felix_tone(g, a, fm, hm, kz):
     return y
 
 
-def scene_parts(shot, t, ghost, frame, asrc):
+def scene_parts(shot, t, ghost, frame, asrc, corr=None):
     """v14: Szenen-Ebenen ohne Felix-Bild (Szenenpixel): Hintergrund, Lichtkugeln vorn, Dunst, Strahlen vorn,
     Kantenlicht; dazu Alpha (für Glitzer/Bewegung), Gesicht und die Abbildung Quelle -> Szene"""
     fxs, fys = shot.face_src(t)
@@ -899,7 +916,7 @@ def scene_parts(shot, t, ghost, frame, asrc):
     tx = FACE_X[shot.slot] * WS
     ty = FACE_Y[shot.slot] * HS
     M = np.array([[s, 0, tx - s * fxs], [0, s, ty - s * fys]], np.float64)
-    a = cv2.warpAffine(asrc, M.astype(np.float32), (WS, HS), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    a = warp_corr(asrc, M, corr, (WS, HS))                   # v14: mit Bahn-Korrektur (sonst springt das Kantenlicht)
     a = np.clip((a - 0.12) / 0.8, 0, 1)
     fh = shot.fh * s
     fm = face_mask((HS, WS), tx, ty, fh)
@@ -920,8 +937,7 @@ def scene_parts(shot, t, ghost, frame, asrc):
         dl = np.hypot(_XX - info_rp[0], _YY - info_rp[1])
         rim = rim * np.clip(1.3 * np.exp(-(dl / (0.75 * HW)) ** 1.5), 0, 1)
     Mh = (M * 0.5).astype(np.float32)
-    gs = cv2.warpAffine(frame, Mh, (HW, HH), flags=cv2.INTER_LINEAR,
-                        borderMode=cv2.BORDER_CONSTANT) / 255.0
+    gs = warp_corr(frame, Mh, corr, (HW, HH)) / 255.0
     tex = np.clip(0.55 + 6.0 * (gs - cv2.GaussianBlur(gs, (0, 0), 1.5)), 0, 1.3)
     ox = int(t * 25 + 37 * shot.i) % (SMOKE_B.shape[1] - HW)
     rim = rim * tex * (0.25 + 0.95 * SMOKE_B[:HH, ox:ox + HW])
@@ -1381,7 +1397,7 @@ _TRENV = None
 
 
 def tr_env(t):
-    """v14: 1 in den Übergängen (Datamosh-Fenster TRW und Z-Schnitte), weich (0,1 s) auf 0 außerhalb"""
+    """v14: 1 in den Übergängen (Datamosh-Fenster TRW und Z-Schnitte), weich (ROT_RAMP s) auf 0 außerhalb"""
     global _TRENV
     if _TRENV is None:
         iv = [(s0, s0 + L / FPS) for (s0, L, *_r) in TRW]
@@ -1390,7 +1406,13 @@ def tr_env(t):
                 c = z['cut'] + r * LOOP
                 iv.append((c - z['pre'], c + z['dur']))
         _TRENV = iv
-    return max([env(t, a - 0.10, a, b, b + 0.10) for a, b in _TRENV] + [0.0])
+    v = 0.0
+    for a, b in _TRENV:                                          # weich ein/aus (Smootherstep), sonst Dreh-Ruck am Rand
+        if a <= t <= b:
+            return 1.0
+        u = (t - (a - ROT_RAMP)) / ROT_RAMP if t < a else ((b + ROT_RAMP) - t) / ROT_RAMP
+        v = max(v, smootherstep(u))
+    return v
 
 
 GLIDE_TAU, GLIDE_D = 8.0, 24.0                                   # v13: Zeitkonstante / Länge (Bilder) des Ausgleitens nach dem Schlag
@@ -1818,7 +1840,7 @@ class Renderer:
         self.ensure(need)
         rng = np.random.default_rng(1000 + n)
         frame_f, asrc, corr = shot.get_src(t)                   # v14: Originalbild (Kopf zeitlich beruhigt), noch kein Resampling
-        sp = scene_parts(shot, t, f['ghost'], frame_f, asrc)
+        sp = scene_parts(shot, t, f['ghost'], frame_f, asrc, corr)
         a, face, info = sp['a'], sp['face'], sp['info']
         fm_s = face_mask((HS, WS), face[0], face[1], face[2], 1.15)
         # Körperbewegung (für die Glitzer-Partikel)
@@ -2087,7 +2109,7 @@ class Renderer:
                 if v_ is not None:
                     self.spd = v_ if self.spd is None else 0.5 * v_ + 0.5 * self.spd
                 T *= speed_gain(self.spd if self.spd is not None else 0.0)
-            cands = [-0.8, -0.4, 0.0, 0.5, 1.0, 1.6, 2.3, 3.0, 3.8, 4.8, 6.0, 7.5, 9.0]   # v14: mehr Reserve (kein Schärfen in der Szene mehr)
+            cands = [-0.8, -0.4, 0.0, 0.5, 1.0, 1.6, 2.3, 3.0, 3.8, 4.8, 6.0]   # wie v13 (mehr macht dunkle Körper knusprig, Kopf zählt nicht mehr mit)
             vals = [sharp_measure_keep(np.clip(o_f + c_ * dsw, c_lo, c_hi), keep) for c_ in cands]   # v14: Ziel nur außerhalb des Kopfs
             sv = np.sqrt(np.maximum(vals, 0))
             amt = float(np.interp(np.sqrt(T), sv, cands)) if all(np.diff(sv) > 0) else cands[int(np.argmin(np.abs(np.array(vals) - T)))]
