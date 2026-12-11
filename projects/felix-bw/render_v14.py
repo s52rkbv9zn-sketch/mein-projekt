@@ -63,6 +63,7 @@ HEAD_SHARP_SLOT = dict(C=0.25)                                 # Profil-Shot (we
 HEAD_SIG = float(os.environ.get('HEAD_SIG', 1.0))
 TEMP_W = float(os.environ.get('TEMP_W', 0.5))                  # v14: zeitlicher Filter im Kopf (Anteil Vorbild)
 ROT_TR_ONLY = os.environ.get('ROT_ALL') is None                # v14: Kamera-Drehung nur in Übergängen
+CLAHE_SCENE = os.environ.get('CLAHE_SCREEN') is None            # v14: CLAHE-Kacheln an der Szene statt am Bildraster
 ROT_RAMP = float(os.environ.get('ROT_RAMP', 0.15))             # v14: Ein-/Ausblenden der Drehung am Übergang (s)
 # v13: Schärfe-Ziel nach Bildtempo (px je Bild bei 320 px Breite, gemessen wie die Prüfung: ECC affin 256x160).
 # Ruhige Bilder schärfer, 1,5-4 px weicher (Bewegungsunschärfe wird nicht mehr weggeschärft) -> Vorlage: 58/60/30 %
@@ -879,19 +880,59 @@ def clahe_for(kz):
     return _CLAHE_C[key]
 
 
+def clahe_scene(y, Mc, clip=2.6, nt=10):
+    """v14: CLAHE wie v13 (10x10 Kacheln auf der SZENE, clipLimit 2,6), aber im Ausgabebild angewendet:
+    Kacheln hängen an der Szene (wandern mit der Kamera, wachsen mit dem Zoom) statt fest am Bildraster.
+    Sonst ändert sich der lokale Kontrast, wenn Felix über eine Kachelgrenze gleitet (Textur schwimmt) und
+    springt, wenn die Kachelzahl mit dem Zoom umschlägt. y: 0..1 (HxW), Mc: Szene -> Ausgabe (2x3)."""
+    Mi = cv2.invertAffineTransform(np.asarray(Mc, np.float64))
+    sx = (Mi[0, 0] * _OX + Mi[0, 1] * _OY + Mi[0, 2]).astype(np.float32)
+    sy = (Mi[1, 0] * _OX + Mi[1, 1] * _OY + Mi[1, 2]).astype(np.float32)
+    tw, th = WS / nt, HS / nt
+    y8 = np.clip(y * 255, 0, 255).astype(np.int32)             # wie v13: (y*255).astype(uint8)
+    ti = np.clip(np.floor(sx / tw), 0, nt - 1).astype(np.int32)
+    tj = np.clip(np.floor(sy / th), 0, nt - 1).astype(np.int32)
+    hist = np.bincount(((tj * nt + ti) * 256 + y8).ravel(), minlength=nt * nt * 256).reshape(nt * nt, 256).astype(np.float64)
+    cnt = hist.sum(1, keepdims=True)
+    lim = np.maximum(1.0, clip * cnt / 256.0)
+    exc = np.maximum(hist - lim, 0).sum(1, keepdims=True)
+    hist = np.minimum(hist, lim) + exc / 256.0
+    lut = np.where(cnt > 0, np.cumsum(hist, 1) * 255.0 / np.maximum(cnt, 1), np.arange(256)[None, :])
+    lut = np.clip(lut, 0, 255).astype(np.float32).ravel()
+    u = sx / tw - 0.5
+    v = sy / th - 0.5
+    i0 = np.floor(u)
+    j0 = np.floor(v)
+    fu = (u - i0).astype(np.float32)
+    fv = (v - j0).astype(np.float32)
+    i0 = i0.astype(np.int32)
+    j0 = j0.astype(np.int32)
+    i1 = np.clip(i0 + 1, 0, nt - 1)
+    j1 = np.clip(j0 + 1, 0, nt - 1)
+    i0 = np.clip(i0, 0, nt - 1)
+    j0 = np.clip(j0, 0, nt - 1)
+    L = lambda j, i: lut[(j * nt + i) * 256 + y8]
+    c = (1 - fv) * ((1 - fu) * L(j0, i0) + fu * L(j0, i1)) + fv * ((1 - fu) * L(j1, i0) + fu * L(j1, i1))
+    return c / 255.0
+
+
 def odd(x):
     return max(3, int(round(x)) // 2 * 2 + 1)
 
 
-def felix_tone(g, a, fm, hm, kz):
+def felix_tone(g, a, fm, hm, kz, Mc=None, kzk=None):
     """v14: Tonwerte und Zeichnung von Felix im Ausgabebild (Kernel = v13-Szenenpixel * kz).
     Kopf (hm): kein CLAHE, keine Zeichnung, kein Schärfen; Gesicht (fm) mit der Tonkurve von v11 (Rest wie v13)"""
     nh = 1 - hm
     nf = 1 - fm
     y = np.clip((g - LOOK['black']) / (LOOK['white'] - LOOK['black']), 0, 1) ** LOOK['gamma']
-    c = clahe_for(kz).apply((y * 255).astype(np.uint8)).astype(np.float32) / 255
+    if Mc is not None and CLAHE_SCENE:
+        c = clahe_scene(y, Mc)                                    # Kacheln an der Szene (kein Schwimmen/Springen)
+    else:
+        c = clahe_for(kz).apply((y * 255).astype(np.uint8)).astype(np.float32) / 255
     wd = 1 - sstep(0.22, 0.55, y)
     y = y + (c - y) * LOOK['clahe'] * wd * nh
+    kk = kz if kzk is None else kzk                               # ganzzahlige Kerne: je Shot fest (kein Umschlagen mit dem Zoom)
     y = LUT[np.clip((y * 1023 + 0.5).astype(np.int32), 0, 1023)]
     y = y + sstep(0.5, 0.85, y) * LOOK['hi_boost'] * nf
     yr = np.where(y > 0.68, 0.68 + 0.26 * (1 - np.exp(-(y - 0.68) / 0.26)), y)     # v12: Haut rollt aus (Körper)
@@ -899,12 +940,12 @@ def felix_tone(g, a, fm, hm, kz):
     y = yr * nf + y11 * fm
     s2 = 2.0 * kz
     det = np.clip(g - cv2.GaussianBlur(g, (0, 0), s2), -0.035, 0.035)
-    y = y + det * 2.6 * sstep(0.6, 0.9, y) * nh * flat_w(g, s2, odd(7 * kz))
+    y = y + det * 2.6 * sstep(0.6, 0.9, y) * nh * flat_w(g, s2, odd(7 * kk))
     dmid = np.clip(cv2.GaussianBlur(g, (0, 0), 1.0 * kz) - cv2.GaussianBlur(g, (0, 0), 6.0 * kz), -0.07, 0.07)
     dmid = np.minimum(dmid, 0) + 0.3 * np.maximum(dmid, 0)
-    y = y + dmid * 1.8 * sstep(0.6, 0.85, y) * nh * flat_w(g, s2, odd(15 * kz))
-    eb = np.clip((a - cv2.erode(a, np.ones((odd(11 * kz),) * 2, np.uint8))) * 1.6, 0, 1) * (1 - fm)
-    y = y * (1 - eb) + np.minimum(y, cv2.erode(y, np.ones((odd(9 * kz),) * 2, np.uint8))) * eb
+    y = y + dmid * 1.8 * sstep(0.6, 0.85, y) * nh * flat_w(g, s2, odd(15 * kk))
+    eb = np.clip((a - cv2.erode(a, np.ones((odd(11 * kk),) * 2, np.uint8))) * 1.6, 0, 1) * (1 - fm)
+    y = y * (1 - eb) + np.minimum(y, cv2.erode(y, np.ones((odd(9 * kk),) * 2, np.uint8))) * eb
     return y
 
 
@@ -1397,7 +1438,7 @@ _TRENV = None
 
 
 def tr_env(t):
-    """v14: 1 in den Übergängen (Datamosh-Fenster TRW und Z-Schnitte), weich (ROT_RAMP s) auf 0 außerhalb"""
+    """v14: Gewicht der Kamera-Drehung: 0 außerhalb der Übergänge (Datamosh-Fenster TRW und Z-Schnitte), darin weich auf 1 (ROT_RAMP s)"""
     global _TRENV
     if _TRENV is None:
         iv = [(s0, s0 + L / FPS) for (s0, L, *_r) in TRW]
@@ -1407,11 +1448,10 @@ def tr_env(t):
                 iv.append((c - z['pre'], c + z['dur']))
         _TRENV = iv
     v = 0.0
-    for a, b in _TRENV:                                          # weich ein/aus (Smootherstep), sonst Dreh-Ruck am Rand
-        if a <= t <= b:
-            return 1.0
-        u = (t - (a - ROT_RAMP)) / ROT_RAMP if t < a else ((b + ROT_RAMP) - t) / ROT_RAMP
-        v = max(v, smootherstep(u))
+    for a, b in _TRENV:                                          # Ein-/Ausblenden INNERHALB des Übergangs (Smootherstep):
+        if a < t < b:                                            # außerhalb exakt 0, die ruhigen Bilder davor/danach bleiben ruckfrei
+            r = min(ROT_RAMP, 0.5 * (b - a))
+            v = max(v, smootherstep(min(t - a, b - t) / r))
     return v
 
 
@@ -1890,7 +1930,7 @@ class Renderer:
         cmats = [cam_matrix(c_) for c_ in cam_subframes(cp, cam, SHUTTER if calm_cam else SHUTTER_TR)]
         Ms3 = a3(sp['M'])
         g_o, a_o = felix_direct(frame_f, asrc, corr, [(a3(Mc_) @ Ms3)[:2] for Mc_ in cmats])
-        interp = cv2.INTER_LANCZOS4 if len(cmats) <= 3 else cv2.INTER_LINEAR
+        interp = cv2.INTER_LANCZOS4                              # immer Lanczos wie v13 (Wechsel linear/Lanczos ließ Lichtkanten flackern)
         zer = np.zeros((HS, WS), np.float32)
         L1 = warp_layers(np.dstack([sp['bg'], sp['dunst'], sp['rim'], sp['fo'] if sp['fo'] is not None else zer]).astype(np.float32),
                          cmats, interp)
@@ -1910,7 +1950,8 @@ class Renderer:
         hm = np.clip(np.maximum(hreg * sstep(0.1, 0.5, a_o), face_mask((H, W), fxo, fyo, fho, 1.0)), 0, 1)   # Kopf: Gesicht, Haare, Hals
         hz = np.clip(hreg * 1.6, 0, 1)                          # Kopfzone für Glitch (auch direkt daneben)
         self.hm = hm
-        y = felix_tone(g_o, a_o, fm, hm, cam[0] * cam[4] / SS) + rim_o
+        kzk = camera(shot.start + 0.5 * shot.dur, shot)[0] / SS    # Kerngröße je Shot fest
+        y = felix_tone(g_o, a_o, fm, hm, cam[0] * cam[4] / SS, Mc, kzk) + rim_o
         out = bg_o * (1 - a_o) + np.clip(y, 0, 1.3) * a_o
         if sp['fo'] is not None:                                 # Orbs vorn, aber nie über dem Gesicht
             out = out + fo_o * (1 - 0.8 * fm * a_o)
