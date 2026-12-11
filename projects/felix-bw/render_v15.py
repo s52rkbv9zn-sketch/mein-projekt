@@ -96,7 +96,7 @@ STRIPS15 = os.environ.get('BLOCKS14') is None                   # Glitch als hel
 GLIT15 = os.environ.get('GLIT14') is None                       # Glitzer nur Strom + Kontur
 FLASH_SHIFT = int(os.environ.get('FLASH_SHIFT', 2))             # Blitze so viele Bilder später
 HOT240 = float(os.environ.get('HOT240', 1.0))                   # Licht-Kerne heller (0 = aus)
-HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.44)), float(os.environ.get('HOT_HI', 0.78))
+HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.36)), float(os.environ.get('HOT_HI', 0.78))
 INTRO_SIL, INTRO_SIL_F = 0.22, 0.30                              # Silhouette: Helligkeit Körper / Gesicht
 RAISE_CAP0, RAISE_CAP1 = float(os.environ.get('RAISE_CAP0', 0.05)), float(os.environ.get('RAISE_CAP1', 0.9))
 BR_T = float(os.environ.get('BR_T', 1.07))                        # v15: Mittel etwas unter der Vorlage (Pulli dunkel -> Rest würde sonst grau)
@@ -750,7 +750,7 @@ def stage_back(t):
     sm = smoke_at(t, 'A')
     cx = INTRO_X * HW
     d = np.sqrt(((X - cx) / (0.070 * HW)) ** 2 + ((Y - 0.60 * HH) / (0.50 * HH)) ** 2)      # r2: Säule steigt von unten auf, oben dunkel
-    col = 1.10 * np.exp(-d ** 2.4) + 0.20 * np.exp(-(d / 1.7) ** 2) + 0.05 * np.exp(-(d / 4.0) ** 2)   # kaum Grauschleier ringsum
+    col = 1.10 * np.exp(-d ** 2.4) + 0.12 * np.exp(-(d / 1.7) ** 2) + 0.05 * np.exp(-(d / 4.0) ** 2)   # kaum Grauschleier ringsum
     streak = cv2.GaussianBlur(sm, (0, 0), sigmaX=1.0, sigmaY=12.0)              # feine senkrechte Schlieren in der Säule
     col = col * (0.78 + 0.35 * streak)
     arches = np.zeros_like(X)
@@ -758,7 +758,7 @@ def stage_back(t):
         da = np.sqrt(((X - xa * HW) / (wa * HW)) ** 2 + ((Y - 0.98 * HH) / (0.32 * HH)) ** 2)
         arches += amp * np.exp(-da ** 3.0)
     haze = 0.025 * sstep(0.60, 1.0, Y / HH)
-    return col + (0.9 * arches + haze) * (0.55 + 0.45 * sm)
+    return col + (0.6 * arches + haze) * (0.55 + 0.45 * sm)
 
 
 _SPARK = None
@@ -858,7 +858,7 @@ def lights(shot, tl, t, face):
     elif s == 'G':
         P = (HW * 0.08, HH * 0.05)
         back += 0.38 * blob(P, HW * 0.15, 2.0) * (0.3 + 0.7 * sm)
-        back += 0.60 * blob(P, HW * 0.035, 1.3) + 0.17 * blob(P, HW * 0.32, 1.1) * (0.5 + 0.5 * sm)   # r2: heller Kern, weicher Abfall (keine Scheibe)
+        back += 1.00 * blob(P, HW * 0.035, 1.3) + 0.12 * blob(P, HW * 0.32, 1.1) * (0.5 + 0.5 * sm)   # r2: heller Kern, weicher Abfall (keine Scheibe)
         back += 0.10 * blob((fx + fh * 0.4, fy + fh * 2.2), fh * 4.0, 1.1) * (0.5 + 0.5 * sm)        # leichter Schein hinter Felix
         if shot.round == 1:                                       # Schluss: Strahlen-Ausbruch aus dem Körper
             burst = env(tl - FLASH_SHIFT / FPS, 4.70, 4.82, 4.90, 4.96)
