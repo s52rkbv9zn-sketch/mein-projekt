@@ -135,7 +135,7 @@ IMP_XY = float(os.environ.get('IMP_XY', 46.0))                   # v16: Versatz 
 IMP_TAU = float(os.environ.get('IMP_TAU', 7.0)) / 60             # v16: Zeitkonstante (nach ~22 Bildern ausgeklungen)
 RAY_SWAY = float(os.environ.get('RAY_SWAY', 0.11))               # v16: Strahlen schwenken (rad)
 RAY_M = {(0, 'B'): 1.3, (0, 'C'): 1.6, (0, 'D'): 1.6, (0, 'E'): 1.6, (0, 'F'): 1.3, (0, 'G'): 1.6,
-         (1, 'D'): 1.5, (1, 'E'): 1.4, (1, 'F'): 1.2, (1, 'G'): 1.6}       # je Szene: Ausschlag und Tempo des Schwenks
+         (1, 'C'): 1.6, (1, 'D'): 1.5, (1, 'E'): 1.4, (1, 'F'): 1.2, (1, 'G'): 1.6}       # je Szene: Ausschlag und Tempo des Schwenks
 _RAY_M = [1.0]
 INTRO16_Z = float(os.environ.get('INTRO16_Z', 1.04))             # v16: Zoom des Anfangs 1,00 -> 1,04
 POST_CL = os.environ.get('POST_CL')                              # v15: Bildstabilisierung (wie Warp-Stabilizer) aus der Messung des fertigen Videos
@@ -644,6 +644,7 @@ def glide15(t, shot):
 
 IMP_SLOT = dict(A=0.0, B=1.5, C=1.3, D=1.0, E=1.0, F=1.0, F2=1.0, G=1.5)          # Runde 1
 IMP_SLOT2 = dict(A=0.0, B=1.5, C=1.5, D=2.0, E=1.5, F=0.8, F2=0.8, G=1.5)         # Runde 2
+IMP_GAIN = float(os.environ.get('IMP_GAIN', 1.0))
 IMP_XYM = {(0, 'G'): 3.0, (0, 'F'): 1.5, (1, 'G'): 2.0}                                                          # nur Versatz stärker (Zoom bleibt)
 
 
@@ -654,7 +655,7 @@ def impulses(t, shot):
     """v16: Kamera-Impuls an jedem Schlag im Shot: Geschwindigkeit springt am Schlag an und klingt exponentiell aus
     (tau IMP_TAU, nach ~22 Bildern unter 5 %). Zoom schiebt je Schlag weiter hinein (im Shot), Versatz wechselt die
     Richtung (goldener Winkel), dadurch kein Wegdriften. Nicht in den ersten 3 Bildern eines Shots (Übergang)."""
-    k = (IMP_SLOT2 if shot.round else IMP_SLOT).get(shot.slot, 0.0)
+    k = (IMP_SLOT2 if shot.round else IMP_SLOT).get(shot.slot, 0.0) * IMP_GAIN
     if k <= 0:
         return 0.0, 0.0, 0.0
     iz = ix = iy = 0.0
@@ -2689,7 +2690,8 @@ class Renderer:
             cp, _ = self.cam_full(t - 1.0 / FPS, shot, P)
         if self.last_shot != k and self.last_out is not None:
             stl = shot.start - shot.round * LOOP
-            self.fade = None if abs(stl - 3.0667) < 0.02 else dict(img=self.last_pre, n=0,
+            hard = abs(stl - 3.0667) < 0.02 or (BLOOM16 and abs(stl - 3.9333) < 0.02)   # v16: im Aufheller harter Schnitt (kein Doppelbild)
+            self.fade = None if hard else dict(img=self.last_pre, n=0,
                                                                    nf=9 if min(abs(stl - 1.1667), abs(stl - 1.9)) < 0.02 else
                                                                    (3 if abs(stl - 3.9333) < 0.02 else 5))
         self.last_shot = k
@@ -2853,11 +2855,11 @@ class Renderer:
                 rr = 0.80 + 0.30 * np.sin(3 * ang + t * 2.1 + 0.7) + 0.20 * np.sin(5 * ang - t * 3.3 + 1.3) + 1.0 * (nz - 0.35)
             shape = np.exp(-(d / np.clip(rr, 0.30, None)) ** 0.9)     # spitz: heller Kern, langer weicher Auslauf
             bq = cv2.resize(np.clip(out, 0, 1) * body_o, (wq, hq), interpolation=cv2.INTER_AREA)
-            shape = np.maximum(shape, np.clip(cv2.GaussianBlur(bq, (0, 0), 4) * 2.2, 0, 1) * np.exp(-(d / 1.5) ** 2))   # wächst über das Motiv
+            shape = np.maximum(shape, np.clip(cv2.GaussianBlur(bq, (0, 0), 12 if BLOOM16 else 4) * 2.2, 0, 1) * np.exp(-(d / 1.5) ** 2))   # wächst über das Motiv (v16: weicher Rand)
             shape = cv2.GaussianBlur(shape, (0, 0), 16)          # Rand ≥ 60 px weich
             rays_ = np.exp(-0.7 * d) * np.clip(0.5 + 0.5 * np.sin(11 * ang + 3 * nz + t * 0.8), 0, 1) ** 3
             rays_ = cv2.GaussianBlur(rays_.astype(np.float32), (0, 0), 2.5)
-            lay = f['bloom'] * (1.0 * shape + 0.28 * np.exp(-d * 0.45) + 0.18 * rays_)   # langer Auslauf + Strahlen, keine Kante
+            lay = f['bloom'] * (1.0 * shape + 0.28 * np.exp(-d * 0.45) + (0.0 if BLOOM16 else 0.18) * rays_)   # langer Auslauf (v16: ohne Sternzacken)
             lay = 0.80 * (1 - np.exp(-lay / 0.80))
             lay = cv2.resize(lay.astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR) * (1 - 0.5 * fm)
             o1 = np.clip(out, 0, 1)
