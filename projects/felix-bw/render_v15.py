@@ -95,10 +95,10 @@ STRIPS15 = os.environ.get('BLOCKS14') is None                   # Glitch als hel
 GLIT15 = os.environ.get('GLIT14') is None                       # Glitzer nur Strom + Kontur
 FLASH_SHIFT = int(os.environ.get('FLASH_SHIFT', 2))             # Blitze so viele Bilder später
 HOT240 = float(os.environ.get('HOT240', 1.0))                   # Licht-Kerne heller (0 = aus)
-HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.56)), float(os.environ.get('HOT_HI', 0.82))
+HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.50)), float(os.environ.get('HOT_HI', 0.78))
 INTRO_SIL, INTRO_SIL_F = 0.22, 0.30                              # Silhouette: Helligkeit Körper / Gesicht
 RAISE_CAP0, RAISE_CAP1 = float(os.environ.get('RAISE_CAP0', 0.05)), float(os.environ.get('RAISE_CAP1', 0.9))
-BR_T = float(os.environ.get('BR_T', 0.95))                        # v15: Mittel etwas unter der Vorlage (Pulli dunkel -> Rest würde sonst grau)
+BR_T = float(os.environ.get('BR_T', 1.03))                        # v15: Mittel etwas unter der Vorlage (Pulli dunkel -> Rest würde sonst grau)
 INTRO_MEAN = float(os.environ.get('INTRO_MEAN', 44.0)) / 255      # mittlere Helligkeit der Bühne (Nutzer: ~44)
 PULLI_LIGHT = float(os.environ.get('PULLI_LIGHT', 0.30))       # 7,15–7,5 s: Licht auf dem Pulli (weich)
 PB_LO, PB_HI = 0.06, 0.20
@@ -110,6 +110,9 @@ STAB_SIG = float(os.environ.get('STAB_SIG', 2.5))               # Gauß-Breite d
 STAB_TONE = int(os.environ.get('STAB_TONE', 1))                  # Bahn auf dem Ton des fertigen Bilds messen
 STAB_LIN = float(os.environ.get('STAB_LIN', 0.06))              # höchstens 6 % Verzerrung
 STAB_PX = float(os.environ.get('STAB_PX', 15.0))                # höchstens 15 Messpixel Schub
+CL_FILE = os.environ.get('CL_FILE')                              # r2: Bahn-Korrektur aus der Messung des fertigen Videos (v15/clbuild.py)
+_CL = np.load(CL_FILE)['D'] if CL_FILE else None                 # je Bild 3x3 im Messraster (256x160, linke 80 %)
+_SM_CL = np.diag([256.0 / (int(W * 0.8) // 2 * 2), 160.0 / H, 1.0])
 # v13: Schärfe-Ziel nach Bildtempo (px je Bild bei 320 px Breite, gemessen wie die Prüfung: ECC affin 256x160).
 # Ruhige Bilder schärfer, 1,5-4 px weicher (Bewegungsunschärfe wird nicht mehr weggeschärft) -> Vorlage: 58/60/30 %
 SPD_V = [0.0, 1.1, 1.9, 3.6, 4.6, 99.0]
@@ -734,16 +737,16 @@ def stage_back(t):
     X, Y = _XX, _YY
     sm = smoke_at(t, 'A')
     cx = INTRO_X * HW
-    d = np.sqrt(((X - cx) / (0.052 * HW)) ** 2 + ((Y - 0.47 * HH) / (0.30 * HH)) ** 2)
-    col = 0.82 * np.exp(-d ** 2.2) + 0.24 * np.exp(-(d / 1.8) ** 2) + 0.11 * np.exp(-(d / 4.5) ** 2) + 0.05
+    d = np.sqrt(((X - cx) / (0.070 * HW)) ** 2 + ((Y - 0.60 * HH) / (0.50 * HH)) ** 2)      # r2: Säule steigt von unten auf, oben dunkel
+    col = 1.10 * np.exp(-d ** 2.4) + 0.20 * np.exp(-(d / 1.7) ** 2) + 0.05 * np.exp(-(d / 4.0) ** 2)   # kaum Grauschleier ringsum
     streak = cv2.GaussianBlur(sm, (0, 0), sigmaX=1.0, sigmaY=12.0)              # feine senkrechte Schlieren in der Säule
     col = col * (0.78 + 0.35 * streak)
     arches = np.zeros_like(X)
     for xa, amp, wa in ((0.15, 0.50, 0.060), (0.29, 0.70, 0.070), (0.47, 0.45, 0.060), (0.63, 0.65, 0.075), (0.78, 0.45, 0.060)):
-        da = np.sqrt(((X - xa * HW) / (wa * HW)) ** 2 + ((Y - 0.98 * HH) / (0.30 * HH)) ** 2)
-        arches += amp * np.exp(-da ** 2.2)
-    haze = 0.22 * sstep(0.50, 1.0, Y / HH)
-    return col + (0.55 * arches + haze) * (0.55 + 0.45 * sm)
+        da = np.sqrt(((X - xa * HW) / (wa * HW)) ** 2 + ((Y - 0.98 * HH) / (0.32 * HH)) ** 2)
+        arches += amp * np.exp(-da ** 3.0)
+    haze = 0.04 * sstep(0.60, 1.0, Y / HH)
+    return col + (1.2 * arches + haze) * (0.55 + 0.45 * sm)
 
 
 _SPARK = None
@@ -770,7 +773,7 @@ def intro_sparks(t):
     xi = np.clip(P[:, 0].astype(np.int32), 0, WS - 1)
     yi = np.clip(P[:, 1].astype(np.int32), 0, HS - 1)
     np.add.at(lay, (yi, xi), b.astype(np.float32))
-    core = cv2.GaussianBlur(lay, (0, 0), 1.1) * 6.0
+    core = cv2.GaussianBlur(lay, (0, 0), 1.1) * 9.0                     # r2: Kerne heller
     glow = cv2.GaussianBlur(lay, (0, 0), 7.0) * 9.0 + cv2.GaussianBlur(lay, (0, 0), 24.0) * 6.0
     return np.clip(core, 0, 1.6) + glow
 
@@ -842,7 +845,8 @@ def lights(shot, tl, t, face):
         rim_dir, rim, rpos = (1.0, -0.3), 1.1, P
     elif s == 'G':
         P = (HW * 0.08, HH * 0.05)
-        back += 0.30 * blob(P, HW * 0.15, 2.0) * (0.3 + 0.7 * sm)
+        back += 0.55 * blob(P, HW * 0.20, 2.0) * (0.3 + 0.7 * sm)                 # r2: Lichtquelle heller und größer
+        back += 0.24 * blob((fx + fh * 0.4, fy + fh * 2.2), fh * 3.4, 1.6) * (0.5 + 0.5 * sm)   # weicher Schein hinter Felix
         if shot.round == 1:                                       # Schluss: Strahlen-Ausbruch aus dem Körper
             burst = env(tl - FLASH_SHIFT / FPS, 4.70, 4.82, 4.90, 4.96)
             if burst > 0:
@@ -1299,7 +1303,7 @@ class Glitter:
             if off != 0 and p1 < 0.5:
                 continue
             wig = wq * (0.016 * np.sin(Y * 0.075 + t * 2 + ph) + 0.008 * np.sin(Y * 0.19 - t * 3 + ph) + 0.004 * np.sin(Y * 0.6 + 3 * ph))
-            wd = np.maximum(0.6, (0.0021 if GLIT15 else 0.0030) * wq * (1 + 0.6 * p2) * (0.55 + 0.9 * np.abs(np.sin(Y * 0.21 + 2 * ph + t * 1.3))))
+            wd = np.maximum(0.6, (0.0032 if GLIT15 else 0.0030) * wq * (1 + 0.6 * p2) * (0.55 + 0.9 * np.abs(np.sin(Y * 0.21 + 2 * ph + t * 1.3))))
             xc = cx[:, None] + off * wq + wig
             tp = top + (0.25 * (y1 - y0) if off != 0 else 0)
             line += amp * np.exp(-((X[None] - xc) / wd) ** 2) * sstep(tp - 2, tp + 4, Y) * (Y <= y1)
@@ -1458,12 +1462,13 @@ class Glitter:
                 self.lnoise = cv2.GaussianBlur(rn, (0, 0), 1.4)
                 self.lnoise /= self.lnoise.std() + 1e-6
             bead = np.clip((np.roll(self.lnoise, int(t * 240) % h, axis=0) + 0.25) * 0.85, 0, 1.6)
-            lay += cv2.GaussianBlur(line, (0, 0), 0.8) * (0.60 + 0.40 * np.minimum(bead, 1.0)) * 1.25 * kl
+            lay += cv2.GaussianBlur(line, (0, 0), 0.8) * (0.60 + 0.40 * np.minimum(bead, 1.0)) * 1.7 * kl
+            lay += cv2.GaussianBlur(line, (0, 0), 6.0) * 0.45 * kl                 # r2: Strom leuchtet (Vorlage: heller Strang)
             ys_, xs_ = np.nonzero(line[::2, ::2] > 0.3)
             if len(xs_):
-                m = int(380 * kl * (1 - bu))
+                m = int(650 * kl * (1 - bu))
                 j = self.r.integers(0, len(xs_), m)
-                sp = 0.012 * w * (0.4 + 1.2 * self.r.random(m))
+                sp = 0.016 * w * (0.4 + 1.2 * self.r.random(m))
                 py_ = np.clip((ys_[j] * 2 + self.r.normal(0, 1, m) * sp).astype(np.int32), 0, h - 1)
                 px_ = np.clip((xs_[j] * 2 + self.r.normal(0, 1, m) * sp).astype(np.int32), 0, w - 1)
                 keep = (fm[py_, px_] < 0.3) & (a[py_, px_] > 0.3)
@@ -1987,7 +1992,7 @@ def fx_at(t, shot):
     if shot.slot == 'F2':
         f['dexp'] = 0.45 * env(tl, 3.915, 3.933, 3.94, 3.965)
     # 4,31 s: Glitzer entsteht über 8 Bilder an der Kontur, füllt den Körper (Schnitt 4,4 s liegt darin)
-    f['build'] = float(np.clip((tl - 4.33) / (14 / FPS), 0, 1))   # v12: 14 Bilder (erst Linie, dann Kontur)
+    f['build'] = float(np.clip((tl - 4.33) / ((25 if GLIT15 else 14) / FPS), 0, 1))   # v12: 14 Bilder; v15: Strom bis ~4,55 s, dann Kontur
     if not r2:
         f['glitter'] = env(tl, 4.30, 4.42, 4.82, 5.02)
     else:
@@ -2383,6 +2388,12 @@ class Renderer:
             asrc = asrc * shot.intro_fade(t)
             self.hot[shot.i] = (INTRO_X * WS, 0.47 * HS)
         Cst = shot.stab.get(n) if (STAB > 0 and getattr(shot, 'stab', None)) else None
+        if _CL is not None and n < len(_CL) and np.abs(_CL[n] - np.eye(3)).max() > 1e-7:   # r2: Rest-Ruckeln aus der Messung nachglätten (nur Felix)
+            Pq = self.hot.get(shot.i)
+            cq = self.cam_full(t, shot, Pq)[0] if Pq is not None else camera(t, shot)
+            Kt = _SM_CL @ a3(cam_matrix(cq))
+            Ccl = np.linalg.inv(Kt) @ _CL[n] @ Kt                 # Messraster -> Szenenpixel
+            Cst = Ccl if Cst is None else Ccl @ Cst
         sp = scene_parts(shot, t, f['ghost'], frame_f, asrc, corr, C=Cst)
         a, face, info = sp['a'], sp['face'], sp['info']
         fm_s = face_mask((HS, WS), face[0], face[1], face[2], 1.15)
@@ -2631,6 +2642,8 @@ class Renderer:
                     print('INTRO %d gain %.2f mean %.1f face %.3f' % (n, kk, float(np.clip(out, 0, 1).mean()) * 255, float((out * fm).sum() / max(fm.sum(), 1))), file=sys.stderr)
             else:
                 kp = np.maximum(pmb, hm) if PULLI else None      # v15: Pulli und Kopf behalten ihren Ton (sonst wandert das Licht der Vorlage in Haare/Falten)
+                if PULLI and any(a_ <= t - FLASH_SHIFT / FPS < b_ for a_, b_ in FLASH_OK):
+                    kp = hm                                      # r2: im Blitz wird auch der Pulli hell (sonst bleibt der Blitz unter 70)
                 out, self.qprev = match_hist(out, fm_t, qn, self.qprev, strength=1.0, keep=kp)
                 out = match_brightness(out, fm_t, float(qn.mean()) * (BR_T if PULLI else 1.0), w=1.0, cap=1.0, keep=kp)   # Gesicht/Pulli bleiben: Rest trägt das Mittel
         elif self.curve is not None:
