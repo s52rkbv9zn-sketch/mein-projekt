@@ -95,12 +95,15 @@ STRIPS15 = os.environ.get('BLOCKS14') is None                   # Glitch als hel
 GLIT15 = os.environ.get('GLIT14') is None                       # Glitzer nur Strom + Kontur
 FLASH_SHIFT = int(os.environ.get('FLASH_SHIFT', 2))             # Blitze so viele Bilder später
 HOT240 = float(os.environ.get('HOT240', 1.0))                   # Licht-Kerne heller (0 = aus)
-HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.62)), float(os.environ.get('HOT_HI', 0.86))
+HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.56)), float(os.environ.get('HOT_HI', 0.82))
 INTRO_SIL, INTRO_SIL_F = 0.22, 0.30                              # Silhouette: Helligkeit Körper / Gesicht
 RAISE_CAP0, RAISE_CAP1 = float(os.environ.get('RAISE_CAP0', 0.05)), float(os.environ.get('RAISE_CAP1', 0.9))
+BR_T = float(os.environ.get('BR_T', 0.95))                        # v15: Mittel etwas unter der Vorlage (Pulli dunkel -> Rest würde sonst grau)
 INTRO_MEAN = float(os.environ.get('INTRO_MEAN', 44.0)) / 255      # mittlere Helligkeit der Bühne (Nutzer: ~44)
-PULLI_LIGHT = float(os.environ.get('PULLI_LIGHT', 0.12))       # 7,15–7,5 s: Licht auf dem Pulli (weich)
-PULLI_LO, PULLI_HI = float(os.environ.get('PULLI_LO', 0.30)), float(os.environ.get('PULLI_HI', 0.50))
+PULLI_LIGHT = float(os.environ.get('PULLI_LIGHT', 0.30))       # 7,15–7,5 s: Licht auf dem Pulli (weich)
+PB_LO, PB_HI = 0.06, 0.20                                         # Pulli-Grundton aus der Quelle
+GL_LO, GL_HI, GL_AMP = float(os.environ.get('GL_LO', 0.07)), float(os.environ.get('GL_HI', 0.17)), float(os.environ.get('GL_AMP', 0.65))
+PULLI_LO, PULLI_HI = float(os.environ.get('PULLI_LO', 0.30)), float(os.environ.get('PULLI_HI', 0.42))
 STAB = float(os.environ.get('STAB', 1.0))                       # Glättung von Felix' Körperbahn (0 = aus)
 STAB_SIG = float(os.environ.get('STAB_SIG', 2.5))               # Gauß-Breite der Bahn-Glättung (Bilder)
 STAB_LIN = float(os.environ.get('STAB_LIN', 0.03))              # höchstens 3 % Verzerrung
@@ -346,7 +349,8 @@ class Shot:
         from scipy.ndimage import gaussian_filter1d
         n0 = int(math.floor((self.start - PAD_T) * FPS))
         n1 = int(math.ceil((self.start + self.dur + PAD_T) * FPS))
-        cf = os.path.join(cache, 'stab15_%s_%d_%d_%d_%.2f_%d_%d.npz' % (self.key, self.i, n0, n1, STAB_SIG, int(INTRO), int(SMOOTH_SRC > 0)))
+        tag = '' if (STAB_LIN, STAB_PX) == (0.03, 5.0) else '_%.3f_%.1f' % (STAB_LIN, STAB_PX)
+        cf = os.path.join(cache, 'stab15_%s_%d_%d_%d_%.2f_%d_%d%s.npz' % (self.key, self.i, n0, n1, STAB_SIG, int(INTRO), int(SMOOTH_SRC > 0), tag))
         if os.path.exists(cf):
             d = np.load(cf)
             return {int(n): C for n, C in zip(d['n'], d['C'])}
@@ -1720,7 +1724,7 @@ class StripMosh:
         tot = float(wgt.sum())
         if tot > 1e-3:
             pr = (wgt / tot).ravel()
-            nnew = int(np.clip(rng.poisson(3.0 + 9.0 * g), 2, 16))
+            nnew = int(np.clip(rng.poisson(5.0 + 14.0 * g), 3, 22))
             for idx in rng.choice(pr.size, nnew, p=pr):
                 y0, x0 = divmod(int(idx), ws)
                 y0, x0 = y0 * q + int(rng.integers(0, q)), x0 * q + int(rng.integers(0, q))
@@ -1732,7 +1736,7 @@ class StripMosh:
                     sh = int(d * rng.uniform(20, 90) * K)
                     life = int(rng.integers(2, 4))
                 else:
-                    bh = int(np.clip(2 + rng.exponential(3.5), 2, 14) * K)
+                    bh = int(np.clip(3 + rng.exponential(4.5), 2, 14) * K)
                     bw = int(80 * K * (600 / 80) ** (rng.random() ** 1.7))
                     sh = int(d * rng.uniform(20, 150) * K * (0.6 + 0.4 * g))
                     life = int(rng.integers(1, 3))
@@ -1747,7 +1751,7 @@ class StripMosh:
                 src = clean[ys:ys + bh, xs:xs + bw].astype(np.float32)
                 if src.size == 0 or float(src.max()) < 0.25:
                     continue
-                mode = 'max' if rng.random() < 0.6 else 'copy'
+                mode = 'max' if rng.random() < 0.5 else 'copy'
                 self.items.append(dict(x=xd, y=yd, p=src * float(rng.uniform(1.0, 1.12)), life=life, mode=mode))
         keep = []
         for b in self.items[-25:]:
@@ -2263,19 +2267,35 @@ class Renderer:
         self.hot[shot.i] = P
         return P
 
-    def pulli(self, g, a, hm, kz, t, shot):
+    def pulli(self, g, a, hm, kz, t, shot, y=None):
         """v15: Pulli-Maske (Freistellung, dunkler Stoff, ohne Kopf/Haut) und sein Ton: tiefschwarzer, glatter
         Grundton aus dem weichgezeichneten (entrauschten) Quellbild, dünne Glanzkanten an Falten (Hochpass, weich
         begrenzt), dazu ein weicher Gauß-Lichtverlauf (7,15–7,5 s wandert er über den Pulli). Werte 0..1"""
-        Lb = cv2.GaussianBlur(g, (0, 0), 6.0 * kz)
         hx = np.clip(hm * 1.6, 0, 1)
-        pm = sstep(0.45, 0.85, a) * (1 - hx) * (1 - sstep(PULLI_LO, PULLI_HI, Lb))
-        pm = cv2.GaussianBlur(pm, (0, 0), 1.5 * kz)
+        # Haut (Hände, Arme) ist in der Quelle klar heller (> 0,5) als der Pulli (< 0,3) mit scharfer Grenze:
+        # Maske scharf an der Haut, 2 px in den Pulli verbreitert (kein dunkler Rand an den Händen)
+        sk = sstep(PULLI_LO, PULLI_HI, cv2.GaussianBlur(g, (0, 0), 0.8 * kz))
+        rd = max(1, int(round(1.6 * kz)))
+        sk = cv2.dilate(sk, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rd + 1, 2 * rd + 1)))
+        sk = cv2.GaussianBlur(sk, (0, 0), 0.9 * kz)
+        pm = sstep(0.45, 0.85, a) * (1 - hx) * (1 - sk)
         Lm = cv2.GaussianBlur(g, (0, 0), 2.0 * kz)
-        base = 0.045 + 0.15 * sstep(0.02, 0.42, Lm)
-        hp = g - cv2.GaussianBlur(g, (0, 0), 2.5 * kz)
-        gl = sstep(0.03, 0.10, hp) * sstep(0.12, 0.35, g)
-        pull = base + 0.50 * gl
+        base = 0.035 + 0.15 * sstep(PB_LO, PB_HI, Lm)                 # Quelle: Pulli 0,06–0,20 -> 9–47 (weicher Verlauf)
+        yy_ = g if y is None else y                                    # Glanz aus dem Tonwert-Bild (Falten deutlicher)
+        hp = cv2.GaussianBlur(yy_, (0, 0), 1.0 * kz) - cv2.GaussianBlur(yy_, (0, 0), 5.0 * kz)
+        gl = sstep(GL_LO, GL_HI, hp)                                   # nur die stärksten Faltenkanten
+        gl = gl * sstep(0.02, 0.25, cv2.GaussianBlur(gl, (0, 0), 0.6 * kz))   # Einzelpunkte (Blöcke) weg, Linien bleiben
+        pull = base + GL_AMP * gl
+        if os.environ.get('PULLI_SAVE'):
+            for ts in os.environ['PULLI_SAVE'].split(','):
+                if abs(t - float(ts)) < 0.5 / FPS:
+                    np.savez_compressed(os.environ.get('PULLI_SAVE_DIR', '.') + '/psave_%.3f.npz' % t, g=g.astype(np.float16), a=a.astype(np.float16), hm=hm.astype(np.float16), y=(g if y is None else y).astype(np.float16))
+        if os.environ.get('PULLI_STATS'):
+            mk = pm > 0.5
+            if mk.sum() > 100:
+                print('PST t %.3f g %s hp %s gl>0.5 %.4f base %s' % (t, np.round(np.percentile(g[mk], [10, 50, 90, 99]), 3),
+                      np.round(np.percentile(hp[mk], [50, 90, 99, 99.9]), 3), float((gl[mk] * GL_AMP + base[mk] > 0.55).mean()),
+                      np.round(np.percentile(base[mk], [10, 50, 90]), 3)), file=sys.stderr)
         tl = t - shot.round * LOOP
         A = PULLI_LIGHT * env(t, 7.10, 7.22, 7.40, 7.55) if (shot.slot == 'D' and shot.round == 1) else 0.0
         if A > 1e-3:
@@ -2294,7 +2314,7 @@ class Renderer:
                 ly = cy + sx * (-0.6 + 0.6 * smootherstep(u))
                 sig = 0.9 * sx
                 d2 = ((_OX - lx) ** 2 + (_OY - ly) ** 2) / (2 * sig * sig)
-                pull = pull + A * np.exp(-d2)
+                pull = pull + A * np.exp(-d2) * (0.6 + 0.8 * sstep(PB_LO, PB_HI, Lm))   # Licht folgt dem Stoff
         return pm.astype(np.float32), pull.astype(np.float32)
 
     def cam_full(self, t, shot, P):
@@ -2416,7 +2436,7 @@ class Renderer:
         y = felix_tone(g_o, a_o, fm, hm, cam[0] * cam[4] / SS, Mc, kzk)
         pm = np.zeros((H, W), np.float32)
         if PULLI:                                               # v15: Pulli tiefschwarz, glatt, dünne Glanzkanten, weicher Lichtverlauf
-            pm, pull = self.pulli(g_o, a_o, hm, cam[0] * cam[4] / SS, t, shot)
+            pm, pull = self.pulli(g_o, a_o, hm, cam[0] * cam[4] / SS, t, shot, y=y)
             y = y * (1 - pm) + pull * pm
         y = y + rim_o * (1 - 0.7 * pm)
         if intro:                                               # v15: Silhouette vor der Lichtsäule (Kantenlicht bleibt)
@@ -2589,7 +2609,7 @@ class Renderer:
             else:
                 kp = np.maximum(pmb, hm) if PULLI else None      # v15: Pulli und Kopf behalten ihren Ton (sonst wandert das Licht der Vorlage in Haare/Falten)
                 out, self.qprev = match_hist(out, fm_t, qn, self.qprev, strength=1.0, keep=kp)
-                out = match_brightness(out, fm_t, float(qn.mean()), w=1.0, cap=1.0, keep=kp)   # Gesicht/Pulli bleiben: Rest trägt das Mittel
+                out = match_brightness(out, fm_t, float(qn.mean()) * (BR_T if PULLI else 1.0), w=1.0, cap=1.0, keep=kp)   # Gesicht/Pulli bleiben: Rest trägt das Mittel
         elif self.curve is not None:
             tgt = float(self.curve[min(n, len(self.curve) - 1)])
             out = match_brightness(out, fm, tgt)
