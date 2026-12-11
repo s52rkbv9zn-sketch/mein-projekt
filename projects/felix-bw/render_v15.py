@@ -99,7 +99,7 @@ HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.50)), float(os.environ.get('HO
 INTRO_SIL, INTRO_SIL_F = 0.22, 0.30                              # Silhouette: Helligkeit Körper / Gesicht
 RAISE_CAP0, RAISE_CAP1 = float(os.environ.get('RAISE_CAP0', 0.05)), float(os.environ.get('RAISE_CAP1', 0.9))
 BR_T = float(os.environ.get('BR_T', 1.03))                        # v15: Mittel etwas unter der Vorlage (Pulli dunkel -> Rest würde sonst grau)
-INTRO_MEAN = float(os.environ.get('INTRO_MEAN', 44.0)) / 255      # mittlere Helligkeit der Bühne (Nutzer: ~44)
+INTRO_MEAN = float(os.environ.get('INTRO_MEAN', 42.5)) / 255      # mittlere Helligkeit der Bühne (Nutzer: ~44)
 PULLI_LIGHT = float(os.environ.get('PULLI_LIGHT', 0.30))       # 7,15–7,5 s: Licht auf dem Pulli (weich)
 PB_LO, PB_HI = 0.06, 0.20
 SK_LO, SK_HI = 0.44, 0.58                                         # Haut in der Quelle (Hände/Arme > 0,5, Pulli < 0,3)
@@ -845,8 +845,9 @@ def lights(shot, tl, t, face):
         rim_dir, rim, rpos = (1.0, -0.3), 1.1, P
     elif s == 'G':
         P = (HW * 0.08, HH * 0.05)
-        back += 0.55 * blob(P, HW * 0.20, 2.0) * (0.3 + 0.7 * sm)                 # r2: Lichtquelle heller und größer
-        back += 0.24 * blob((fx + fh * 0.4, fy + fh * 2.2), fh * 3.4, 1.6) * (0.5 + 0.5 * sm)   # weicher Schein hinter Felix
+        back += 0.30 * blob(P, HW * 0.15, 2.0) * (0.3 + 0.7 * sm)
+        back += 0.55 * blob(P, HW * 0.035, 1.3) + 0.10 * blob(P, HW * 0.30, 1.1) * (0.5 + 0.5 * sm)   # r2: heller Kern, weicher Abfall (keine Scheibe)
+        back += 0.07 * blob((fx + fh * 0.4, fy + fh * 2.2), fh * 4.0, 1.1) * (0.5 + 0.5 * sm)        # leichter Schein hinter Felix
         if shot.round == 1:                                       # Schluss: Strahlen-Ausbruch aus dem Körper
             burst = env(tl - FLASH_SHIFT / FPS, 4.70, 4.82, 4.90, 4.96)
             if burst > 0:
@@ -1302,7 +1303,7 @@ class Glitter:
         for off, amp, ph in ((0.0, 1.0, 0.0),):                            # ein geschwungener Strang (kein paralleler Streifen)
             if off != 0 and p1 < 0.5:
                 continue
-            wig = wq * (0.016 * np.sin(Y * 0.075 + t * 2 + ph) + 0.008 * np.sin(Y * 0.19 - t * 3 + ph) + 0.004 * np.sin(Y * 0.6 + 3 * ph))
+            wig = wq * (0.016 * np.sin(Y * 0.075 + t * 2 + ph) + 0.008 * np.sin(Y * 0.19 - t * 3 + ph) + 0.004 * np.sin(Y * 0.6 + 3 * ph)) * (0.45 if GLIT15 else 1.0)
             wd = np.maximum(0.6, (0.0032 if GLIT15 else 0.0030) * wq * (1 + 0.6 * p2) * (0.55 + 0.9 * np.abs(np.sin(Y * 0.21 + 2 * ph + t * 1.3))))
             xc = cx[:, None] + off * wq + wig
             tp = top + (0.25 * (y1 - y0) if off != 0 else 0)
@@ -1462,13 +1463,13 @@ class Glitter:
                 self.lnoise = cv2.GaussianBlur(rn, (0, 0), 1.4)
                 self.lnoise /= self.lnoise.std() + 1e-6
             bead = np.clip((np.roll(self.lnoise, int(t * 240) % h, axis=0) + 0.25) * 0.85, 0, 1.6)
-            lay += cv2.GaussianBlur(line, (0, 0), 0.8) * (0.60 + 0.40 * np.minimum(bead, 1.0)) * 1.7 * kl
+            lay += cv2.GaussianBlur(line, (0, 0), 0.8) * (0.25 + 0.75 * np.minimum(bead, 1.0)) * 1.4 * kl     # r2: Körnchen mit Lücken
             lay += cv2.GaussianBlur(line, (0, 0), 6.0) * 0.45 * kl                 # r2: Strom leuchtet (Vorlage: heller Strang)
             ys_, xs_ = np.nonzero(line[::2, ::2] > 0.3)
             if len(xs_):
-                m = int(650 * kl * (1 - bu))
+                m = int(950 * kl * (1 - bu))
                 j = self.r.integers(0, len(xs_), m)
-                sp = 0.016 * w * (0.4 + 1.2 * self.r.random(m))
+                sp = 0.013 * w * (0.4 + 1.2 * self.r.random(m))
                 py_ = np.clip((ys_[j] * 2 + self.r.normal(0, 1, m) * sp).astype(np.int32), 0, h - 1)
                 px_ = np.clip((xs_[j] * 2 + self.r.normal(0, 1, m) * sp).astype(np.int32), 0, w - 1)
                 keep = (fm[py_, px_] < 0.3) & (a[py_, px_] > 0.3)
@@ -2122,7 +2123,7 @@ def sharp_measure(img):
     return float(cv2.Laplacian(cv2.medianBlur(x, 3), cv2.CV_64F).var())
 
 
-def match_hist(out, fm, qref, qprev=None, strength=0.85, keep=None):
+def match_hist(out, fm, qref, qprev=None, strength=0.85, keep=None, rcap=True):
     """Tonwerte wie die Vorlage: Rang im eigenen Bild -> Wert der Vorlage (außerhalb des Gesichts).
     Damit stimmen Schwarzanteil, Mittelgrau und Spitzlichter je Bild mit der Vorlage überein."""
     o = np.clip(out, 0, 1.6)
@@ -2139,7 +2140,8 @@ def match_hist(out, fm, qref, qprev=None, strength=0.85, keep=None):
     k = strength * (1 - fm)
     if keep is not None:                                         # v15: Pulli behält seinen Ton
         k = k * (1 - keep)
-        mapped = np.minimum(mapped, o + RAISE_CAP0 + RAISE_CAP1 * o)   # v15: Schwarz wird nicht zu Grau angehoben
+        if rcap:
+            mapped = np.minimum(mapped, o + RAISE_CAP0 + RAISE_CAP1 * o)   # v15: Schwarz wird nicht zu Grau angehoben (nicht im Blitz)
     return o + (mapped - o) * k, qo
 
 
@@ -2642,10 +2644,11 @@ class Renderer:
                     print('INTRO %d gain %.2f mean %.1f face %.3f' % (n, kk, float(np.clip(out, 0, 1).mean()) * 255, float((out * fm).sum() / max(fm.sum(), 1))), file=sys.stderr)
             else:
                 kp = np.maximum(pmb, hm) if PULLI else None      # v15: Pulli und Kopf behalten ihren Ton (sonst wandert das Licht der Vorlage in Haare/Falten)
-                if PULLI and any(a_ <= t - FLASH_SHIFT / FPS < b_ for a_, b_ in FLASH_OK):
-                    kp = hm                                      # r2: im Blitz wird auch der Pulli hell (sonst bleibt der Blitz unter 70)
-                out, self.qprev = match_hist(out, fm_t, qn, self.qprev, strength=1.0, keep=kp)
-                out = match_brightness(out, fm_t, float(qn.mean()) * (BR_T if PULLI else 1.0), w=1.0, cap=1.0, keep=kp)   # Gesicht/Pulli bleiben: Rest trägt das Mittel
+                flash = PULLI and any(a_ <= t - FLASH_SHIFT / FPS < b_ for a_, b_ in FLASH_OK) and float(qn.mean()) > 72 / 255
+                if flash:
+                    kp = hm                                      # r2: im Blitz wird alles außer dem Kopf hell (sonst bleibt der Blitz nach dem Schnitt unter 70)
+                out, self.qprev = match_hist(out, fm_t, qn, self.qprev, strength=1.0, keep=kp, rcap=not flash)
+                out = match_brightness(out, fm_t, float(qn.mean()) * (BR_T if PULLI else 1.0), w=1.0, cap=1.0, keep=None if flash else kp)   # Gesicht/Pulli bleiben: Rest trägt das Mittel
         elif self.curve is not None:
             tgt = float(self.curve[min(n, len(self.curve) - 1)])
             out = match_brightness(out, fm, tgt)
