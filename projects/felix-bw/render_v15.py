@@ -101,13 +101,15 @@ RAISE_CAP0, RAISE_CAP1 = float(os.environ.get('RAISE_CAP0', 0.05)), float(os.env
 BR_T = float(os.environ.get('BR_T', 0.95))                        # v15: Mittel etwas unter der Vorlage (Pulli dunkel -> Rest würde sonst grau)
 INTRO_MEAN = float(os.environ.get('INTRO_MEAN', 44.0)) / 255      # mittlere Helligkeit der Bühne (Nutzer: ~44)
 PULLI_LIGHT = float(os.environ.get('PULLI_LIGHT', 0.30))       # 7,15–7,5 s: Licht auf dem Pulli (weich)
-PB_LO, PB_HI = 0.06, 0.20                                         # Pulli-Grundton aus der Quelle
+PB_LO, PB_HI = 0.06, 0.20
+SK_LO, SK_HI = 0.44, 0.58                                         # Haut in der Quelle (Hände/Arme > 0,5, Pulli < 0,3)
 GL_LO, GL_HI, GL_AMP = float(os.environ.get('GL_LO', 0.07)), float(os.environ.get('GL_HI', 0.17)), float(os.environ.get('GL_AMP', 0.65))
 PULLI_LO, PULLI_HI = float(os.environ.get('PULLI_LO', 0.30)), float(os.environ.get('PULLI_HI', 0.42))
 STAB = float(os.environ.get('STAB', 1.0))                       # Glättung von Felix' Körperbahn (0 = aus)
 STAB_SIG = float(os.environ.get('STAB_SIG', 2.5))               # Gauß-Breite der Bahn-Glättung (Bilder)
-STAB_LIN = float(os.environ.get('STAB_LIN', 0.03))              # höchstens 3 % Verzerrung
-STAB_PX = float(os.environ.get('STAB_PX', 5.0))                 # höchstens 5 Messpixel (~26 Ausgabepixel) Schub
+STAB_TONE = int(os.environ.get('STAB_TONE', 1))                  # Bahn auf dem Ton des fertigen Bilds messen
+STAB_LIN = float(os.environ.get('STAB_LIN', 0.06))              # höchstens 6 % Verzerrung
+STAB_PX = float(os.environ.get('STAB_PX', 15.0))                # höchstens 15 Messpixel Schub
 # v13: Schärfe-Ziel nach Bildtempo (px je Bild bei 320 px Breite, gemessen wie die Prüfung: ECC affin 256x160).
 # Ruhige Bilder schärfer, 1,5-4 px weicher (Bewegungsunschärfe wird nicht mehr weggeschärft) -> Vorlage: 58/60/30 %
 SPD_V = [0.0, 1.1, 1.9, 3.6, 4.6, 99.0]
@@ -349,7 +351,7 @@ class Shot:
         from scipy.ndimage import gaussian_filter1d
         n0 = int(math.floor((self.start - PAD_T) * FPS))
         n1 = int(math.ceil((self.start + self.dur + PAD_T) * FPS))
-        tag = '' if (STAB_LIN, STAB_PX) == (0.03, 5.0) else '_%.3f_%.1f' % (STAB_LIN, STAB_PX)
+        tag = ('' if (STAB_LIN, STAB_PX) == (0.03, 5.0) else '_%.3f_%.1f' % (STAB_LIN, STAB_PX)) + ('_t' if STAB_TONE else '')
         cf = os.path.join(cache, 'stab15_%s_%d_%d_%d_%.2f_%d_%d%s.npz' % (self.key, self.i, n0, n1, STAB_SIG, int(INTRO), int(SMOOTH_SRC > 0), tag))
         if os.path.exists(cf):
             d = np.load(cf)
@@ -370,7 +372,11 @@ class Shot:
             al = self.alpha[k].astype(np.float32) / 255
             if INTRO and self.slot == 'A':
                 al = al * self.intro_fade(t)
-            x = cv2.resize(self.frames[k].astype(np.float32) * al, (self.sw // q, self.sh // q), interpolation=cv2.INTER_AREA)
+            fr_ = self.frames[k].astype(np.float32)
+            if STAB_TONE:                                          # wie das fertige Bild: Pulli dunkel, Haut/Gesicht hell
+                gn = fr_ / 255.0
+                fr_ = (0.05 + sstep(PULLI_LO, PULLI_HI, gn) * gn) * 255.0
+            x = cv2.resize(fr_ * al, (self.sw // q, self.sh // q), interpolation=cv2.INTER_AREA)
             corr = self.cpath.corr(k) if SMOOTH_SRC > 0 else None
             c4 = None if corr is None else cv2.resize(corr, (self.sw // q, self.sh // q), interpolation=cv2.INTER_AREA) / q
             M, _, _, _ = scene_M(self, t)
@@ -2267,23 +2273,34 @@ class Renderer:
         self.hot[shot.i] = P
         return P
 
+    def _dbg(self, name, img, t):
+        ts = os.environ.get('DBG_STAGES')
+        if ts and any(abs(t - float(x)) < 0.5 / FPS for x in ts.split(',')):
+            cv2.imwrite(os.environ.get('DBG_DIR', '.') + '/dbg_%.3f_%s.png' % (t, name), (np.clip(img, 0, 1) * 255).astype(np.uint8))
+
     def pulli(self, g, a, hm, kz, t, shot, y=None):
         """v15: Pulli-Maske (Freistellung, dunkler Stoff, ohne Kopf/Haut) und sein Ton: tiefschwarzer, glatter
         Grundton aus dem weichgezeichneten (entrauschten) Quellbild, dünne Glanzkanten an Falten (Hochpass, weich
         begrenzt), dazu ein weicher Gauß-Lichtverlauf (7,15–7,5 s wandert er über den Pulli). Werte 0..1"""
         hx = np.clip(hm * 1.6, 0, 1)
         # Haut (Hände, Arme) ist in der Quelle klar heller (> 0,5) als der Pulli (< 0,3) mit scharfer Grenze:
-        # Maske scharf an der Haut, 2 px in den Pulli verbreitert (kein dunkler Rand an den Händen)
-        sk = sstep(PULLI_LO, PULLI_HI, cv2.GaussianBlur(g, (0, 0), 0.8 * kz))
-        rd = max(1, int(round(1.6 * kz)))
-        sk = cv2.dilate(sk, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rd + 1, 2 * rd + 1)))
-        sk = cv2.GaussianBlur(sk, (0, 0), 0.9 * kz)
+        # Maske scharf an der Haut (kein dunkler/grauer Rand an den Händen)
+        sk = sstep(SK_LO, SK_HI, cv2.GaussianBlur(g, (0, 0), 0.8 * kz))   # Grenzpixel gehören zum Pulli (kein grauer Saum)
+        sk = cv2.GaussianBlur(sk, (0, 0), 0.6 * kz)
         pm = sstep(0.45, 0.85, a) * (1 - hx) * (1 - sk)
-        Lm = cv2.GaussianBlur(g, (0, 0), 2.0 * kz)
+        # Umgebung, die nicht Stoff ist (Haut, Kopf, außerhalb der Freistellung), für Grundton und Glanz durch Stoff-Grau
+        # ersetzen: sonst färben helle Hände/Hintergrund den Pulli daneben grau (Saum) und erzeugen Schein-Glanz
+        rd = max(1, int(round(2.0 * kz)))
+        sk2 = sstep(0.22, 0.36, cv2.GaussianBlur(g, (0, 0), 0.8 * kz))   # auch der verwischte Saum der Hände
+        nst = np.maximum(sk2, np.maximum(hx, 1 - sstep(0.3, 0.7, a)))
+        nst = cv2.GaussianBlur(cv2.dilate(nst, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rd + 1, 2 * rd + 1))), (0, 0), 1.0 * kz)
+        gp = g * (1 - nst) + 0.08 * nst
+        Lm = cv2.GaussianBlur(gp, (0, 0), 2.0 * kz)
         base = 0.035 + 0.15 * sstep(PB_LO, PB_HI, Lm)                 # Quelle: Pulli 0,06–0,20 -> 9–47 (weicher Verlauf)
         yy_ = g if y is None else y                                    # Glanz aus dem Tonwert-Bild (Falten deutlicher)
+        yy_ = yy_ * (1 - nst) + 0.06 * nst
         hp = cv2.GaussianBlur(yy_, (0, 0), 1.0 * kz) - cv2.GaussianBlur(yy_, (0, 0), 5.0 * kz)
-        gl = sstep(GL_LO, GL_HI, hp)                                   # nur die stärksten Faltenkanten
+        gl = sstep(GL_LO, GL_HI, hp) * (1 - nst)                       # nur die stärksten Faltenkanten
         gl = gl * sstep(0.02, 0.25, cv2.GaussianBlur(gl, (0, 0), 0.6 * kz))   # Einzelpunkte (Blöcke) weg, Linien bleiben
         pull = base + GL_AMP * gl
         if os.environ.get('PULLI_SAVE'):
@@ -2315,6 +2332,10 @@ class Renderer:
                 sig = 0.9 * sx
                 d2 = ((_OX - lx) ** 2 + (_OY - ly) ** 2) / (2 * sig * sig)
                 pull = pull + A * np.exp(-d2) * (0.6 + 0.8 * sstep(PB_LO, PB_HI, Lm))   # Licht folgt dem Stoff
+        if os.environ.get('PULLI_SAVE'):
+            for ts in os.environ['PULLI_SAVE'].split(','):
+                if abs(t - float(ts)) < 0.5 / FPS:
+                    np.savez_compressed(os.environ.get('PULLI_SAVE_DIR', '.') + '/pres_%.3f.npz' % t, pm=pm.astype(np.float16), pull=pull.astype(np.float16), sk=sk.astype(np.float16), nst=nst.astype(np.float16))
         return pm.astype(np.float32), pull.astype(np.float32)
 
     def cam_full(self, t, shot, P):
@@ -2443,6 +2464,7 @@ class Renderer:
             y = (y - rim_o) * (INTRO_SIL * (1 - fm) + INTRO_SIL_F * fm) + rim_o
         self.pm = pm
         out = bg_o * (1 - a_o) + np.clip(y, 0, 1.3) * a_o
+        self._dbg('G_comp', out, t)
         if sp['fo'] is not None:                                 # Orbs vorn, aber nie über dem Gesicht
             out = out + fo_o * (1 - 0.8 * fm * a_o)
         out = out + dunst_o * a_o                                # Dunst vor Felix (sehr schwach)
@@ -2529,6 +2551,7 @@ class Renderer:
                 band = sstep(0.78, 0.97, xx) if side else sstep(0.78, 0.97, 1 - xx)
                 st = cv2.resize(st * band * 2.2, (W, H), interpolation=cv2.INTER_LINEAR)
                 out = out + st * (1 - fm) * float(sstep(0.3, 0.7, dark))
+        self._dbg('F_pre_glow', out, t)
         # Glühen der Lichter
         skin_w = body_o * (1 - lm_o) * (1 - gl_o) * (1 - f['tra']) * (1 - min(1.0, max(0.0, f['bloom'] - 0.30) * 3))   # v12: Haut (kein Licht, kein Übergang)
         hi = np.clip(out - 0.80, 0, None) * (1 - 0.85 * skin_w)  # Glühen nur an Lichtern, nicht als Schleier über der Haut
@@ -2613,6 +2636,7 @@ class Renderer:
         elif self.curve is not None:
             tgt = float(self.curve[min(n, len(self.curve) - 1)])
             out = match_brightness(out, fm, tgt)
+        self._dbg('E_post_match', out, t)
         # v12: Haut nicht ausbrennen: Lichter weich ausrollen, Hautzeichnung aus dem Bild vor dem Abgleich zurück
         if skin_w.max() > 0.05:
             knee, sc = 0.64, 0.20                                # Kurve je Pixel (keine hellen Ränder an den Händen), Haut endet bei ~0,80
@@ -2631,6 +2655,7 @@ class Renderer:
             wsk = skin_w * (1 - fm)                              # Gesicht behält die Kurve wie v11
             out = out + (rolled - out) * wsk
         out = out + (1.0 - out) * 0.65 * (1 - 0.3 * f['tra']) * sstep(0.84, 0.97, out) * (1 - fm) * (1 - 0.95 * skin_w)   # Spitzlichter (Lichter, nicht Haut)
+        self._dbg('D_pre_sharp', out, t)
         # v12: Nachschärfen nach Zoom/Warp (Bild ist S/W = Helligkeit): Radius 1,2 px kräftig, 2,6 px mittel, lokaler Kontrast
         tq = 1 - 0.85 * f['tra']
         o = out
@@ -2667,6 +2692,7 @@ class Renderer:
             if os.environ.get('SHARP_DEBUG'):
                 print('SHARP %d T %.1f amt %.2f lo %.1f hi %.1f' % (n, T, amt, vals[0], vals[-1]), file=sys.stderr)
         out = np.clip(o_f + dsw * amt, c_lo, c_hi)
+        self._dbg('C_sharp', out, t)
         hs = HEAD_SHARP_SLOT.get(shot.slot, HEAD_SHARP) * (1 - 0.85 * f['tra'])
         if hs > 0:                                               # v14: Kopf: einmal schwach nachschärfen (Radius <= 1 px), kein Saum
             k3 = np.ones((3, 3), np.uint8)
@@ -2689,10 +2715,12 @@ class Renderer:
             want = 5.5 / 255
             if m < want and sm_ > 1e-4:
                 out = out + streak * (1 - fm) * min(1.2 / max(float(streak.max()), 1e-3), (want - m) / sm_)
+        self._dbg('B_hot', out, t)
         if HOT240 > 0:                                           # v15: Licht-Kerne heller (Flares, Lichtquellen, Funken), nie Pulli/Haut/Kopf
             lsrc = np.clip((1 - body_o) * sstep(0.30, 0.75, bg_o) + lm_o + (1 - body_o) * gl_o, 0, 1) * (1 - hm) * (1 - pmb)
             core = sstep(HOT_LO, HOT_HI, out) * lsrc
             out = out + (1.0 - out) * 0.92 * core
+        self._dbg('A_lim', out, t)
         if self.refd is not None and self.prev_final is not None:
             rd = float(self.refd[min(n, len(self.refd) - 1)])
             if True:                                               # Sprung höchstens Vorlage + 2 (ruhig) bzw. 1,35 × Vorlage + 3 (Übergang)
