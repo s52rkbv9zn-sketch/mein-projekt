@@ -62,7 +62,8 @@ HEAD_SHARP = float(os.environ.get('HEAD_SHARP', 0.45))        # v14: Kopf: ein s
 HEAD_SHARP_SLOT = dict(C=0.25)                                 # Profil-Shot (weiche Quelle): lieber weicher
 HEAD_SIG = float(os.environ.get('HEAD_SIG', 1.0))
 TEMP_W = float(os.environ.get('TEMP_W', 0.5))                  # v14: zeitlicher Filter im Kopf (Anteil Vorbild)
-ROT_TR_ONLY = os.environ.get('ROT_ALL') is None                # v14: Kamera-Drehung nur in Übergängen
+ROT_TR_ONLY = os.environ.get('ROT_ALL') is None                # v14: Kamera-Drehung nur in Übergängen (mit ROT_TR=1)
+ROT_OFF = os.environ.get('ROT_TR') is None and os.environ.get('ROT_ALL') is None   # v14 Standard: keine Kamera-Drehung
 CLAHE_SCENE = os.environ.get('CLAHE_SCREEN') is None            # v14: CLAHE-Kacheln an der Szene statt am Bildraster
 ROT_RAMP = float(os.environ.get('ROT_RAMP', 0.15))             # v14: Ein-/Ausblenden der Drehung am Übergang (s)
 # v13: Schärfe-Ziel nach Bildtempo (px je Bild bei 320 px Breite, gemessen wie die Prüfung: ECC affin 256x160).
@@ -452,7 +453,9 @@ def camera(t, shot):
         k = kick(t - b)
         if k > 0:
             z += 0.018 * k
-    if ROT_TR_ONLY:                                               # v14: Drehung nur in den Übergängen (Vorlage ~0,07°)
+    if ROT_OFF:                                                   # v14: keine Kamera-Drehung (Vorlage ~0,07°); jede Ein-/Ausblende-Rampe
+        rot = 0.0                                                 # erzeugt selbst Dreh-Beschleunigung
+    elif ROT_TR_ONLY:                                             # (ROT_TR=1: Drehung nur in den Übergängen)
         rot *= tr_env(t)
     return [z, rot, dx, dy, 1.0, W / 2, H / 2]                    # + Übergangs-Zoom zx um Punkt (px, py)
 
