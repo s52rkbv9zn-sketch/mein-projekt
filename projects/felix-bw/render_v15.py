@@ -63,6 +63,7 @@ import sys
 
 import cv2
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
 
 W, H = 1672, 1080
 FPS = 60
@@ -95,10 +96,10 @@ STRIPS15 = os.environ.get('BLOCKS14') is None                   # Glitch als hel
 GLIT15 = os.environ.get('GLIT14') is None                       # Glitzer nur Strom + Kontur
 FLASH_SHIFT = int(os.environ.get('FLASH_SHIFT', 2))             # Blitze so viele Bilder später
 HOT240 = float(os.environ.get('HOT240', 1.0))                   # Licht-Kerne heller (0 = aus)
-HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.50)), float(os.environ.get('HOT_HI', 0.78))
+HOT_LO, HOT_HI = float(os.environ.get('HOT_LO', 0.44)), float(os.environ.get('HOT_HI', 0.78))
 INTRO_SIL, INTRO_SIL_F = 0.22, 0.30                              # Silhouette: Helligkeit Körper / Gesicht
 RAISE_CAP0, RAISE_CAP1 = float(os.environ.get('RAISE_CAP0', 0.05)), float(os.environ.get('RAISE_CAP1', 0.9))
-BR_T = float(os.environ.get('BR_T', 1.03))                        # v15: Mittel etwas unter der Vorlage (Pulli dunkel -> Rest würde sonst grau)
+BR_T = float(os.environ.get('BR_T', 1.07))                        # v15: Mittel etwas unter der Vorlage (Pulli dunkel -> Rest würde sonst grau)
 INTRO_MEAN = float(os.environ.get('INTRO_MEAN', 42.5)) / 255      # mittlere Helligkeit der Bühne (Nutzer: ~44)
 PULLI_LIGHT = float(os.environ.get('PULLI_LIGHT', 0.30))       # 7,15–7,5 s: Licht auf dem Pulli (weich)
 PB_LO, PB_HI = 0.06, 0.20
@@ -113,6 +114,8 @@ STAB_PX = float(os.environ.get('STAB_PX', 15.0))                # höchstens 15 
 CL_FILE = os.environ.get('CL_FILE')                              # r2: Bahn-Korrektur aus der Messung des fertigen Videos (v15/clbuild.py)
 _CL = np.load(CL_FILE)['D'] if CL_FILE else None                 # je Bild 3x3 im Messraster (256x160, linke 80 %)
 _SM_CL = np.diag([256.0 / (int(W * 0.8) // 2 * 2), 160.0 / H, 1.0])
+POST_CL = os.environ.get('POST_CL')                              # v15: Bildstabilisierung (wie Warp-Stabilizer) aus der Messung des fertigen Videos
+_PCL = np.load(POST_CL)['D'] if POST_CL else None                # (v15/clbuild.py): Ganzbild-Warp je Bild gegen das Rest-Wackeln von Felix' Tanz
 # v13: Schärfe-Ziel nach Bildtempo (px je Bild bei 320 px Breite, gemessen wie die Prüfung: ECC affin 256x160).
 # Ruhige Bilder schärfer, 1,5-4 px weicher (Bewegungsunschärfe wird nicht mehr weggeschärft) -> Vorlage: 58/60/30 %
 SPD_V = [0.0, 1.1, 1.9, 3.6, 4.6, 99.0]
@@ -754,8 +757,8 @@ def stage_back(t):
     for xa, amp, wa in ((0.15, 0.50, 0.060), (0.29, 0.70, 0.070), (0.47, 0.45, 0.060), (0.63, 0.65, 0.075), (0.78, 0.45, 0.060)):
         da = np.sqrt(((X - xa * HW) / (wa * HW)) ** 2 + ((Y - 0.98 * HH) / (0.32 * HH)) ** 2)
         arches += amp * np.exp(-da ** 3.0)
-    haze = 0.04 * sstep(0.60, 1.0, Y / HH)
-    return col + (1.2 * arches + haze) * (0.55 + 0.45 * sm)
+    haze = 0.025 * sstep(0.60, 1.0, Y / HH)
+    return col + (0.9 * arches + haze) * (0.55 + 0.45 * sm)
 
 
 _SPARK = None
@@ -854,9 +857,9 @@ def lights(shot, tl, t, face):
         rim_dir, rim, rpos = (1.0, -0.3), 1.1, P
     elif s == 'G':
         P = (HW * 0.08, HH * 0.05)
-        back += 0.30 * blob(P, HW * 0.15, 2.0) * (0.3 + 0.7 * sm)
-        back += 0.55 * blob(P, HW * 0.035, 1.3) + 0.10 * blob(P, HW * 0.30, 1.1) * (0.5 + 0.5 * sm)   # r2: heller Kern, weicher Abfall (keine Scheibe)
-        back += 0.07 * blob((fx + fh * 0.4, fy + fh * 2.2), fh * 4.0, 1.1) * (0.5 + 0.5 * sm)        # leichter Schein hinter Felix
+        back += 0.38 * blob(P, HW * 0.15, 2.0) * (0.3 + 0.7 * sm)
+        back += 0.60 * blob(P, HW * 0.035, 1.3) + 0.17 * blob(P, HW * 0.32, 1.1) * (0.5 + 0.5 * sm)   # r2: heller Kern, weicher Abfall (keine Scheibe)
+        back += 0.10 * blob((fx + fh * 0.4, fy + fh * 2.2), fh * 4.0, 1.1) * (0.5 + 0.5 * sm)        # leichter Schein hinter Felix
         if shot.round == 1:                                       # Schluss: Strahlen-Ausbruch aus dem Körper
             burst = env(tl - FLASH_SHIFT / FPS, 4.70, 4.82, 4.90, 4.96)
             if burst > 0:
@@ -1316,7 +1319,7 @@ class Glitter:
             if off != 0 and p1 < 0.5:
                 continue
             wig = wq * (0.016 * np.sin(Y * 0.075 + t * 2 + ph) + 0.008 * np.sin(Y * 0.19 - t * 3 + ph) + 0.004 * np.sin(Y * 0.6 + 3 * ph)) * (0.45 if GLIT15 else 1.0)
-            wd = np.maximum(0.6, (0.0032 if GLIT15 else 0.0030) * wq * (1 + 0.6 * p2) * (0.55 + 0.9 * np.abs(np.sin(Y * 0.21 + 2 * ph + t * 1.3))))
+            wd = np.maximum(0.6, (0.0024 if GLIT15 else 0.0030) * wq * (1 + 0.6 * p2) * (0.55 + 0.9 * np.abs(np.sin(Y * 0.21 + 2 * ph + t * 1.3))))
             xc = cx[:, None] + off * wq + wig
             tp = top + (0.25 * (y1 - y0) if off != 0 else 0)
             line += amp * np.exp(-((X[None] - xc) / wd) ** 2) * sstep(tp - 2, tp + 4, Y) * (Y <= y1)
@@ -1474,9 +1477,9 @@ class Glitter:
                 rn = np.random.default_rng(7).standard_normal((h, w)).astype(np.float32)
                 self.lnoise = cv2.GaussianBlur(rn, (0, 0), 1.4)
                 self.lnoise /= self.lnoise.std() + 1e-6
-            bead = np.clip((np.roll(self.lnoise, int(t * 240) % h, axis=0) + 0.25) * 0.85, 0, 1.6)
-            lay += cv2.GaussianBlur(line, (0, 0), 0.8) * (0.25 + 0.75 * np.minimum(bead, 1.0)) * 1.4 * kl     # r2: Körnchen mit Lücken
-            lay += cv2.GaussianBlur(line, (0, 0), 6.0) * 0.45 * kl                 # r2: Strom leuchtet (Vorlage: heller Strang)
+            bead = np.clip((np.roll(self.lnoise, int(t * 240) % h, axis=0) - 0.35) * 1.3, 0, 1.6)   # r3: einzelne Körnchen, Lücken dazwischen
+            lay += cv2.GaussianBlur(line, (0, 0), 0.8) * np.minimum(bead, 1.0) ** 1.5 * 1.6 * kl     # flackernder Strom aus Punkten (keine Linie)
+            lay += cv2.GaussianBlur(line * np.minimum(bead, 1.0), (0, 0), 5.0) * 0.30 * kl          # schwacher Schein nur um die Körnchen
             ys_, xs_ = np.nonzero(line[::2, ::2] > 0.3)
             if len(xs_):
                 m = int(950 * kl * (1 - bu))
@@ -2151,11 +2154,12 @@ def match_hist(out, fm, qref, qprev=None, strength=0.85, keep=None, rcap=True):
     if qprev is not None:
         qo = QPREV_W * qprev + (1 - QPREV_W) * qo
     qs = qo + QLEV.astype(np.float32) * 1e-4                     # streng steigend
+    qref = np.maximum.accumulate(gaussian_filter1d(np.asarray(qref, np.float32), 3.0, mode='nearest'))   # r3: Plateaus der 8-bit-Vorlage -> Rampen (sonst Höhenlinien im Dunst)
     xs = np.linspace(0, 1.6, 1024, dtype=np.float32)
     rank = np.interp(xs, qs, QLEV)
     lut = np.interp(rank, QLEV, qref).astype(np.float32)
     lut = np.convolve(np.pad(lut, 6, mode='edge'), np.ones(13) / 13, mode='valid').astype(np.float32)
-    mapped = lut[np.clip((o * (1023 / 1.6) + 0.5).astype(np.int32), 0, 1023)]
+    mapped = np.interp(o, xs, lut).astype(np.float32)             # r3: stufenlos (Tabellen-Stufen wurden vom Gamma zu Höhenlinien)
     k = strength * (1 - fm)
     if keep is not None:                                         # v15: Pulli behält seinen Ton
         k = k * (1 - keep)
@@ -2782,7 +2786,7 @@ class Renderer:
                 if dd > lim:
                     al = lim / dd
                     out = self.prev_final + (out - self.prev_final) * al
-        if self.qref is not None and any(a_ / FPS - 0.2 <= t <= b_ / FPS + 0.2 for a_, b_ in FLASH_PH):   # r2: Phasen genau halten
+        if self.qref is not None:                                # r2/r3: Blitz-Phasen genau halten, sonst nie über 67 (kein dritter Blitz)
             m_ = float(cv2.resize(np.clip(out, 0, 1), (160, 100), interpolation=cv2.INTER_AREA).mean())
             inph = any(a_ <= n <= b_ for a_, b_ in FLASH_PH)
             if inph and m_ < 73 / 255:
@@ -2795,6 +2799,11 @@ class Renderer:
         self.last_body = (Mc, a)
         if os.environ.get('SHARP_DEBUG'):
             print('PRE %d %.1f' % (n, sharp_measure(out)), file=sys.stderr)
+        if _PCL is not None and n < len(_PCL) and np.abs(_PCL[n] - np.eye(3)).max() > 1e-7:
+            Wp = (np.linalg.inv(_SM_CL) @ _PCL[n] @ _SM_CL)[:2]       # Messraster -> Ausgabepixel
+            out = cv2.warpAffine(out, Wp, (W, H), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
+            hm = cv2.warpAffine(hm, Wp, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            pmb = cv2.warpAffine(pmb, Wp, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) if isinstance(pmb, np.ndarray) and pmb.ndim == 2 else pmb
         out = out + self.grain_r.normal(0, GRAIN, (H, W)).astype(np.float32) * (0.6 + 0.4 * np.clip(out, 0, 1)) * (1 - hm) * (1 - pmb)   # feines Korn, nicht im Kopf/Pulli
         self.pmb = pmb
         if os.environ.get('SHARP_DEBUG'):
