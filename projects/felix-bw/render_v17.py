@@ -159,6 +159,7 @@ EDGE_RC = float(os.environ.get('EDGE_RC', 1.0))                  # Kante nach al
 FACE_DET17 = float(os.environ.get('FACE_DET17', 1.0))            # Gesicht: von der Lichter-Kurve weggedrückte Zeichnung zurück (kein Schärfen)
 CLOSE17 = float(os.environ.get('CLOSE17', 6.0))                  # kleine Löcher/Einbuchtungen der Maske schließen (px), bevor sie verkleinert wird
 HOT_REF = os.environ.get('HOT_REF')                               # v17: Anteil > 240 je Bild wie v16 (Messung v13/stats.py, Spalte 6)
+RAYDIM17 = float(os.environ.get('RAYDIM17', 0.45))                # Strahlen nach dem Tonwert-Abgleich dezenter (der Rang-Abgleich hebt sie sonst wieder auf Weiß)
 PMB17 = float(os.environ.get('PMB17', 1.0))                      # Pulli-Schutzmaske = weiche Mischmaske (sonst Linie an der Kante)
 PULLI17 = os.environ.get('PULLI16') is None                       # Pulli: Lücken weich füllen, kein Glanz am Rand
 POST_CL = os.environ.get('POST_CL')                              # v15: Bildstabilisierung (wie Warp-Stabilizer) aus der Messung des fertigen Videos
@@ -838,7 +839,9 @@ def rays(P, phi, fan, n, reach, t, seed, width=(0.025, 0.075)):
         w = wid[k] * (0.85 + 0.3 * math.sin(t * 3.1 + ph[k]))
         f += amp[k] * (1 - sstep(w * 0.25, w, dth))
     fall = np.exp(-d / reach) * sstep(2, 30, d)
-    return np.clip(f, 0, 1.4) * fall * RAYS17
+    r_ = np.clip(f, 0, 1.4) * fall * RAYS17
+    _RAY_ACC[0] = r_ if _RAY_ACC[0] is None else np.maximum(_RAY_ACC[0], r_)   # v17: Form der Strahlen merken
+    return r_
 
 
 def glow17(P, r, a, t, seed, smb):
@@ -859,6 +862,7 @@ def glow17(P, r, a, t, seed, smb):
 
 _GLOW_ACC = [None]
 _GLOW_F = [1.0]
+_RAY_ACC = [None]
 
 
 def glow_flash_fade(t):
@@ -939,6 +943,7 @@ def lights(shot, tl, t, face):
     s = shot.slot
     _RAY_M[0] = RAY_M.get((shot.round, s), 1.0)
     _GLOW_ACC[0] = None
+    _RAY_ACC[0] = None
     _GLOW_F[0] = glow_flash_fade(t)
     fx, fy, fh = face[0] / 2, face[1] / 2, face[2] / 2          # Halbbild
     sm = 0.72 + 0.28 * smoke_at(t, s)                            # v11: kein Wolkenmuster mehr, nur leichtes Leben
@@ -1263,7 +1268,22 @@ def _ell(r):
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
 
 
-def hot_fill17(out, target, ac, hm, pmb):
+def raydim17(out, ray_o, ac, hm):
+    """v17: Strahlen nach allen Tonstufen dezenter: je Pixel Überschuss über die Umgebung ohne Strahlen (normierte
+    Faltung) um RAYDIM17 verkleinern. Wo kein Strahl sichtbar ist, gibt es keinen Überschuss: nichts ändert sich."""
+    q = 2
+    rq = cv2.resize(ray_o, (W // q, H // q), interpolation=cv2.INTER_AREA)
+    rm = sstep(0.04, 0.25, rq)
+    oq = cv2.resize(out, (W // q, H // q), interpolation=cv2.INTER_AREA)
+    wq = np.clip(1 - sstep(0.01, 0.08, cv2.GaussianBlur(rq, (0, 0), 1.0)), 0, 1)
+    den = cv2.GaussianBlur(wq, (0, 0), 9)
+    base = np.where(den > 0.02, cv2.GaussianBlur(oq * wq, (0, 0), 9) / np.maximum(den, 1e-3), oq)
+    ex = np.maximum(oq - base, 0) * rm * (1 - cv2.resize(np.maximum(ac, hm), (W // q, H // q), interpolation=cv2.INTER_AREA))
+    ex = cv2.GaussianBlur(ex, (0, 0), 0.8)
+    return out - RAYDIM17 * cv2.resize(ex, (W, H), interpolation=cv2.INTER_LINEAR)
+
+
+def hot_fill17(out, target, ac, hm, pmb, glow=None):
     """v17: Anteil heller Pixel (> 240) je Bild auf das Ziel (v16) bringen: hellste Stellen des Lichts außerhalb von Felix
     (weich gerechnetes Bild, also unregelmäßig wie das Leuchten selbst) weich nach Weiß ziehen. Nie Körper, Kopf, Pulli."""
     thr240 = 240.5 / 255
@@ -1288,6 +1308,9 @@ def hot_fill17(out, target, ac, hm, pmb):
     if target - cur < 0.0005:
         return out
     F = cv2.GaussianBlur(np.clip(oq, 0, 1), (0, 0), 4) * np.clip(1 - 1.5 * body, 0, 1)
+    if glow is not None:                                          # nur im weichen Leuchten (keine Flecken auf Strahlen)
+        gq = cv2.GaussianBlur(cv2.resize(glow, (W // q, H // q), interpolation=cv2.INTER_AREA), (0, 0), 3)
+        F = F * sstep(0.02, 0.15, gq)
     if float(F.max()) < 0.35:
         return out
     lo, hi = 0.30, float(F.max())
@@ -1521,6 +1544,7 @@ def scene_parts(shot, t, ghost, frame, asrc, corr=None, C=None, lf=None):
     rim = rim * tex * (0.25 + 0.95 * SMOKE_B[:HH, ox:ox + HW])
     rim = cv2.resize(rim.astype(np.float32), (WS, HS), interpolation=cv2.INTER_LINEAR) * 0.85 * rim_k * (1 - 0.85 * fm)
     gw = None if _GLOW_ACC[0] is None else cv2.resize(np.clip(_GLOW_ACC[0] * 2.0, 0, 1).astype(np.float32), (WS, HS), interpolation=cv2.INTER_LINEAR)
+    rw = None if _RAY_ACC[0] is None else cv2.resize(np.clip(_RAY_ACC[0] * (1.0 / max(RAYS17, 1e-3)), 0, 1).astype(np.float32), (WS, HS), interpolation=cv2.INTER_LINEAR)
     back = 1.1 * (1 - np.exp(-back / 1.1))
     bg = cv2.resize(back, (WS, HS), interpolation=cv2.INTER_LINEAR)
     if INTRO and shot.slot == 'A':
@@ -1542,7 +1566,7 @@ def scene_parts(shot, t, ghost, frame, asrc, corr=None, C=None, lf=None):
     dunst = 0.05 * cv2.resize(back, (WS, HS))
     fr = cv2.resize(front, (WS, HS)) if front is not None else None
     info = dict(bsrc=None if bsrc is None else (bsrc[0] * 2, bsrc[1] * 2), lightm=fo)
-    return dict(bg=bg.astype(np.float32), fo=fo, dunst=dunst.astype(np.float32), front=fr, rim=rim, a=a, gw=gw,
+    return dict(bg=bg.astype(np.float32), fo=fo, dunst=dunst.astype(np.float32), front=fr, rim=rim, a=a, gw=gw, rw=rw,
                 face=(tx, ty, fh), fm=fm, M=M, info=info)
 
 
@@ -2911,12 +2935,16 @@ class Renderer:
         bg_o, dunst_o, rim_o, fo_o = L1[..., 0], L1[..., 1], L1[..., 2], L1[..., 3]
         front_o = glay_o = None
         glow_o = np.zeros((H, W), np.float32)                   # v17: wo das weiche Leuchten sitzt
-        if sp['front'] is not None or glay is not None or sp.get('gw') is not None:
+        ray_o = np.zeros((H, W), np.float32)                    # v17: wo Strahlen sind
+        if sp['front'] is not None or glay is not None or sp.get('gw') is not None or sp.get('rw') is not None:
             L2 = warp_layers(np.dstack([sp['front'] if sp['front'] is not None else zer, glay if glay is not None else zer,
-                                        sp['gw'] if sp.get('gw') is not None else zer]).astype(np.float32), cmats, interp)
+                                        sp['gw'] if sp.get('gw') is not None else zer,
+                                        sp['rw'] if sp.get('rw') is not None else zer]).astype(np.float32), cmats, interp)
             front_o = L2[..., 0] if sp['front'] is not None else None
             glay_o = L2[..., 1] if glay is not None else None
             glow_o = L2[..., 2]
+            ray_o = L2[..., 3]
+        self.glow_o = glow_o
         ng17 = 1 - sstep(0.004, 0.10, cv2.GaussianBlur(glow_o, (0, 0), 12))   # auch der Auslauf bleibt unberührt
         self.ng17 = ng17
         self.cam_prev = cam
@@ -3224,6 +3252,8 @@ class Renderer:
                 self._dbg('Y_ac', a_c, t)
             if wrc > 0.01:                                       # Kopf/Haare ausgenommen (halbdurchsichtige Strähnen sind echte Zeichnung)
                 out = recomp17(out, a_c, wrc * (1 - np.clip(hreg * 2.0, 0, 1)))
+        if RAYDIM17 > 0 and float(ray_o.max()) > 0.05:          # v17: Strahlen dezenter: Überschuss über die Umgebung verkleinern (Kopf/Körper frei)
+            out = raydim17(out, ray_o, a_c, hm)
         self._dbg('A_lim', out, t)
         if self.refd is not None and self.prev_final is not None:
             rd = float(self.refd[min(n, len(self.refd) - 1)])
@@ -3266,7 +3296,7 @@ class Renderer:
             self.f_shot = k                                      # v17: Blitz-Licht nicht am Randleuchten (sonst runde weiße Scheibe), sondern wie v16
             out = follow_apply(out, float(self.ftgt[n]), float(self.fwin[n]), hm, pmb, self.fdbg, n, self.f_lc, flash=flash17)
         if self.hot_t is not None and n < len(self.hot_t):       # v17: Anteil > 240 wie v16 (Lichtkerne im Leuchten am Rand statt Kugeln)
-            out = hot_fill17(out, float(self.hot_t[n]), a_c, np.maximum(hm, fm), pmb)
+            out = hot_fill17(out, float(self.hot_t[n]), a_c, np.maximum(hm, fm), pmb, glow_o)
         if os.environ.get('SHARP_DEBUG'):
             print('FIN %d %.1f' % (n, sharp_measure(out)), file=sys.stderr)
         self._dbg('Z_final', out, t)
