@@ -154,6 +154,11 @@ EB17 = float(os.environ.get('EB17', 0.0))                        # dunkles Randb
 RAYS17 = float(os.environ.get('RAYS17', 0.45))                    # Lichtstrahlen dezenter
 GLOW17 = float(os.environ.get('GLOW17', 1.0))                    # weiches Leuchten statt Lichtkugeln (0 = Kugeln wie v16)
 FACE_PROT17 = float(os.environ.get('FACE_PROT17', 0.92))         # Aufheller nicht über das Gesicht (v16: 0,5)
+HALO17 = float(os.environ.get('HALO17', 12.0))                   # heller Saum der Quelle um Hände/Arme (Ärmel-Schimmer) weg: Reichweite px
+EDGE_RC = float(os.environ.get('EDGE_RC', 1.0))                  # Kante nach allen Tonstufen neu mischen (Innen-/Außenton nach weicher Maske)
+FACE_DET17 = float(os.environ.get('FACE_DET17', 1.0))            # Gesicht: von der Lichter-Kurve weggedrückte Zeichnung zurück (kein Schärfen)
+CLOSE17 = float(os.environ.get('CLOSE17', 6.0))                  # kleine Löcher/Einbuchtungen der Maske schließen (px), bevor sie verkleinert wird
+PMB17 = float(os.environ.get('PMB17', 1.0))                      # Pulli-Schutzmaske = weiche Mischmaske (sonst Linie an der Kante)
 PULLI17 = os.environ.get('PULLI16') is None                       # Pulli: Lücken weich füllen, kein Glanz am Rand
 POST_CL = os.environ.get('POST_CL')                              # v15: Bildstabilisierung (wie Warp-Stabilizer) aus der Messung des fertigen Videos
 _PCL = np.load(POST_CL)['D'] if POST_CL else None                # (v15/clbuild.py): Ganzbild-Warp je Bild gegen das Rest-Wackeln von Felix' Tanz
@@ -1242,12 +1247,38 @@ def _ell(r):
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
 
 
+def recomp17(out, ac, w):
+    """v17: im Saum der weichen Maske Bild = ac * Innenton + (1 - ac) * Außenton (je normierte Faltung von innen bzw.
+    außen, zwei Reichweiten: der Saum ist mit der weichen Quell-Maske bis ~30 px breit). Was spätere Stufen nur an der
+    Kante anrichten (Abgleich, Schärfen, Lichter), verschwindet so."""
+    win = sstep(0.96, 0.995, ac)
+    wout = 1 - sstep(0.005, 0.04, ac)
+
+    def fill(m):
+        d1 = cv2.GaussianBlur(m, (0, 0), 1.6 * EDGE_SIG)
+        d2 = cv2.GaussianBlur(m, (0, 0), 4.5 * EDGE_SIG)
+        f1 = cv2.GaussianBlur(out * m, (0, 0), 1.6 * EDGE_SIG) / np.maximum(d1, 1e-4)
+        f2 = cv2.GaussianBlur(out * m, (0, 0), 4.5 * EDGE_SIG) / np.maximum(d2, 1e-4)
+        w1 = sstep(0.01, 0.06, d1)
+        return f1 * w1 + f2 * (1 - w1), d2
+
+    fi, di = fill(win)
+    fo, do = fill(wout)
+    rc = ac * fi + (1 - ac) * fo
+    band = np.clip(1 - win - wout, 0, 1) * sstep(0.004, 0.03, di) * sstep(0.004, 0.03, do)
+    band = cv2.GaussianBlur(band, (0, 0), 1.0) * (w if np.isscalar(w) else w)
+    return out + (rc - out) * band
+
+
 def matte17(a, y):
     """v17: Freistellung ohne Aufkleber-Umriss. a: Alpha (0..1, Ausgabepixel), y: Tonwert von Felix.
     Maske um EDGE_R px verkleinert (Minimum-Filter, erhält Bewegungsunschärfe), dann Gauß EDGE_SIG px weich.
     Der Saum (Mischpixel der Quelle mit Bühne/Licht) bekommt den Ton aus dem Körperinneren (normierte Faltung),
     damit an der weichen Kante weder hell noch dunkel ein Rand entsteht.
     Rückgabe: Alpha zum Mischen, Felix-Ton, Kantenzone (1 = Kante: dort nicht nachschärfen)"""
+    if CLOSE17 > 0:                                               # kleine Löcher (Haare/Ohr/Hals) schließen, sonst macht das Verkleinern Kerben
+        a = np.minimum(cv2.erode(cv2.dilate(a, _ell(CLOSE17)), _ell(CLOSE17)), 1.0)
+        a = np.maximum(a, 0)
     ae = cv2.erode(a, _ell(EDGE_R))
     ac = cv2.GaussianBlur(ae, (0, 0), EDGE_SIG)
     inner = (cv2.erode(a, _ell(EDGE_R + 2)) > 0.95).astype(np.float32)
@@ -1255,7 +1286,7 @@ def matte17(a, y):
     den = cv2.GaussianBlur(inner, (0, 0), 3.0)
     yext = np.where(den > 0.02, num / np.maximum(den, 1e-3), y)
     wi = cv2.GaussianBlur(inner, (0, 0), 1.0)
-    y2 = y * wi + yext * (1 - wi)
+    y2 = y * wi + np.minimum(y, yext) * (1 - wi)                   # nur hellen Saum (weißes Studio) abdunkeln; Haarsträhnen bleiben
     core = sstep(0.9, 1.0, cv2.GaussianBlur(cv2.erode(a, _ell(EDGE_R + 2 * EDGE_SIG)), (0, 0), 2.0))
     outside = 1 - sstep(0.0, 0.05, cv2.GaussianBlur(cv2.dilate(a, _ell(EDGE_SIG)), (0, 0), 2.0))
     edge = np.clip(1 - core - outside, 0, 1)
@@ -1361,6 +1392,11 @@ def felix_tone(g, a, fm, hm, kz, Mc=None, kzk=None):
     y = y + sstep(0.5, 0.85, y) * LOOK['hi_boost'] * nf
     yr = np.where(y > 0.68, 0.68 + 0.26 * (1 - np.exp(-(y - 0.68) / 0.26)), y)     # v12: Haut rollt aus (Körper)
     y11 = np.where(y > 0.80, 0.80 + 0.14 * (1 - np.exp(-(y - 0.80) / 0.14)), y)    # v11: Gesicht
+    if FACE_DET17 > 0:                                            # v17: Hautzeichnung, die die Kurve oben zusammendrückt, aus dem Bild davor zurück
+        sl = np.where(y > 0.80, np.exp(-np.clip(y - 0.80, 0, None) / 0.14), 1.0)  # Steigung der Gesichtskurve
+        kf = kz if kzk is None else kzk
+        dfc = np.clip(cv2.GaussianBlur(y, (0, 0), 0.8 * kf) - cv2.GaussianBlur(y, (0, 0), 3.0 * kf), -0.05, 0.05)
+        y11 = y11 + FACE_DET17 * dfc * (1 - sl)                   # höchstens so viel Zeichnung wie ohne Kurve (nicht mehr)
     y = yr * nf + y11 * fm
     s2 = 2.0 * kz
     det = np.clip(g - cv2.GaussianBlur(g, (0, 0), s2), -0.035, 0.035)
@@ -2633,6 +2669,7 @@ class Renderer:
         sk = sstep(SK_LO, SK_HI, cv2.GaussianBlur(g, (0, 0), 0.8 * kz))   # Grenzpixel gehören zum Pulli (kein grauer Saum)
         sk = cv2.GaussianBlur(sk, (0, 0), 0.6 * kz)
         pm = sstep(0.45, 0.85, a) * (1 - hx) * (1 - sk)
+        self.pm_nh = sstep(0.45, 0.85, a) * (1 - sk)                  # v17: Stoff/Haare ohne Kopf-Ausschluss (Schutzmaske)
         # Umgebung, die nicht Stoff ist (Haut, Kopf, außerhalb der Freistellung), für Grundton und Glanz durch Stoff-Grau
         # ersetzen: sonst färben helle Hände/Hintergrund den Pulli daneben grau (Saum) und erzeugen Schein-Glanz
         rd = max(1, int(round(2.0 * kz)))
@@ -2650,6 +2687,14 @@ class Renderer:
         else:
             gp = g * (1 - nst) + 0.08 * nst
         Lm = cv2.GaussianBlur(gp, (0, 0), 2.0 * kz)
+        near = None
+        if PULLI17 and HALO17 > 0:                                    # v17: heller Saum um Hände (Quelle) -> Stoffton von weiter weg (kein grauer Ring)
+            hr = max(2, int(round(HALO17 * kz)))
+            near = cv2.GaussianBlur(cv2.dilate(sk2 * (1 - hx), _ell(hr)), (0, 0), 0.5 * hr)
+            kw_ = (1 - near) * (1 - nst)
+            den2 = cv2.GaussianBlur(kw_, (0, 0), 1.5 * hr)
+            lfar = np.where(den2 > 0.03, cv2.GaussianBlur(Lm * kw_, (0, 0), 1.5 * hr) / np.maximum(den2, 1e-3), 0.08)
+            Lm = Lm - np.maximum(Lm - lfar, 0) * near
         base = 0.035 + 0.15 * sstep(PB_LO, PB_HI, Lm)                 # Quelle: Pulli 0,06–0,20 -> 9–47 (weicher Verlauf)
         yy_ = g if y is None else y                                    # Glanz aus dem Tonwert-Bild (Falten deutlicher)
         yy_ = _fill(yy_, 0.06) if PULLI17 else yy_ * (1 - nst) + 0.06 * nst
@@ -2657,6 +2702,8 @@ class Renderer:
         gl = sstep(GL_LO, GL_HI, hp) * (1 - nst)                       # nur die stärksten Faltenkanten
         if PULLI17:                                                   # v17: kein Glanz direkt an Haut-/Körperrand (Umriss)
             gl = gl * sstep(0.6, 0.95, cv2.GaussianBlur(cv2.erode(1 - nst, _ell(3.0 * kz)), (0, 0), 1.5 * kz))
+        if near is not None:
+            gl = gl * (1 - near)                                      # v17: auch kein Glanz am Rand des Saums
         gl = gl * sstep(0.02, 0.25, cv2.GaussianBlur(gl, (0, 0), 0.6 * kz))   # Einzelpunkte (Blöcke) weg, Linien bleiben
         pull = base + GL_AMP * gl
         if os.environ.get('PULLI_SAVE'):
@@ -2843,6 +2890,8 @@ class Renderer:
         if glay_o is not None:
             out = out + glay_o
         pmb = pm * a_o                                           # v15: Pulli-Maske, läuft durch dieselben Unschärfen wie das Bild
+        if PULLI and PMB17 > 0:                                  # v17: Schutz deckt sich mit der weichen Mischmaske (Mischpixel nicht halb hochgezogen)
+            pmb = self.pm_nh * a_c
         if tr['sig'] > 0.5:                                     # waagerechte Wischunschärfe des Übergangs
             out = cv2.GaussianBlur(out, (0, 0), sigmaX=tr['sig'], sigmaY=max(0.6, 0.05 * tr['sig']))
             pmb = cv2.GaussianBlur(pmb, (0, 0), sigmaX=tr['sig'], sigmaY=max(0.6, 0.05 * tr['sig']))
@@ -2972,6 +3021,7 @@ class Renderer:
             out = out + lay * 0.7 * (o1 - cv2.GaussianBlur(o1, (0, 0), 4)) * (1 - hm)   # Zeichnung des Motivs bleibt (v14: Kopf ohne)
         self.bloom_prev = f['bloom']
         out = np.clip((out - 0.04) / 0.96, 0, None)                # Schwarz tiefer
+        self.rc_w = 1.0
         if self.fade is not None:                                # Schnitt (vor dem Tonwert-Abgleich, sonst Grauschleier): altes Bild läuft vergrößert + verwischt aus
             fd = self.fade
             fd['n'] += 1
@@ -2986,6 +3036,7 @@ class Renderer:
                 wn = 1 - (1 - fd['n'] / (NF + 1)) ** 2              # v12: Wechsel vorn, ruhiges Ende (kein Ruck am Schluss)
                 out = out * wn + old * (1 - wn)
                 pmb = pmb * wn
+                self.rc_w = wn
         self.last_pre = out
         pre_m = out
         if self.qref is not None:
@@ -3102,6 +3153,13 @@ class Renderer:
             lsrc = np.clip((1 - body_o) * sstep(0.30, 0.75, bg_o) + lm_o + (1 - body_o) * gl_o, 0, 1) * (1 - hm) * (1 - pmb) * ng17
             core = sstep(HOT_LO, HOT_HI, out) * lsrc
             out = out + (1.0 - out) * 0.92 * core
+        if EDGE_RC > 0:                                          # v17: Kante neu mischen: Ton innen/außen je nach weicher Maske (keine Linie/Halo aus Abgleich, Schärfen, Lichtern)
+            wrc = EDGE_RC * self.rc_w * (1 - f['tra']) * (tr['sig'] <= 0.5) * (f['slide'] <= 0.02) * (f['mirror'] <= 0) * (tr['xin'] <= 0.01) * (f['dexp'] <= 0)
+            if os.environ.get('RC_DEBUG'):
+                print('RC %d wrc %.2f rcw %.2f tra %.2f sig %.2f slide %.2f mir %.2f xin %.2f dexp %.2f' % (n, wrc, self.rc_w, f['tra'], tr['sig'], f['slide'], f['mirror'], tr['xin'], f['dexp']), file=sys.stderr)
+                self._dbg('Y_ac', a_c, t)
+            if wrc > 0.01:                                       # Kopf/Haare ausgenommen (halbdurchsichtige Strähnen sind echte Zeichnung)
+                out = recomp17(out, a_c, wrc * (1 - np.clip(hreg * 2.0, 0, 1)))
         self._dbg('A_lim', out, t)
         if self.refd is not None and self.prev_final is not None:
             rd = float(self.refd[min(n, len(self.refd) - 1)])
@@ -3144,6 +3202,7 @@ class Renderer:
             out = follow_apply(out, float(self.ftgt[n]), float(self.fwin[n]), hm, pmb, self.fdbg, n, self.f_lc)
         if os.environ.get('SHARP_DEBUG'):
             print('FIN %d %.1f' % (n, sharp_measure(out)), file=sys.stderr)
+        self._dbg('Z_final', out, t)
         return (tint(out) * 255 + 0.5).astype(np.uint8)
 
 
