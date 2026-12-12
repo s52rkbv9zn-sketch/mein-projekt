@@ -152,6 +152,7 @@ EDGE_SIG = float(os.environ.get('EDGE_SIG', 4.0))                # weiche Kante 
 RIM17 = float(os.environ.get('RIM17', 0.0))                      # Kantenlicht (v16: 1)
 EB17 = float(os.environ.get('EB17', 0.0))                        # dunkles Randband in felix_tone (v16: 1)
 RAYS17 = float(os.environ.get('RAYS17', 0.55))                    # Lichtstrahlen dezenter
+HZ17 = (18.0, 32.0)                                                # Strahlen unter 18° zur Waagerechten aus, ab 32° voll
 GLOW17 = float(os.environ.get('GLOW17', 1.0))                    # weiches Leuchten statt Lichtkugeln (0 = Kugeln wie v16)
 FACE_PROT17 = float(os.environ.get('FACE_PROT17', 0.92))         # Aufheller nicht über das Gesicht (v16: 0,5)
 HALO17 = float(os.environ.get('HALO17', 12.0))                   # heller Saum der Quelle um Hände/Arme (Ärmel-Schimmer) weg: Reichweite px
@@ -837,7 +838,8 @@ def rays(P, phi, fan, n, reach, t, seed, width=(0.025, 0.075)):
         a = ang[k] + m * RAY_SWAY * math.sin(m * t * 1.7 + ph[k]) + 0.5 * m * RAY_SWAY * math.sin(m * t * 0.9 + 2 * ph[k])   # v16: Strahlen schwenken
         dth = np.abs((th - a + np.pi) % (2 * np.pi) - np.pi)
         w = wid[k] * (0.85 + 0.3 * math.sin(t * 3.1 + ph[k]))
-        f += amp[k] * (1 - sstep(w * 0.25, w, dth))
+        el = math.degrees(math.asin(min(1.0, abs(math.sin(a)))))   # v17: keine (fast) waagerechten Linien durchs Bild
+        f += amp[k] * sstep(HZ17[0], HZ17[1], el) * (1 - sstep(w * 0.25, w, dth))
     fall = np.exp(-d / reach) * sstep(2, 30, d)
     r_ = np.clip(f, 0, 1.4) * fall * RAYS17
     _RAY_ACC[0] = r_ if _RAY_ACC[0] is None else np.maximum(_RAY_ACC[0], r_)   # v17: Form der Strahlen merken
