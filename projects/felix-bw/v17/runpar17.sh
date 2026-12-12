@@ -9,7 +9,7 @@ i=0; prev=""
 for b in $B; do
   if [ -n "$prev" ]; then
     PD=""; [ $i -eq 2 ] && PD="PULLI_DUMP=$PWD/out/${N}_p2_pm.npz"
-    env FOLLOW_REF=$S/v16/c_refraw.npz SRC16_DIR=$S/felixedit/clips120_v16 POST_CL=$S/v15/f4.npz "$@" $PD STAREDIT_RVM=$S/models_rvm/rvm_resnet50_fp32.onnx python3 /home/user/mein-projekt/projects/felix-bw/render_v17.py $S/staredit_lib/projects/paa463625 $S/felixedit/clips120_v4/faces.json out/${N}_p$i.mp4 --cache $S/v16/cache --ref-curve $S/felixedit/vorlage_clean.mp4 --ref-orig $REF --t0 $prev --t1 $b > ${N}_p$i.log 2>&1 &
+    env FOLLOW_REF=$S/v16/c_refraw.npz SRC16_DIR=$S/felixedit/clips120_v16 POST_CL=$S/v15/f4.npz HOT_REF=$S/v16/s_a3.npy "$@" $PD STAREDIT_RVM=$S/models_rvm/rvm_resnet50_fp32.onnx python3 /home/user/mein-projekt/projects/felix-bw/render_v17.py $S/staredit_lib/projects/paa463625 $S/felixedit/clips120_v4/faces.json out/${N}_p$i.mp4 --cache $S/v16/cache --ref-curve $S/felixedit/vorlage_clean.mp4 --ref-orig $REF --t0 $prev --t1 $b > ${N}_p$i.log 2>&1 &
     i=$((i+1))
   fi
   prev=$b

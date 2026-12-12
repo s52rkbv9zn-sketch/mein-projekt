@@ -158,6 +158,7 @@ HALO17 = float(os.environ.get('HALO17', 12.0))                   # heller Saum d
 EDGE_RC = float(os.environ.get('EDGE_RC', 1.0))                  # Kante nach allen Tonstufen neu mischen (Innen-/Außenton nach weicher Maske)
 FACE_DET17 = float(os.environ.get('FACE_DET17', 1.0))            # Gesicht: von der Lichter-Kurve weggedrückte Zeichnung zurück (kein Schärfen)
 CLOSE17 = float(os.environ.get('CLOSE17', 6.0))                  # kleine Löcher/Einbuchtungen der Maske schließen (px), bevor sie verkleinert wird
+HOT_REF = os.environ.get('HOT_REF')                               # v17: Anteil > 240 je Bild wie v16 (Messung v13/stats.py, Spalte 6)
 PMB17 = float(os.environ.get('PMB17', 1.0))                      # Pulli-Schutzmaske = weiche Mischmaske (sonst Linie an der Kante)
 PULLI17 = os.environ.get('PULLI16') is None                       # Pulli: Lücken weich füllen, kein Glanz am Rand
 POST_CL = os.environ.get('POST_CL')                              # v15: Bildstabilisierung (wie Warp-Stabilizer) aus der Messung des fertigen Videos
@@ -857,10 +858,24 @@ def glow17(P, r, a, t, seed, smb):
 
 
 _GLOW_ACC = [None]
+_GLOW_F = [1.0]
+
+
+def glow_flash_fade(t):
+    """v17: in den Blitz-Phasen kein Randleuchten (der Abgleich auf den Blitz der Vorlage machte sonst aus dem
+    hellsten Gebiet, dem Leuchten, eine runde weiße Scheibe); weich aus 10 Bildern davor, 6 danach wieder da"""
+    n = t * FPS
+    f = 1.0
+    for a, b in FLASH_PH:
+        u = 1.0 if a <= n <= b else (smootherstep(float(np.clip((n - (a - 10)) / 10.0, 0, 1))) if n < a else
+                                     1 - smootherstep(float(np.clip((n - b) / 6.0, 0, 1))))
+        f = min(f, 1 - u)
+    return f
 
 
 def _gl(g):
     """v17: Leuchten merken (Maske: dort keine Licht-Kerne/Mittelgrau-Spreizung, sonst wird es wieder eine Scheibe)"""
+    g = g * _GLOW_F[0]
     _GLOW_ACC[0] = (_GLOW_ACC[0] if _GLOW_ACC[0] is not None else 0.0) + g
     return g
 
@@ -924,6 +939,7 @@ def lights(shot, tl, t, face):
     s = shot.slot
     _RAY_M[0] = RAY_M.get((shot.round, s), 1.0)
     _GLOW_ACC[0] = None
+    _GLOW_F[0] = glow_flash_fade(t)
     fx, fy, fh = face[0] / 2, face[1] / 2, face[2] / 2          # Halbbild
     sm = 0.72 + 0.28 * smoke_at(t, s)                            # v11: kein Wolkenmuster mehr, nur leichtes Leben
     back = np.zeros((HH, HW), np.float32)
@@ -1245,6 +1261,36 @@ def felix_direct(frame, asrc, corr, mats):
 def _ell(r):
     k = 2 * int(math.ceil(r)) + 1
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+
+
+def hot_fill17(out, target, ac, hm, pmb):
+    """v17: Anteil heller Pixel (> 240) je Bild auf das Ziel (v16) bringen: hellste Stellen des Lichts außerhalb von Felix
+    (weich gerechnetes Bild, also unregelmäßig wie das Leuchten selbst) weich nach Weiß ziehen. Nie Körper, Kopf, Pulli."""
+    thr240 = 240.5 / 255
+    q = 4
+    oq = cv2.resize(np.clip(out, 0, 1.2), (W // q, H // q), interpolation=cv2.INTER_AREA)
+    cur = float((oq > thr240).mean())
+    if target - cur < 0.0005:
+        return out
+    body = cv2.resize(np.maximum(ac, np.maximum(hm, pmb)), (W // q, H // q), interpolation=cv2.INTER_AREA)
+    body = cv2.GaussianBlur(cv2.dilate(body, _ell(4)), (0, 0), 2)
+    F = cv2.GaussianBlur(np.clip(oq, 0, 1), (0, 0), 4) * np.clip(1 - 1.5 * body, 0, 1)
+    if float(F.max()) < 0.35:
+        return out
+    lo, hi = 0.30, float(F.max())
+    best = None
+    for _ in range(12):
+        thr = 0.5 * (lo + hi)
+        p = sstep(thr, thr + 0.06, F)
+        sh = float(((oq + (1.0 - oq) * p) > thr240).mean())
+        if sh < target:
+            hi = thr
+        else:
+            lo = thr
+            best = thr
+    thr = best if best is not None else lo
+    p = cv2.resize(sstep(thr, thr + 0.06, F).astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR)
+    return out + (1.0 - np.minimum(out, 1.0)) * p
 
 
 def recomp17(out, ac, w):
@@ -2491,7 +2537,7 @@ def light_center(out, prev=None, k=0.8):
     return (k * prev[0] + (1 - k) * c[0], k * prev[1] + (1 - k) * c[1])
 
 
-def follow_apply(out, tgt, inwin, hm, pmb, dbg=None, n=0, lc=None):
+def follow_apply(out, tgt, inwin, hm, pmb, dbg=None, n=0, lc=None, flash=False):
     """Mittel auf das Ziel bringen. Abdunkeln: Multiplizieren (im Übergang alles, sonst Kopf/Pulli nur schwach).
     Aufhellen: weicher Bloom (Screen mit großem Weichzeichner), Kopf und Pulli halb geschützt."""
     m0 = lum160(out)
@@ -2514,7 +2560,7 @@ def follow_apply(out, tgt, inwin, hm, pmb, dbg=None, n=0, lc=None):
             res = res * (1 - (1 - k) * wm)
         out = res
     else:
-        prot = 1 - np.clip(np.maximum(FACE_PROT17 * hm, 0.5 * pmb), 0, 1)   # v17: Kopf fast ohne Schleier
+        prot = 1 - np.clip(np.maximum((0.5 if flash else FACE_PROT17) * hm, 0.5 * pmb), 0, 1)   # v17: Kopf fast ohne Schleier (im Blitz wie v16)
         lc = lc if lc is not None else light_center(out)
         o1 = np.clip(out, 0, 1)
         for R in (0.42, 0.62, 0.90):                               # erst enges Licht, nur wenn nötig breiter
@@ -2592,6 +2638,7 @@ class Renderer:
         self.qref = None
         self.qprev = None
         self.ftgt = self.fwin = None
+        self.hot_t = np.load(HOT_REF)[:, 6].astype(np.float32) if HOT_REF else None
         self.f_lc = None
         self.fdbg = os.environ.get('FOLLOW_DEBUG')
         if FOLLOW and FOLLOW_REF:
@@ -2858,6 +2905,7 @@ class Renderer:
             glay_o = L2[..., 1] if glay is not None else None
             glow_o = L2[..., 2]
         ng17 = 1 - sstep(0.004, 0.10, cv2.GaussianBlur(glow_o, (0, 0), 12))   # auch der Auslauf bleibt unberührt
+        self.ng17 = ng17
         self.cam_prev = cam
         Mc = cam_matrix(cam)
         fxo, fyo = Mc @ np.array([face[0], face[1], 1.0])
@@ -3056,6 +3104,9 @@ class Renderer:
                     print('INTRO %d gain %.2f mean %.1f face %.3f' % (n, kk, float(np.clip(out, 0, 1).mean()) * 255, float((out * fm).sum() / max(fm.sum(), 1))), file=sys.stderr)
             else:
                 kp = np.maximum(pmb, hm) if PULLI else None      # v15: Pulli und Kopf behalten ihren Ton (sonst wandert das Licht der Vorlage in Haare/Falten)
+                if PULLI and PMB17 > 0:                          # v17: dunkle Pixel am Hand-/Hautrand im Körper wie Pulli (sonst grauer Ring)
+                    kp = np.maximum(kp, cv2.dilate(pmb, _ell(6)) * a_c * (1 - sstep(0.12, 0.30, out)))
+                self.kp17 = kp
                 flash = PULLI and any(a_ <= t - FLASH_SHIFT / FPS < b_ for a_, b_ in FLASH_OK) and float(qn.mean()) > 72 / 255
                 if flash:
                     kp = hm                                      # r2: im Blitz wird alles außer dem Kopf hell (sonst bleibt der Blitz nach dem Schnitt unter 70)
@@ -3131,7 +3182,7 @@ class Renderer:
         if self.qref is not None:
             fl_ok = any(a_ <= t - FLASH_SHIFT / FPS < b_ for a_, b_ in FLASH_OK)
             if f['tra'] > 0.3 and not fl_ok:                    # Übergangsbilder: Lichter etwas heller
-                out = push_top(out, np.maximum(hm, pmb), min(0.5, float((qn > 200 / 255).mean())), 0.79)
+                out = push_top(out, np.maximum(hm, pmb) if getattr(self, 'kp17', None) is None else self.kp17, min(0.5, float((qn > 200 / 255).mean())), 0.79)
         if dark > 0.3:
             q4 = cv2.resize(np.clip(clean, 0, 1.2), (W // 4, H // 4), interpolation=cv2.INTER_AREA)
             prof = np.sort(q4, axis=1)[:, -max(4, W // 40):].mean(axis=1)           # hellste Stellen je Zeile
@@ -3197,9 +3248,12 @@ class Renderer:
         out = out + self.grain_r.normal(0, GRAIN, (H, W)).astype(np.float32) * (0.6 + 0.4 * np.clip(out, 0, 1)) * (1 - hm) * (1 - pmb)   # feines Korn, nicht im Kopf/Pulli
         self.pmb = pmb
         if FOLLOW and self.ftgt is not None and n < len(self.ftgt):  # v16: Helligkeit je Bild wie die Vorlage
-            self.f_lc = light_center(out, self.f_lc if getattr(self, 'f_shot', None) == k else None)
-            self.f_shot = k
-            out = follow_apply(out, float(self.ftgt[n]), float(self.fwin[n]), hm, pmb, self.fdbg, n, self.f_lc)
+            flash17 = GLOW17 > 0 and any(a_ <= n <= b_ for a_, b_ in FLASH_PH)
+            self.f_lc = light_center(out * self.ng17 if flash17 else out, self.f_lc if getattr(self, 'f_shot', None) == k else None)
+            self.f_shot = k                                      # v17: Blitz-Licht nicht am Randleuchten (sonst runde weiße Scheibe), sondern wie v16
+            out = follow_apply(out, float(self.ftgt[n]), float(self.fwin[n]), hm, pmb, self.fdbg, n, self.f_lc, flash=flash17)
+        if self.hot_t is not None and n < len(self.hot_t):       # v17: Anteil > 240 wie v16 (Lichtkerne im Leuchten am Rand statt Kugeln)
+            out = hot_fill17(out, float(self.hot_t[n]), a_c, np.maximum(hm, fm), pmb)
         if os.environ.get('SHARP_DEBUG'):
             print('FIN %d %.1f' % (n, sharp_measure(out)), file=sys.stderr)
         self._dbg('Z_final', out, t)
