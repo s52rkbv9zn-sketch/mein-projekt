@@ -151,7 +151,7 @@ EDGE_R = float(os.environ.get('EDGE_R', 3.0))                    # Maske um so v
 EDGE_SIG = float(os.environ.get('EDGE_SIG', 4.0))                # weiche Kante (Gauß, Ausgabepixel)
 RIM17 = float(os.environ.get('RIM17', 0.0))                      # Kantenlicht (v16: 1)
 EB17 = float(os.environ.get('EB17', 0.0))                        # dunkles Randband in felix_tone (v16: 1)
-RAYS17 = float(os.environ.get('RAYS17', 0.45))                    # Lichtstrahlen dezenter
+RAYS17 = float(os.environ.get('RAYS17', 0.55))                    # Lichtstrahlen dezenter
 GLOW17 = float(os.environ.get('GLOW17', 1.0))                    # weiches Leuchten statt Lichtkugeln (0 = Kugeln wie v16)
 FACE_PROT17 = float(os.environ.get('FACE_PROT17', 0.92))         # Aufheller nicht über das Gesicht (v16: 0,5)
 HALO17 = float(os.environ.get('HALO17', 12.0))                   # heller Saum der Quelle um Hände/Arme (Ärmel-Schimmer) weg: Reichweite px
@@ -849,11 +849,11 @@ def glow17(P, r, a, t, seed, smb):
     rr = np.random.default_rng(seed)
     acc = np.exp(-((_XX - P[0]) ** 2 + (_YY - P[1]) ** 2) / (2 * r * r))
     for k in range(3):
-        ang = rr.uniform(0, 2 * np.pi) + 0.45 * math.sin(0.6 * t + 1.7 * k)
+        ang = rr.uniform(0, 2 * np.pi) + 0.6 * math.sin(1.2 * t + 1.7 * k)   # Lappen wandern langsam (lebendiges Licht)
         dd = r * rr.uniform(0.45, 0.85)
         cx, cy = P[0] + dd * math.cos(ang), P[1] + 0.75 * dd * math.sin(ang)
         s_ = r * rr.uniform(0.45, 0.75)
-        acc = acc + rr.uniform(0.25, 0.5) * np.exp(-((_XX - cx) ** 2 + (_YY - cy) ** 2) / (2 * s_ * s_))
+        acc = acc + rr.uniform(0.25, 0.5) * (1 + 0.25 * math.sin(1.9 * t + 2.3 * k)) * np.exp(-((_XX - cx) ** 2 + (_YY - cy) ** 2) / (2 * s_ * s_))
     return (a * acc * (0.7 + 0.6 * smb)).astype(np.float32)
 
 
@@ -1270,10 +1270,23 @@ def hot_fill17(out, target, ac, hm, pmb):
     q = 4
     oq = cv2.resize(np.clip(out, 0, 1.2), (W // q, H // q), interpolation=cv2.INTER_AREA)
     cur = float((oq > thr240).mean())
-    if target - cur < 0.0005:
-        return out
     body = cv2.resize(np.maximum(ac, np.maximum(hm, pmb)), (W // q, H // q), interpolation=cv2.INTER_AREA)
     body = cv2.GaussianBlur(cv2.dilate(body, _ell(4)), (0, 0), 2)
+    if cur > target + 0.002:                                      # zu viel Weiß (Abgleich macht das Leuchten weiß): Lichter außerhalb von Felix weich unter 240
+        lm = np.clip(1 - 1.5 * body, 0, 1)
+        k = 0.86
+        lo, hi = 0.0, 1.0                                         # Steigung über dem Knie
+        for _ in range(10):
+            sl = 0.5 * (lo + hi)
+            o2 = oq - lm * np.maximum(oq - k, 0) * (1 - sl)
+            if float((o2 > thr240).mean()) > target + 0.001:
+                hi = sl
+            else:
+                lo = sl
+        lmf = cv2.resize(lm.astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR)
+        return out - lmf * np.maximum(out - k, 0) * (1 - lo)
+    if target - cur < 0.0005:
+        return out
     F = cv2.GaussianBlur(np.clip(oq, 0, 1), (0, 0), 4) * np.clip(1 - 1.5 * body, 0, 1)
     if float(F.max()) < 0.35:
         return out
