@@ -19,10 +19,20 @@ from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import banners as B  # noqa: E402
+import cutout as C  # noqa: E402
 
 W, H = 1080, 1920
 LAYOUT = dict(title1_top=300, prof=(212, 424, 656, 656), title2_top=1149, ban=(175, 1272, 730, 411))
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Start- und Schlussbild, Lage aus der Vorlage gemessen (Glyphen-Oberkante, Mitte x)
+INTRO_TEXT = dict(size=64, lines=[('Kpop', 1003, 236), ('Idol', 1090, 238), ('Pfp +', 1180, 228),
+                                  ('Banners', 1273, 236), ('idea !!', 1360, 234)],
+                  small=('(Stray Kids Vers.)', 87, 1444, 28),
+                  sparkles=[(126, 979, 44, 46), (365, 1420, 44, 46)])
+OUTRO_TEXT = dict(size=73, lines=[('Thanks', 1002, 274), ('for', 1102, 284), ('watching !!', 1205, 280)],
+                  bubbles=[(116, 973, 'o'), (141, 956, '.'), (173, 942, 'o'),
+                           (445, 1297, 'o'), (475, 1282, '.'), (497, 1258, 'o')])
 
 
 def font(fonts, size):
@@ -134,16 +144,94 @@ def render_member(m, src_dir, fonts, rng_seed=7):
     return out
 
 
+# ------------------------------------------------------------------ Start- und Schlussbild
+def ink_sparkle(cov, cx, cy, rx, ry, width=2.7, k=2.7, ss=4):
+    """Umriss-Stern mit vier Spitzen (nach innen gewölbte Seiten, Strich zu den Spitzen dünner)"""
+    pad = int(width * 2) + 3
+    x0, y0 = int(cx - rx - pad), int(cy - ry - pad)
+    w, h = int(2 * rx + 2 * pad), int(2 * ry + 2 * pad)
+    m = np.zeros((h * ss, w * ss), np.uint8)
+    t = np.linspace(0, 2 * np.pi, 1600)
+    c, s_ = np.cos(t), np.sin(t)
+    xs = (cx - x0 + rx * np.sign(c) * np.abs(c) ** k) * ss
+    ys = (cy - y0 + ry * np.sign(s_) * np.abs(s_) ** k) * ss
+    wid = width * (0.35 + 0.65 * np.abs(np.sin(2 * t)) ** 0.35) * ss
+    for i in range(len(t) - 1):
+        cv2.line(m, (int(xs[i]), int(ys[i])), (int(xs[i + 1]), int(ys[i + 1])), 255,
+                 max(1, int(round(wid[i]))), lineType=cv2.LINE_AA)
+    sm = cv2.resize(m, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+    cov[y0:y0 + h, x0:x0 + w] = np.maximum(cov[y0:y0 + h, x0:x0 + w], sm)
+
+
+def ink_bubble(cov, cx, cy, kind, ss=4):
+    """'o' = Kreis-Umriss (außen 12,7 px, Strich 4 px), '.' = Punkt (9,3 px), wie in der Vorlage"""
+    r = 16
+    x0, y0 = int(cx) - r, int(cy) - r
+    m = np.zeros((2 * r * ss, 2 * r * ss), np.uint8)
+    c = (int((cx - x0) * ss), int((cy - y0) * ss))
+    if kind == 'o':
+        cv2.circle(m, c, int(10.7 * ss), 255, int(4.0 * ss), lineType=cv2.LINE_AA)
+    else:
+        cv2.circle(m, c, int(9.3 * ss), 255, -1, lineType=cv2.LINE_AA)
+    sm = cv2.resize(m, (2 * r, 2 * r), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+    cov[y0:y0 + 2 * r, x0:x0 + 2 * r] = np.maximum(cov[y0:y0 + 2 * r, x0:x0 + 2 * r], sm)
+
+
+def text_cover(spec, fonts, dx=0, dy=0):
+    """Deckung (0..1) aller Schrift- und Schmuckelemente einer Folie"""
+    im = Image.new('L', (W, H), 0)
+    d = ImageDraw.Draw(im)
+    f = font(fonts, spec['size'])
+    for text, top, cx in spec['lines']:
+        x0, y0, x1, y1 = d.textbbox((0, 0), text, font=f)
+        d.text((cx + dx - (x1 - x0) / 2 - x0, top + dy - y0), text, font=f, fill=255)
+    if 'small' in spec:
+        text, left, top, size = spec['small']
+        fs = font(fonts, size)
+        x0, y0, x1, y1 = d.textbbox((0, 0), text, font=fs)
+        d.text((left + dx - x0, top + dy - y0), text, font=fs, fill=255)
+    cov = np.asarray(im, np.float32) / 255
+    for cx, cy, rx, ry in spec.get('sparkles', []):
+        ink_sparkle(cov, cx + dx, cy + dy, rx, ry)
+    for cx, cy, kind in spec.get('bubbles', []):
+        ink_bubble(cov, cx + dx, cy + dy, kind)
+    return cov
+
+
+def render_cover(conf, spec, src_dir, fonts, cache):
+    """Weiße Folie mit freigestellter Person/Gruppe und Text wie in der Vorlage.
+    Gibt das Bild und den kleinsten Abstand Schrift ↔ Person (px) zurück."""
+    rgba = C.cutout(os.path.join(src_dir, conf['photo'] + '.jpg'), cache, fade=conf.get('fade'))
+    canvas = np.ones((H, W, 3), np.float32)
+    al = C.place(canvas, rgba, conf['scale'], conf['x'], conf['y'])
+    cov = text_cover(spec, fonts, conf.get('text_dx', 0), conf.get('text_dy', 0))
+    canvas *= (1 - cov[..., None])
+    free = (al < 0.05).astype(np.uint8)
+    dist = cv2.distanceTransform(free, cv2.DIST_L2, 5)
+    gap = float(dist[cov > 0.3].min()) if (cov > 0.3).any() else 1e9
+    return Image.fromarray((np.clip(canvas, 0, 1) * 255 + 0.5).astype(np.uint8)), gap
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('src')
     ap.add_argument('out')
     ap.add_argument('--only', default='')
     ap.add_argument('--fonts', default=os.environ.get('PFP_FONTS', os.path.join(HERE, 'fonts')))
+    ap.add_argument('--cache', default=None, help='Ordner für die KI-Matten (Standard: OUT/matte)')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     members = json.load(open(os.path.join(HERE, 'members.json')))
+    slides = json.load(open(os.path.join(HERE, 'slides.json')))
     only = set(filter(None, a.only.split(',')))
+    cache = a.cache or os.path.join(a.out, 'matte')
+    for key, spec, name in (('intro', INTRO_TEXT, '01_intro'), ('outro', OUTRO_TEXT, '%02d_outro' % (len(members) + 2))):
+        if only and key not in only:
+            continue
+        im, gap = render_cover(slides[key], spec, a.src, a.fonts, cache)
+        p = os.path.join(a.out, name + '.png')
+        im.save(p)
+        print('fertig', p, 'Abstand Schrift-Person %.0f px' % gap)
     for k, m in enumerate(members):
         if only and m['id'] not in only:
             continue

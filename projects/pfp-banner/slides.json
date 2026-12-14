@@ -1,0 +1,5 @@
+{
+ "intro": {"photo": "group", "scale": 0.82, "x": 200, "y": 0, "fade": {"bottom": 160},
+           "close": [[900, 1120, 1020, 1260, 11]], "text_dx": -50, "text_dy": -580},
+ "outro": {"photo": "hyunjin", "scale": 1.14, "x": 125, "y": 142, "text_dx": -40, "text_dy": -60}
+}
