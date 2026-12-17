@@ -1,0 +1,4 @@
+[
+ {"id": "mia_ring", "photo": "mia_pfp", "crop": [55, 59, 1144], "circle": true, "banner": "ring_band", "look": "none"},
+ {"id": "mia_sterne", "photo": "mia_pfp", "crop": [55, 59, 1144], "circle": true, "banner": "star_split", "look": "none"}
+]

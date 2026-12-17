@@ -418,5 +418,100 @@ def leopard_purple(W, H, rng):
     return np.clip(img, 0, 1)
 
 
-BANNERS = {'leopard_purple': leopard_purple, 'satin_purple': lambda W, H, rng: satin(W, H, rng, 'lila'), 'tartan': tartan, 'chain_grate': chain_grate, 'denim': denim, 'racing': racing,
+# ---------------------------------------------------------------- Wunsch mia: passend zum Ring-Profilbild
+# (Ring oben schwarz mit orangen Sternen, unten orange mit schwarzen Sternen, rosa Schleife, grüne Bäume)
+MIA_ORANGE, MIA_BLACK, MIA_PINK = col(218, 105, 58), col(12, 11, 10), col(240, 166, 196)
+
+
+def star5(cov, cx, cy, r, rot=0.0, inner=0.45, alpha=1.0):
+    """fünfzackigen Stern (Kanten geglättet) in die Deckungs-Ebene cov eintragen"""
+    h, w = cov.shape[:2]
+    pts = []
+    for k in range(10):
+        a = rot - math.pi / 2 + k * math.pi / 5
+        rr = r if k % 2 == 0 else r * inner
+        pts.append((cx + rr * math.cos(a), cy + rr * math.sin(a)))
+    x0, y0 = int(max(0, cx - r - 2)), int(max(0, cy - r - 2))
+    x1, y1 = int(min(w, cx + r + 3)), int(min(h, cy + r + 3))
+    if x1 <= x0 or y1 <= y0:
+        return
+    m = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    p = np.array([[(x - x0) * 16, (y - y0) * 16] for x, y in pts], np.int32)
+    cv2.fillPoly(m, [p], 255, lineType=cv2.LINE_AA, shift=4)
+    cov[y0:y1, x0:x1] = np.maximum(cov[y0:y1, x0:x1], m.astype(np.float32) / 255 * alpha)
+
+
+def _bokeh_dark(H, W, rng, n=26):
+    """sehr dunkles Grün mit unscharfen Lichtflecken (wie die Bäume hinter dem Profilbild)"""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    img = mix(col(8, 12, 9)[None, None], col(22, 34, 24)[None, None], smooth_noise(H, W, 260, rng, 3)[..., None])
+    for _ in range(n):
+        r = rng.uniform(30, 120)
+        x, y = rng.uniform(0, W), rng.uniform(0, H)
+        d = np.sqrt((xx - x) ** 2 + (yy - y) ** 2)
+        c = [col(60, 92, 60), col(96, 120, 80), col(40, 66, 48)][rng.integers(0, 3)]
+        img = img + (sstep(r, r * 0.55, d) * rng.uniform(0.15, 0.35))[..., None] * c
+    return img
+
+
+def ring_band(W, H, rng):
+    """der Ring des Profilbilds groß im Banner: oben schwarz mit orangen Sternen, unten orange mit
+    schwarzen Sternen (Farbe je Pixel getauscht); innen und außen dunkles, unscharfes Grün wie die Bäume"""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    img = _bokeh_dark(H, W, rng)
+    cx, cy = W * 0.60, H * 0.50
+    Ro, bw = H * 0.64, H * 0.17
+    d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    img = img * (0.55 + 0.45 * sstep(Ro + 40, Ro - bw - 40, d))[..., None]      # außen dunkler
+    band = sstep(Ro + 1.2, Ro - 1.2, d) * sstep(Ro - bw - 1.2, Ro - bw + 1.2, d)
+    lower = sstep(cy - 1.5, cy + 1.5, yy)[..., None]
+    shade = 1 + 0.06 * (smooth_noise(H, W, 120, rng, 3)[..., None] - 0.5)
+    img = mix(img, mix(MIA_BLACK[None, None], MIA_ORANGE[None, None], lower) * shade, band[..., None])
+    cov = np.zeros((H, W), np.float32)
+    rm = Ro - bw / 2
+    for k in range(16):                                # Sterne mittig im Band, wie im Ring
+        a = k * 2 * math.pi / 16 + 0.1
+        star5(cov, cx + rm * math.cos(a), cy + rm * math.sin(a), bw * 0.21, rot=a + math.pi / 2)
+    img = mix(img, mix(MIA_ORANGE[None, None], MIA_BLACK[None, None], lower), (cov * band)[..., None])
+    edge = np.exp(-((d - Ro) / 1.4) ** 2) + np.exp(-((d - (Ro - bw)) / 1.4) ** 2)   # feine orange Kante,
+    img = mix(img, MIA_ORANGE[None, None], (np.clip(edge, 0, 1) * (1 - lower[..., 0]) * 0.9)[..., None])  # damit der schwarze Teil sichtbar bleibt
+    cov2 = np.zeros((H, W), np.float32)               # ein paar kleine Sterne außerhalb
+    for _ in range(14):
+        x, y = rng.uniform(0, W), rng.uniform(0, H)
+        if abs(math.hypot(x - cx, y - cy) - rm) > bw:
+            star5(cov2, x, y, rng.uniform(8, 18), rot=rng.uniform(-0.6, 0.6), alpha=rng.uniform(0.5, 0.9))
+    img = mix(img, MIA_ORANGE[None, None], cov2[..., None])
+    for _ in range(6):
+        sparkle(img, cx + rng.uniform(-0.6, 0.6) * (Ro - bw), cy + rng.uniform(-0.6, 0.6) * (Ro - bw),
+                rng.uniform(9, 20), MIA_PINK, 0.5)
+    img = vignette(img, 0.3)
+    return grain(np.clip(img, 0, 1), rng, 0.022)
+
+
+def star_split(W, H, rng):
+    """zweigeteilt wie der Ring: oben schwarz mit orangen Sternen, unten orange mit schwarzen Sternen"""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    split = H * 0.5 + H * 0.05 * np.sin(xx / W * math.pi * 1.2 + 0.4)
+    lower = sstep(split - 1.5, split + 1.5, yy)
+    tex = 1 + 0.07 * (smooth_noise(H, W, 180, rng, 4)[..., None] - 0.5)
+    img = mix(MIA_BLACK[None, None], MIA_ORANGE[None, None], lower[..., None]) * tex
+    cov = np.zeros((H, W), np.float32)
+    pts = []
+    tries = 0
+    while len(pts) < 34 and tries < 4000:
+        tries += 1
+        p = (rng.uniform(-20, W + 20), rng.uniform(-20, H + 20), rng.uniform(14, 54))
+        if all((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 > (p[2] + q[2] + 40) ** 2 for q in pts):
+            pts.append(p)
+    for x, y, r in pts:
+        star5(cov, x, y, r, rot=rng.uniform(-0.5, 0.5), alpha=rng.uniform(0.75, 1.0))
+    img = mix(img, mix(MIA_ORANGE[None, None], MIA_BLACK[None, None], lower[..., None]), cov[..., None])
+    for _ in range(8):
+        x, y = rng.uniform(0, W), rng.uniform(0, H)
+        sparkle(img, x, y, rng.uniform(8, 18), MIA_PINK, 0.4)
+    img = vignette(img, 0.3)
+    return grain(np.clip(img, 0, 1), rng, 0.025)
+
+
+BANNERS = {'ring_band': ring_band, 'star_split': star_split, 'leopard_purple': leopard_purple, 'satin_purple': lambda W, H, rng: satin(W, H, rng, 'lila'), 'tartan': tartan, 'chain_grate': chain_grate, 'denim': denim, 'racing': racing,
            'leopard': leopard, 'golden': golden, 'marble': marble, 'satin': satin}

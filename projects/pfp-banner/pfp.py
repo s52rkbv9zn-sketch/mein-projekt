@@ -111,6 +111,8 @@ def look(rgb, m, rng):
         out = out * 0.88 + 0.12 * np.array([1.0, 0.86, 0.72], np.float32)
         g = cv2.GaussianBlur(out, (0, 0), 16)
         out = 1 - (1 - out) * (1 - g * 0.25)
+    elif st == 'none':                          # Profilbild unverändert (z. B. fertiges Profilbild eines Followers)
+        return rgb
     else:
         raise ValueError(st)
     return B.grain(np.clip(out, 0, 1), rng, m.get('grain', 0.03), 0.6)
@@ -131,6 +133,11 @@ def render_member(m, src_dir, fonts, rng_seed=7):
     px, py, pw, ph = LAYOUT['prof']
     prof = crop_profile(img, m['crop'], pw)
     prof = look(prof, m, rng)
+    if m.get('circle'):                          # rundes Profilbild auf Weiß (Kreis füllt das Quadrat)
+        yy, xx = np.mgrid[0:ph, 0:pw].astype(np.float32)
+        d = np.sqrt((xx - (pw - 1) / 2) ** 2 + (yy - (ph - 1) / 2) ** 2)
+        cm = np.clip(pw / 2 - 0.5 - d, 0, 1)[..., None]
+        prof = prof * cm + (1 - cm)
     bx, by, bw, bh = LAYOUT['ban']
     ban = B.BANNERS[m['banner']](bw * 2, bh * 2, rng)
     ban = cv2.resize(ban, (bw, bh), interpolation=cv2.INTER_AREA)
