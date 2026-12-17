@@ -208,7 +208,11 @@ def text_cover(spec, fonts, dx=0, dy=0):
 def render_cover(conf, spec, src_dir, fonts, cache):
     """Weiße Folie mit freigestellter Person/Gruppe und Text wie in der Vorlage.
     Gibt das Bild und den kleinsten Abstand Schrift ↔ Person (px) zurück."""
-    rgba = C.cutout(os.path.join(src_dir, conf['photo'] + '.jpg'), cache, fade=conf.get('fade'))
+    rgba = C.cutout(os.path.join(src_dir, conf['photo'] + '.jpg'), cache, fade=conf.get('fade'),
+                    close=conf.get('close'), fill=conf.get('fill'), exclude=conf.get('exclude'),
+                    holes=conf.get('holes', 0))
+    if 'vers' in conf and 'small' in spec:       # kleine Zeile, z. B. '(ENHYPEN Vers.)'
+        spec = dict(spec, small=(conf['vers'],) + tuple(spec['small'][1:]))
     canvas = np.ones((H, W, 3), np.float32)
     al = C.place(canvas, rgba, conf['scale'], conf['x'], conf['y'])
     cov = text_cover(spec, fonts, conf.get('text_dx', 0), conf.get('text_dy', 0))
@@ -226,13 +230,18 @@ def main():
     ap.add_argument('--only', default='')
     ap.add_argument('--fonts', default=os.environ.get('PFP_FONTS', os.path.join(HERE, 'fonts')))
     ap.add_argument('--members', default=os.path.join(HERE, 'members.json'),
-                    help='Liste der Folien (z. B. wuensche/purple_han.json); Start/Schluss nur mit members.json')
+                    help='Liste der Folien (z. B. wuensche/purple_han.json)')
+    ap.add_argument('--slides', default=None,
+                    help='Start-/Schlussbild (Standard: slides.json, nur zusammen mit members.json)')
     ap.add_argument('--cache', default=None, help='Ordner für die KI-Matten (Standard: OUT/matte)')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     members = json.load(open(a.members))
-    slides = json.load(open(os.path.join(HERE, 'slides.json')))
-    if os.path.abspath(a.members) != os.path.join(HERE, 'members.json'):
+    if a.slides:
+        slides = json.load(open(a.slides))
+    elif os.path.abspath(a.members) == os.path.join(HERE, 'members.json'):
+        slides = json.load(open(os.path.join(HERE, 'slides.json')))
+    else:
         slides = {}
     only = set(filter(None, a.only.split(',')))
     cache = a.cache or os.path.join(a.out, 'matte')

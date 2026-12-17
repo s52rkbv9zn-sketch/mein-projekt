@@ -51,19 +51,105 @@ def clean_alpha(alpha, lo=0.3, hi=0.85, min_area=3000, near=6):
     return cv2.GaussianBlur(a, (0, 0), 0.6)
 
 
-def cutout(img_path, cache_dir, fade=None, close=None, **kw):
+def exclude_mask(src, ex):
+    """Weiche Maske (0..1) der Pixel, die im Vieleck ex['poly'] wegfallen sollen.
+    ex['mode'] 'dark': der größte dunkle Fleck (Helligkeit < ex['dark']), z. B. unscharfe Person im Vordergrund
+               (mit 'largest': false alle dunklen Pixel, z. B. Schatten der Finger auf der Wand);
+               'all': alles im Vieleck; 'notskin': alles außer Haut;
+               'gray': alle hellen, farblosen Pixel (Sättigung < ex['gray']), z. B. Wandstreifen neben einem Arm.
+    ex['grow'] px vergrößern; ex['fade'] px = breite, weiche Ausblendung entlang des Flecks (wirkt gewollt),
+    sonst ex['soft'] = kleine Gauß-Weichheit."""
+    h, w = src.shape[:2]
+    reg = np.zeros((h, w), np.uint8)
+    cv2.fillPoly(reg, [np.array(ex['poly'], np.int32)], 1)
+    if ex.get('mode', 'dark') == 'all':        # alles im Vieleck (z. B. Schatten auf der Wand neben der Hand)
+        m = reg
+    elif ex.get('mode', 'dark') == 'notskin':   # nur Haut bleibt (Finger an der Wand: Wand und Schatten weg)
+        hsv = cv2.cvtColor(src, cv2.COLOR_BGR2HSV)
+        skin = ((hsv[..., 1] > ex.get('sat', 0.17)) & (hsv[..., 2] > ex.get('val', 0.62))).astype(np.uint8)
+        skin = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+        k = int(ex.get('open', 3))
+        skin = cv2.morphologyEx(skin, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+        skin &= reg
+        n, lab, st, _ = cv2.connectedComponentsWithStats(skin, connectivity=8)
+        big = np.zeros(n, bool)
+        big[1:] = st[1:, cv2.CC_STAT_AREA] >= ex.get('min_area', 150)   # Krümel (Wandflecken) fallen weg
+        m = ((reg > 0) & ~big[lab]).astype(np.uint8)
+    elif ex.get('mode', 'dark') == 'gray':
+        hsv = cv2.cvtColor(src, cv2.COLOR_BGR2HSV)
+        m = (hsv[..., 1] < ex.get('gray', 0.08)) & (hsv[..., 2] > ex.get('val', 0.5)) & (reg > 0)
+        if ex.get('flat', 0) > 0:                # nur glatte Fläche (Wand), nicht Schmuck/Perlen mit Struktur
+            v = hsv[..., 2]
+            sd = np.sqrt(np.maximum(cv2.blur(v * v, (7, 7)) - cv2.blur(v, (7, 7)) ** 2, 0))
+            m &= sd < ex['flat']
+        m = m.astype(np.uint8)
+    else:
+        lum = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY)
+        m = ((lum < ex.get('dark', 0.3)) & (reg > 0)).astype(np.uint8)
+        n = 0
+        if ex.get('largest', True):
+            m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+            n, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+        if n > 1:                                # nur der größte dunkle Fleck
+            m = (lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))).astype(np.uint8)
+    g = int(ex.get('grow', 8))
+    if g > 0:
+        m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g + 1, 2 * g + 1)))
+    if ex.get('fade', 0) > 0:
+        d = cv2.distanceTransform(1 - m, cv2.DIST_L2, 5)
+        d = cv2.GaussianBlur(d, (0, 0), ex['fade'] / 4)   # Verlauf glatter als die Fleckkante
+        return 1 - sstep(0, ex['fade'], d)
+    m = m.astype(np.float32)
+    sd = ex.get('soft', 8)
+    return cv2.GaussianBlur(m, (0, 0), sd) if sd > 0 else m
+
+
+def fill_holes(raw, max_area, grow=6):
+    """Hintergrund-Inseln, die ringsum von der Person eingeschlossen sind (KI-Löcher in Stoff, Händen),
+    bis max_area px füllen"""
+    bg = (raw < 0.5).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(bg, connectivity=4)
+    h, w = raw.shape
+    border = set(np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]])).tolist())
+    hole = np.zeros((h, w), np.uint8)
+    for i in range(1, n):
+        if i not in border and st[i, cv2.CC_STAT_AREA] <= max_area:
+            hole[lab == i] = 1
+    if grow > 0:
+        hole = cv2.dilate(hole, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1)))
+    return np.maximum(raw, hole.astype(np.float32))
+
+
+def cutout(img_path, cache_dir, fade=None, close=None, fill=None, exclude=None, holes=0, **kw):
     """RGBA (float 0..1, RGB-Reihenfolge) des gesäuberten Freistellers.
     fade: {'top': px, 'bottom': px, 'left': px, 'right': px} weiche Ausblendung an abgeschnittenen Rändern;
           'top_round': Tiefe in px = Ausblendung oben als Bogen (am Rand der Schnittkante tiefer, wie ein Kopf).
     close: [[x0, y0, x1, y1, k], …] Lücken bis k px in diesem Bereich füllen (z. B. gestreifter Stoff,
-           dessen dunkle Streifen die KI für Hintergrund hält)."""
+           dessen dunkle Streifen die KI für Hintergrund hält).
+    fill: [[x0, y0, x1, y1] oder {'poly': [[x, y], …]}, …] Bereiche, die sicher zur Person gehören (z. B. dunkler Anzug am unteren
+          Fotorand, den die KI als Loch liefert).
+    holes: eingeschlossene Hintergrund-Inseln bis zu dieser Fläche (px) füllen.
+    exclude: [{'poly': [[x, y], …], 'mode': 'dark'|'gray', …}, …] Flecken in diesem Vieleck entfernen
+          (siehe exclude_mask)."""
     raw, fgr = get_matte(img_path, cache_dir)
     src = cv2.imread(img_path).astype(np.float32) / 255
     raw = raw.copy()
     for x0, y0, x1, y1, k in close or []:
         ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
         raw[y0:y1, x0:x1] = cv2.morphologyEx(raw[y0:y1, x0:x1], cv2.MORPH_CLOSE, ker)
+    if holes:
+        raw = fill_holes(raw, holes)
+    for f in fill or []:
+        if isinstance(f, dict):
+            fm = np.zeros(raw.shape, np.uint8)
+            cv2.fillPoly(fm, [np.array(f['poly'], np.int32)], 1)
+            raw[fm > 0] = 1.0
+        else:
+            x0, y0, x1, y1 = f
+            raw[y0:y1, x0:x1] = 1.0
     a = clean_alpha(raw, **kw)
+    for ex in exclude or []:
+        a *= 1 - exclude_mask(src, ex)
     w = sstep(0.88, 0.99, raw)[..., None]       # innen Originalfarbe, am Rand RVM-Vordergrund
     col = src * w + fgr.astype(np.float32) / 255 * (1 - w)
     h, wd = a.shape

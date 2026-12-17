@@ -513,5 +513,292 @@ def star_split(W, H, rng):
     return grain(np.clip(img, 0, 1), rng, 0.025)
 
 
-BANNERS = {'ring_band': ring_band, 'star_split': star_split, 'leopard_purple': leopard_purple, 'satin_purple': lambda W, H, rng: satin(W, H, rng, 'lila'), 'tartan': tartan, 'chain_grate': chain_grate, 'denim': denim, 'racing': racing,
+# ================================================================ Wunsch ellen: ENHYPEN ot7
+def _disc(xx, yy, x, y, r, edge=2.0):
+    """Deckung einer Kreisscheibe mit weicher Kante"""
+    return np.clip((r - np.sqrt((xx - x) ** 2 + (yy - y) ** 2)) / edge + 0.5, 0, 1)
+
+
+def _screen(img, add):
+    return 1 - (1 - np.clip(img, 0, 1)) * (1 - np.clip(add, 0, 1))
+
+
+def coral_night(W, H, rng):
+    """Heeseung (korallenrote Haare, dunkle Scheune): Nacht mit korallenfarbenen Lichtspuren und Bokeh"""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    img = mix(col(16, 10, 20)[None, None], col(44, 20, 30)[None, None], sstep(0, 1, yy / H)[..., None])
+    img = img + (smooth_noise(H, W, 300, rng, 3) - 0.5)[..., None] * col(30, 14, 20)
+    add = np.zeros((H, W, 3), np.float32)
+    for k in range(7):                           # lange Lichtspuren (wie Langzeitbelichtung)
+        y0 = H * rng.uniform(0.15, 0.9)
+        amp, per, ph = H * rng.uniform(0.04, 0.16), W * rng.uniform(0.7, 1.6), rng.uniform(0, 6.3)
+        yc = y0 + amp * np.sin(2 * math.pi * xx / per + ph) - (xx / W - 0.5) * H * rng.uniform(-0.3, 0.3)
+        wdt = rng.uniform(2.5, 7)
+        core = np.exp(-((yy - yc) / wdt) ** 2)
+        halo = np.exp(-((yy - yc) / (wdt * 7)) ** 2) * 0.35
+        fade = sstep(0, 0.25, xx / W) * sstep(1, 0.7, xx / W) if k % 2 else sstep(0, 0.4, xx / W)
+        c = [col(255, 120, 96), col(255, 168, 132), col(255, 96, 110), col(255, 206, 170)][k % 4]
+        add = add + ((core + halo) * fade * rng.uniform(0.5, 0.9))[..., None] * c
+    for _ in range(30):                          # unscharfe Lichtpunkte
+        r = rng.uniform(14, 70)
+        x, y = rng.uniform(0, W), rng.uniform(0, H)
+        c = [col(255, 140, 110), col(255, 190, 150), col(220, 90, 110)][rng.integers(0, 3)]
+        d = np.sqrt((xx - x) ** 2 + (yy - y) ** 2)
+        add = add + (sstep(r, r - 4, d) * (0.6 + 0.4 * d / r) * rng.uniform(0.12, 0.35))[..., None] * c
+    img = _screen(img, add)
+    for _ in range(12):
+        sparkle(img, rng.uniform(0, W), rng.uniform(0, H), rng.uniform(8, 22), col(255, 236, 222), 0.5)
+    img = vignette(img, 0.3)
+    return grain(np.clip(img, 0, 1), rng, 0.025)
+
+
+def navy_leather(W, H, rng):
+    """Ni-Ki (dunkelblaue, geknitterte Lederjacke): Knautschleder mit goldenem Reißverschluss"""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    h = aniso_noise(H, W, 700, 220, 75, rng, 4, 0.5) * 0.8
+    for ang in (60, 95, 120):                    # Knitterfalten: scharfe Grate
+        n = aniso_noise(H, W, 420, 90, ang, rng, 4, 0.55)
+        h = h + (1 - np.abs(n)) ** 3 * 0.55
+    h = cv2.GaussianBlur(h, (0, 0), 4.0)
+    gx = cv2.Sobel(h, cv2.CV_32F, 1, 0, ksize=5)
+    gy = cv2.Sobel(h, cv2.CV_32F, 0, 1, ksize=5)
+    nrm = np.sqrt(gx * gx + gy * gy + 0.25)
+    diff = np.clip((-gx * 0.55 - gy * 0.83) / nrm, -1, 1)
+    spec = np.clip(diff, 0, 1) ** 4
+    base, hi = col(22, 30, 54), col(92, 112, 158)
+    img = base + diff[..., None] * col(18, 24, 40) + spec[..., None] * hi * 0.9
+    img = img + ((rng.random((H, W)) - 0.5) * 0.02)[..., None]
+    # Reißverschluss, leicht schräg
+    ang = math.radians(-8)
+    v = (yy - H * 0.58) * math.cos(ang) - (xx - W / 2) * math.sin(ang)     # Abstand zur Mittellinie
+    u = (xx - W / 2) * math.cos(ang) + (yy - H * 0.58) * math.sin(ang)
+    tape = sstep(46, 40, np.abs(v))
+    img = mix(img, col(14, 16, 24)[None, None] + (rng.random((H, W, 1)) * 0.03), tape * 0.95)
+    pitch = 16.0
+    ph = np.mod(u, pitch) / pitch
+    side = np.where(v < 0, 0.0, 0.5)
+    tooth = sstep(0.42, 0.36, np.abs(np.mod(ph + side, 1.0) - 0.5) * 2 - 0.0) * sstep(20, 15, np.abs(np.abs(v) - 9))
+    tooth = tooth * sstep(0.5, 0.2, np.abs(np.mod(ph + side, 1.0) - 0.5))
+    shade = 0.75 + 0.35 * np.cos((np.abs(v) - 4) / 16 * math.pi)
+    gold = col(214, 168, 84)
+    img = mix(img, gold[None, None] * shade[..., None], np.clip(tooth, 0, 1))
+    # Schieber
+    pu = W * 0.18
+    pull = (np.abs(u - pu) < 34) & (np.abs(v) < 30)
+    pm = cv2.GaussianBlur(pull.astype(np.float32), (0, 0), 1.2)
+    img = mix(img, gold[None, None] * (0.85 + 0.25 * np.cos(v / 30 * math.pi / 2))[..., None], pm)
+    tab = cv2.GaussianBlur(((np.abs(u - pu) < 12) & (v > 20) & (v < 120)).astype(np.float32), (0, 0), 1.2)
+    img = mix(img, gold[None, None] * 0.95, tab)
+    hole = cv2.GaussianBlur(((np.abs(u - pu) < 5) & (v > 84) & (v < 108)).astype(np.float32), (0, 0), 1)
+    img = mix(img, col(14, 16, 24)[None, None], hole)
+    sheen = np.exp(-(((xx + yy * 0.6) / W - 0.55) / 0.25) ** 2) * 0.08
+    img = img + sheen[..., None]
+    img = vignette(img, 0.35)
+    return grain(np.clip(img, 0, 1), rng, 0.02)
+
+
+def pearl_curtain(W, H, rng):
+    """Sunghoon (weißer Vorhang, bunte Perlenkette): helle Vorhangfalten mit Pastell-Perlenkette"""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    f = np.zeros(W, np.float32)
+    x = 0.0
+    while x < W:                                 # unregelmäßige senkrechte Falten
+        p = rng.uniform(70, 170)
+        f += rng.uniform(0.5, 1.0) * np.exp(-((np.arange(W) - x) / (p * 0.35)) ** 2)
+        x += p
+    f = cv2.GaussianBlur(f[None], (0, 0), 6)[0]
+    wav = 0.06 * np.sin(yy / H * 2.4 + xx / W * 3)
+    fold = f[None, :] + wav
+    slope = np.gradient(f)[None, :] * 40
+    lum = 0.9 + 0.05 * fold - 0.08 * np.clip(slope, -1, 1) - 0.06 * sstep(0.2, 1.4, fold) * 0 + 0.0
+    img = lum[..., None] * col(250, 246, 248)[None, None]
+    img = mix(img, col(236, 232, 244)[None, None], sstep(0.3, 1.0, yy / H) * 0.35)
+    light = np.exp(-(((xx - W * 0.25) / (0.5 * W)) ** 2 + ((yy - H * 0.1) / (0.8 * H)) ** 2)) * 0.06
+    img = img + light[..., None]
+    # Perlenkette als Kettenlinie
+    pal = [col(244, 170, 196), col(186, 168, 236), col(250, 222, 120), col(160, 220, 196), col(250, 160, 110),
+           col(170, 200, 244), col(236, 236, 240), col(240, 120, 150)]
+    shadow = np.zeros((H, W), np.float32)
+    beads = []
+    for (x0, x1, sag, yb, rr) in [(-60, W + 60, H * 0.40, H * 0.16, 25), (-60, W + 60, H * 0.62, H * 0.06, 19)]:
+        t = 0.0
+        L = x1 - x0
+        xs = np.linspace(x0, x1, 4000)
+        ys = yb + sag * (1 - ((xs - (x0 + x1) / 2) / (L / 2)) ** 2)
+        seg = np.sqrt(np.diff(xs) ** 2 + np.diff(ys) ** 2)
+        cum = np.concatenate([[0], np.cumsum(seg)])
+        pos = 0.0
+        while pos < cum[-1]:
+            r = rr * rng.uniform(0.75, 1.15)
+            j = int(np.searchsorted(cum, pos))
+            j = min(j, len(xs) - 1)
+            beads.append((xs[j], ys[j], r, pal[rng.integers(0, len(pal))], rng.random() < 0.2))
+            pos += 2 * r + 2
+    for bx, by, r, c, star in beads:
+        shadow = np.maximum(shadow, _disc(xx, yy, bx + r * 0.45, by + r * 0.6, r * 1.05, 6) * 0.22)
+    img = img * (1 - cv2.GaussianBlur(shadow, (0, 0), 6)[..., None])
+    for bx, by, r, c, star in beads:
+        x0, x1 = int(max(0, bx - r - 3)), int(min(W, bx + r + 3))
+        y0, y1 = int(max(0, by - r - 3)), int(min(H, by + r + 3))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        sx, sy = xx[y0:y1, x0:x1], yy[y0:y1, x0:x1]
+        a = _disc(sx, sy, bx, by, r, 1.5)
+        dx, dy = (sx - bx) / r, (sy - by) / r
+        z = np.sqrt(np.clip(1 - dx * dx - dy * dy, 0, 1))
+        dif = np.clip(-0.45 * dx - 0.6 * dy + 0.65 * z, 0, 1)
+        spec = np.clip(-0.45 * dx - 0.6 * dy + 0.65 * z, 0, 1) ** 24
+        bead = c[None, None] * (0.45 + 0.6 * dif[..., None]) + spec[..., None] * 0.9
+        img[y0:y1, x0:x1] = mix(img[y0:y1, x0:x1], np.clip(bead, 0, 1), a)
+    img = vignette(img, 0.1)
+    return grain(np.clip(img, 0, 1), rng, 0.012)
+
+
+def candy_swirl(W, H, rng):
+    """Jungwon (roter Hoodie, Lolli): rote Fläche mit glänzenden Spirallollis"""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    img = mix(col(178, 20, 34)[None, None], col(214, 44, 52)[None, None], smooth_noise(H, W, 380, rng, 3)[..., None])
+    img = img * (0.94 + 0.06 * (rng.random((H, W, 1)) > 0.5))      # feine Stoffstruktur
+    img = cv2.GaussianBlur(img, (0, 0), 0.8)
+    pops = [(W * 0.70, H * 0.44, H * 0.36, -0.6), (W * 0.18, H * 0.30, H * 0.16, 0.9), (W * 0.36, H * 0.86, H * 0.11, 0.3)]
+    for cx, cy, R, rot in pops:
+        # Stiel
+        ang = math.radians(115 if cx > W / 2 else 70)
+        ex, ey = cx + math.cos(ang) * R * 2.2, cy + math.sin(ang) * R * 2.2
+        dxs, dys = ex - cx, ey - cy
+        t = np.clip(((xx - cx) * dxs + (yy - cy) * dys) / (dxs * dxs + dys * dys), 0, 1)
+        dist = np.sqrt((xx - cx - t * dxs) ** 2 + (yy - cy - t * dys) ** 2)
+        sw = R * 0.07
+        stick = np.clip((sw - dist) / 1.5 + 0.5, 0, 1)
+        shade = 0.82 + 0.18 * np.clip(1 - dist / sw, 0, 1)
+        img = mix(img, col(246, 242, 236)[None, None] * shade[..., None], stick)
+        # Schatten der Scheibe
+        sh = cv2.GaussianBlur(_disc(xx, yy, cx + R * 0.08, cy + R * 0.1, R, 2), (0, 0), R * 0.08)
+        img = img * (1 - 0.35 * sh[..., None])
+        d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+        th = np.arctan2(yy - cy, xx - cx) + rot
+        sp = np.mod(th / (2 * math.pi) * 3 + d / R * 3.2, 1.0)                  # 3-armige Spirale
+        band = np.where(sp < 0.33, 0, np.where(sp < 0.66, 1, 2))
+        cols = np.stack([col(250, 246, 240), col(226, 30, 60), col(255, 140, 170)])
+        sw2 = 0.035
+        e = np.minimum(np.abs(sp - 0.33), np.minimum(np.abs(sp - 0.66), np.minimum(sp, 1 - sp)))
+        disc_col = cols[band]
+        dn = np.clip(d / R, 0, 1)
+        z = np.sqrt(np.clip(1 - dn * dn * 0.85, 0, 1))
+        disc_col = disc_col * (0.72 + 0.3 * z)[..., None]
+        disc_col = disc_col * (0.85 + 0.15 * sstep(0, sw2, e))[..., None]
+        hx, hy = cx - R * 0.35, cy - R * 0.38
+        spec = np.exp(-(((xx - hx) / (R * 0.28)) ** 2 + ((yy - hy) / (R * 0.16)) ** 2)) * 0.55
+        rim = np.exp(-((dn - 0.93) / 0.04) ** 2) * 0.25
+        disc_col = disc_col + (spec + rim)[..., None]
+        img = mix(img, np.clip(disc_col, 0, 1), _disc(xx, yy, cx, cy, R, 1.5))
+    for _ in range(14):
+        sparkle(img, rng.uniform(0, W), rng.uniform(0, H), rng.uniform(8, 20), col(255, 236, 236), 0.45)
+    img = vignette(img, 0.3)
+    return grain(np.clip(img, 0, 1), rng, 0.02)
+
+
+def led_grid(W, H, rng):
+    """Sunoo (hellblaue LED-Wand auf der Bühne): Raster aus leuchtenden LEDs mit Schein"""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    pitch = 22.0
+    gxc = (np.floor(xx / pitch) + 0.5) * pitch
+    gyc = (np.floor(yy / pitch) + 0.5) * pitch
+    d = np.sqrt((xx - gxc) ** 2 + (yy - gyc) ** 2)
+    level = sstep(0.25, 0.85, smooth_noise(H, W, 420, rng, 3))
+    wave = 0.5 + 0.5 * np.sin(xx / W * 5.0 + yy / H * 2.0)
+    lvl = np.clip(level * 0.75 + wave * 0.35, 0, 1)
+    lvl_c = cv2.resize(cv2.resize(lvl, (int(W / pitch) + 1, int(H / pitch) + 1), interpolation=cv2.INTER_AREA),
+                       (W, H), interpolation=cv2.INTER_NEAREST)
+    dot = sstep(7.5, 5.5, d) * (0.3 + 0.7 * lvl_c)
+    base = mix(col(70, 120, 190)[None, None], col(150, 196, 245)[None, None], lvl[..., None])
+    img = base * 0.75
+    led = mix(col(150, 200, 255)[None, None], col(250, 253, 255)[None, None], (lvl_c ** 1.5)[..., None])
+    img = mix(img, led, dot)
+    glow = cv2.GaussianBlur(dot, (0, 0), 10) * 1.0 + cv2.GaussianBlur(dot, (0, 0), 45) * 1.1
+    img = _screen(img, glow[..., None] * col(150, 205, 255) * 0.6)
+    flare = np.exp(-(((xx - W * 0.82) / (0.3 * W)) ** 2 + ((yy - H * 0.2) / (0.5 * H)) ** 2)) * 0.35
+    img = _screen(img, flare[..., None] * col(255, 255, 255))
+    for _ in range(10):
+        sparkle(img, rng.uniform(0, W), rng.uniform(0, H), rng.uniform(10, 26), col(255, 255, 255), 0.6)
+    img = vignette(img, 0.18)
+    return grain(np.clip(img, 0, 1), rng, 0.015)
+
+
+def red_studs(W, H, rng):
+    """Jay (rote Lederjacke, Nietengürtel): rotes Leder mit schwarzem Nietenband"""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    h = aniso_noise(H, W, 600, 260, 20, rng, 4, 0.5) * 0.6 + smooth_noise(H, W, 8, rng, 2) * 0.6
+    h = cv2.GaussianBlur(h, (0, 0), 1.6)
+    gx = cv2.Sobel(h, cv2.CV_32F, 1, 0, ksize=5)
+    gy = cv2.Sobel(h, cv2.CV_32F, 0, 1, ksize=5)
+    nrm = np.sqrt(gx * gx + gy * gy + 0.4)
+    diff = np.clip((-gx * 0.5 - gy * 0.86) / nrm, -1, 1)
+    img = col(140, 14, 22) + diff[..., None] * col(40, 6, 8) + (np.clip(diff, 0, 1) ** 6)[..., None] * col(255, 150, 140) * 0.35
+    sheen = np.exp(-(((xx - yy * 0.9) / W - 0.15) / 0.22) ** 2) * 0.12
+    img = img + sheen[..., None] * col(255, 190, 180)
+    ang = math.radians(-12)
+    for yc, bw in ((H * 0.36, 92), (H * 0.80, 60)):
+        v = (yy - yc) * math.cos(ang) - (xx - W / 2) * math.sin(ang)
+        u = (xx - W / 2) * math.cos(ang) + (yy - yc) * math.sin(ang)
+        band = sstep(bw / 2 + 2, bw / 2 - 2, np.abs(v))
+        bc = col(18, 16, 18) + (0.04 * (1 - np.abs(v) / (bw / 2)))[..., None] * col(255, 255, 255) * 0.5
+        sh = cv2.GaussianBlur(sstep(bw / 2 + 2, bw / 2 - 2, np.abs(v - 10)), (0, 0), 8)
+        img = img * (1 - 0.4 * sh[..., None])
+        img = mix(img, bc, band)
+        stitch = band * sstep(2.2, 1.0, np.abs(np.abs(v) - (bw / 2 - 9))) * (np.mod(u, 14) < 8)
+        img = mix(img, col(80, 76, 72)[None, None], stitch * 0.9)
+        pitch = bw * 0.9
+        rows = [0.0] if bw < 80 else [-bw * 0.2, bw * 0.2]
+        for k, off in enumerate(rows):
+            uc = (np.floor((u + k * pitch / 2) / pitch) + 0.5) * pitch - k * pitch / 2
+            du, dv = u - uc, v - off
+            r = bw * (0.2 if len(rows) == 2 else 0.28)
+            dd = np.sqrt(du * du + dv * dv) / r
+            stud = np.clip((1 - dd) * r / 1.5 + 0.5, 0, 1)
+            z = np.sqrt(np.clip(1 - dd * dd, 0, 1))
+            dif = np.clip(-0.45 * du / r - 0.7 * dv / r + 0.55 * z, 0, 1)
+            spec = dif ** 20
+            metal = col(120, 122, 128)[None, None] * (0.45 + 0.75 * dif[..., None]) + spec[..., None] * 0.9
+            shadow = cv2.GaussianBlur(np.clip((1 - np.sqrt((du - 4) ** 2 + (dv - 6) ** 2) / r) * 8, 0, 1), (0, 0), 3)
+            img = img * (1 - 0.5 * (shadow * band)[..., None])
+            img = mix(img, np.clip(metal, 0, 1), stud)
+    img = vignette(img, 0.3)
+    return grain(np.clip(img, 0, 1), rng, 0.02)
+
+
+def blue_concert(W, H, rng):
+    """Jake (Bühne, blaue Lichter): tiefblaues Konzertlicht mit Bokeh, Strahlen und Glitzer"""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    img = mix(col(4, 8, 30)[None, None], col(18, 44, 110)[None, None], sstep(0.0, 1.0, 1 - yy / H)[..., None] * 0.7)
+    add = np.zeros((H, W, 3), np.float32)
+    for k in range(5):                           # Scheinwerfer-Strahlen von oben
+        sx = W * (0.1 + 0.2 * k + rng.uniform(-0.05, 0.05))
+        a = math.radians(rng.uniform(-25, 25))
+        dx, dy = math.sin(a), math.cos(a)
+        along = (xx - sx) * dx + (yy + 40) * dy
+        across = np.abs((xx - sx) * dy - (yy + 40) * dx)
+        beam = np.exp(-(across / (12 + along * 0.12)) ** 2) * sstep(H * 1.2, 0, along) * 0.35
+        add = add + beam[..., None] * col(120, 170, 255)
+    for _ in range(70):
+        r = rng.uniform(6, 50)
+        x, y = rng.uniform(0, W), rng.uniform(H * 0.25, H)
+        c = [col(90, 150, 255), col(160, 210, 255), col(60, 90, 220), col(230, 240, 255)][rng.integers(0, 4)]
+        d = np.sqrt((xx - x) ** 2 + (yy - y) ** 2)
+        add = add + (sstep(r, r - 3, d) * (0.6 + 0.4 * d / r) * rng.uniform(0.15, 0.45))[..., None] * c
+    haze = smooth_noise(H, W, 260, rng, 3)
+    add = add + (sstep(0.5, 0.9, haze) * 0.12)[..., None] * col(100, 150, 255)
+    img = _screen(img, add)
+    dots = (rng.random((H, W)) > 0.9975).astype(np.float32)
+    dots = cv2.GaussianBlur(dots, (0, 0), 0.9) * 2.5
+    img = _screen(img, (dots + cv2.GaussianBlur(dots, (0, 0), 5) * 2)[..., None] * col(200, 225, 255))
+    for _ in range(16):
+        sparkle(img, rng.uniform(0, W), rng.uniform(0, H), rng.uniform(8, 26), col(235, 245, 255), 0.6)
+    img = vignette(img, 0.3)
+    return grain(np.clip(img, 0, 1), rng, 0.02)
+
+
+BANNERS = {'coral_night': coral_night, 'navy_leather': navy_leather, 'pearl_curtain': pearl_curtain,
+           'candy_swirl': candy_swirl, 'led_grid': led_grid, 'red_studs': red_studs, 'blue_concert': blue_concert,
+           'ring_band': ring_band, 'star_split': star_split, 'leopard_purple': leopard_purple, 'satin_purple': lambda W, H, rng: satin(W, H, rng, 'lila'), 'tartan': tartan, 'chain_grate': chain_grate, 'denim': denim, 'racing': racing,
            'leopard': leopard, 'golden': golden, 'marble': marble, 'satin': satin}
