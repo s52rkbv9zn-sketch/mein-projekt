@@ -255,9 +255,13 @@ def racing(W, H, rng):
 
 
 # ---------------------------------------------------------------- Han: Leoparden-Fell (wie die Jacke) in Bernstein
-def leopard(W, H, rng):
+LEO_PAL = {'natur': ((238, 218, 184), (200, 154, 100), (150, 98, 52), (42, 26, 16)),
+           'lila': ((226, 208, 240), (168, 128, 210), (112, 64, 168), (40, 14, 62))}
+
+
+def leopard(W, H, rng, pal='natur'):
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-    cream, tan, brown, dark = col(238, 218, 184), col(200, 154, 100), col(150, 98, 52), col(42, 26, 16)
+    cream, tan, brown, dark = (col(*c) for c in LEO_PAL[pal])
     base = mix(cream[None, None], tan[None, None], smooth_noise(H, W, 300, rng, 3) * 0.95)
     # Fell: kurze Haare, Richtung fließt langsam
     fur = np.zeros((H, W), np.float32)
@@ -377,7 +381,12 @@ def marble(W, H, rng):
     return grain(np.clip(img, 0, 1), rng, 0.018)
 
 # ---------------------------------------------------------------- Felix: schwarzer Satin + Goldglitzer
-def satin(W, H, rng):
+SATIN_PAL = {'gold': ((10, 9, 9), (120, 110, 100), (210, 196, 172), (232, 186, 90), (255, 236, 180)),
+             'lila': ((34, 12, 54), (150, 100, 200), (226, 196, 255), (214, 200, 240), (255, 246, 255))}
+
+
+def satin(W, H, rng, pal='gold'):
+    b0, b1, sp, g0, g1 = (col(*c) for c in SATIN_PAL[pal])
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     h = aniso_noise(H, W, 1400, 260, -24, rng, 3, 0.45) + 0.35 * aniso_noise(H, W, 900, 160, -10, rng, 2, 0.4)   # lange Stofffalten
     h = cv2.GaussianBlur(h, (0, 0), 4)
@@ -387,9 +396,8 @@ def satin(W, H, rng):
     lx, ly = -0.6, -0.8
     diff = np.clip((gx * lx + gy * ly) / nrm, -1, 1)
     spec = np.clip(diff, 0, 1) ** 6
-    base = col(10, 9, 9)
-    img = base + (0.10 + 0.08 * diff)[..., None] * col(120, 110, 100) + spec[..., None] * col(210, 196, 172) * 0.8
-    gold, pale = col(232, 186, 90), col(255, 236, 180)
+    img = b0 + (0.10 + 0.08 * diff)[..., None] * b1 + spec[..., None] * sp * 0.8
+    gold, pale = g0, g1
     dust = (rng.random((H, W)) > 0.9965).astype(np.float32)
     dust = cv2.GaussianBlur(dust, (0, 0), 0.9) * 3
     dmask = smooth_noise(H, W, 200, rng, 3)
@@ -402,5 +410,13 @@ def satin(W, H, rng):
     return grain(np.clip(img, 0, 1), rng, 0.02)
 
 
-BANNERS = {'tartan': tartan, 'chain_grate': chain_grate, 'denim': denim, 'racing': racing,
+def leopard_purple(W, H, rng):
+    """Leopard in Lila (Wunsch „purple Han“) mit ein paar Glitzersternen"""
+    img = leopard(W, H, rng, 'lila')
+    for _ in range(9):
+        sparkle(img, rng.uniform(0, W), rng.uniform(0, H), rng.uniform(10, 22), col(250, 240, 255), 0.5)
+    return np.clip(img, 0, 1)
+
+
+BANNERS = {'leopard_purple': leopard_purple, 'satin_purple': lambda W, H, rng: satin(W, H, rng, 'lila'), 'tartan': tartan, 'chain_grate': chain_grate, 'denim': denim, 'racing': racing,
            'leopard': leopard, 'golden': golden, 'marble': marble, 'satin': satin}

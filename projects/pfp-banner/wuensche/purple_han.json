@@ -1,0 +1,6 @@
+[
+ {"id": "han_lila_leopard", "photo": "han", "crop": [380, 390, 700], "banner": "leopard_purple", "look": "tone", "keep_color": 0.12, "glow": 0.25, "grain": 0.035,
+  "stops": [[0, [24, 8, 40]], [0.4, [100, 50, 150]], [0.75, [190, 150, 228]], [1, [248, 236, 255]]]},
+ {"id": "han_lila_satin", "photo": "han", "crop": [440, 440, 560], "banner": "satin_purple", "look": "tone", "keep_color": 0.08, "glow": 0.3, "grain": 0.03,
+  "stops": [[0, [16, 6, 30]], [0.35, [70, 30, 120]], [0.7, [170, 120, 220]], [1, [255, 240, 255]]]}
+]

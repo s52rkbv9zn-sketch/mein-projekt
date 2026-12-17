@@ -127,7 +127,7 @@ def crop_profile(img, box, size):
 
 def render_member(m, src_dir, fonts, rng_seed=7):
     rng = np.random.default_rng(rng_seed + sum(map(ord, m['id'])))
-    img = cv2.imread(os.path.join(src_dir, m['id'] + '.jpg'))[..., ::-1].astype(np.float32) / 255
+    img = cv2.imread(os.path.join(src_dir, m.get('photo', m['id']) + '.jpg'))[..., ::-1].astype(np.float32) / 255
     px, py, pw, ph = LAYOUT['prof']
     prof = crop_profile(img, m['crop'], pw)
     prof = look(prof, m, rng)
@@ -218,15 +218,19 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--only', default='')
     ap.add_argument('--fonts', default=os.environ.get('PFP_FONTS', os.path.join(HERE, 'fonts')))
+    ap.add_argument('--members', default=os.path.join(HERE, 'members.json'),
+                    help='Liste der Folien (z. B. wuensche/purple_han.json); Start/Schluss nur mit members.json')
     ap.add_argument('--cache', default=None, help='Ordner für die KI-Matten (Standard: OUT/matte)')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    members = json.load(open(os.path.join(HERE, 'members.json')))
+    members = json.load(open(a.members))
     slides = json.load(open(os.path.join(HERE, 'slides.json')))
+    if os.path.abspath(a.members) != os.path.join(HERE, 'members.json'):
+        slides = {}
     only = set(filter(None, a.only.split(',')))
     cache = a.cache or os.path.join(a.out, 'matte')
     for key, spec, name in (('intro', INTRO_TEXT, '01_intro'), ('outro', OUTRO_TEXT, '%02d_outro' % (len(members) + 2))):
-        if only and key not in only:
+        if (only and key not in only) or key not in slides:
             continue
         im, gap = render_cover(slides[key], spec, a.src, a.fonts, cache)
         p = os.path.join(a.out, name + '.png')
