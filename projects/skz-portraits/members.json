@@ -1,42 +1,57 @@
 {
- "_info": "Reihenfolge = Reihenfolge im Video. light = Seite des Hauptlichts, side = Stärke des Seitenlichts (0,48), face = Gesichtshelligkeit (0,66), fall/fall_r = Abfall ins Schwarz nach unten/außen, tilt = Drehung in Grad (positiv = gegen den Uhrzeigersinn), zoom/dx/dy = Feinlage gegenüber dem Vorbild-Platz.",
+ "_info": "Reihenfolge = Reihenfolge im Video. light = Seite des Hauptlichts, side = Stärke des Seitenlichts (0,48), face = Gesichtshelligkeit (0,66), fall/fall_r = Abfall ins Schwarz nach unten/außen, tilt = Drehung in Grad (positiv = gegen den Uhrzeigersinn), zoom/dx/dy = Feinlage gegenüber dem Vorbild-Platz. exclude = Rechtecke im Foto (Anteile), die nicht zur Person gehören. motion = Verstärkung der Kopfbewegung (Fluss aus animate.py), gemessen gegen die Vorlage mit check.py.",
  "members": [
   {
    "id": "bangchan",
    "light": "left",
    "face": 0.56,
-   "side": 0.58
+   "side": 0.58,
+   "motion": 2.2
   },
   {
    "id": "leeknow",
    "light": "right",
    "fall": 0.9,
    "fall_r": 0.4,
-   "face": 0.58
+   "face": 0.58,
+   "motion": 1.09
   },
   {
    "id": "changbin",
-   "light": "left"
+   "light": "left",
+   "motion": 1.0
   },
   {
    "id": "hyunjin",
    "light": "right",
-   "face": 0.68
+   "face": 0.68,
+   "motion": 1.7
   },
   {
    "id": "han",
    "light": "left",
-   "face": 0.7
+   "face": 0.7,
+   "motion": 1.69
   },
   {
    "id": "felix",
    "light": "right",
-   "face": 0.7
+   "face": 0.7,
+   "exclude": [
+    [
+     0,
+     0,
+     0.11,
+     0.62
+    ]
+   ],
+   "motion": 2.2
   },
   {
    "id": "seungmin",
    "light": "left",
-   "face": 0.7
+   "face": 0.7,
+   "motion": 2.19
   },
   {
    "id": "in",
@@ -46,7 +61,8 @@
    "dx": -0.02,
    "dy": 0.03,
    "fall": 0.88,
-   "face": 0.6
+   "face": 0.6,
+   "motion": 1.84
   }
  ]
 }
