@@ -1,0 +1,52 @@
+{
+ "_info": "Reihenfolge = Reihenfolge im Video. light = Seite des Hauptlichts, side = Stärke des Seitenlichts (0,48), face = Gesichtshelligkeit (0,66), fall/fall_r = Abfall ins Schwarz nach unten/außen, tilt = Drehung in Grad (positiv = gegen den Uhrzeigersinn), zoom/dx/dy = Feinlage gegenüber dem Vorbild-Platz.",
+ "members": [
+  {
+   "id": "bangchan",
+   "light": "left",
+   "face": 0.56,
+   "side": 0.58
+  },
+  {
+   "id": "leeknow",
+   "light": "right",
+   "fall": 0.9,
+   "fall_r": 0.4,
+   "face": 0.58
+  },
+  {
+   "id": "changbin",
+   "light": "left"
+  },
+  {
+   "id": "hyunjin",
+   "light": "right",
+   "face": 0.68
+  },
+  {
+   "id": "han",
+   "light": "left",
+   "face": 0.7
+  },
+  {
+   "id": "felix",
+   "light": "right",
+   "face": 0.7
+  },
+  {
+   "id": "seungmin",
+   "light": "left",
+   "face": 0.7
+  },
+  {
+   "id": "in",
+   "light": "right",
+   "tilt": -12,
+   "zoom": 0.8,
+   "dx": -0.02,
+   "dy": 0.03,
+   "fall": 0.88,
+   "face": 0.6
+  }
+ ]
+}
