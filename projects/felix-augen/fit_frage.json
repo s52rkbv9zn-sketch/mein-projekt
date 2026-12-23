@@ -1,0 +1,64 @@
+{
+ "src_size": [
+  1180,
+  2096
+ ],
+ "font": "../../edit-toolkit/TikTokSans-600.ttf",
+ "weight": "600",
+ "color": [
+  239,
+  204,
+  77
+ ],
+ "lines": [
+  {
+   "text": "when",
+   "size": 77,
+   "x": 492.0,
+   "base": 775.0,
+   "iou": 0.753
+  },
+  {
+   "text": "someone",
+   "size": 77,
+   "x": 419.0,
+   "base": 872.0,
+   "iou": 0.781
+  },
+  {
+   "text": "asks",
+   "size": 77,
+   "x": 515.0,
+   "base": 969.0,
+   "iou": 0.746
+  },
+  {
+   "text": "me who",
+   "size": 77,
+   "x": 445.0,
+   "base": 1065.0,
+   "iou": 0.744
+  },
+  {
+   "text": "my BTS",
+   "size": 77,
+   "x": 452.0,
+   "base": 1161.0,
+   "iou": 0.695
+  },
+  {
+   "text": "bias",
+   "size": 77,
+   "x": 514.0,
+   "base": 1259.0,
+   "iou": 0.768
+  },
+  {
+   "text": "is but..",
+   "size": 77,
+   "x": 461.0,
+   "base": 1355.0,
+   "iou": 0.658
+  }
+ ]
+}

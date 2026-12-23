@@ -1,0 +1,57 @@
+{
+ "src_size": [
+  1080,
+  1920
+ ],
+ "font": "../../edit-toolkit/TikTokSans-600.ttf",
+ "weight": "600",
+ "color": [
+  255,
+  242,
+  172
+ ],
+ "lines": [
+  {
+   "text": "I",
+   "size": 65,
+   "x": 530.0,
+   "base": 799.0,
+   "iou": 0.918
+  },
+  {
+   "text": "see",
+   "size": 65,
+   "x": 484.0,
+   "base": 883.0,
+   "iou": 0.816
+  },
+  {
+   "text": "my",
+   "size": 65,
+   "x": 494.0,
+   "base": 965.0,
+   "iou": 0.603
+  },
+  {
+   "text": "reflection",
+   "size": 65,
+   "x": 389.0,
+   "base": 1046.0,
+   "iou": 0.656
+  },
+  {
+   "text": "in your",
+   "size": 65,
+   "x": 432.0,
+   "base": 1128.0,
+   "iou": 0.728
+  },
+  {
+   "text": "eyes",
+   "size": 65,
+   "x": 460.0,
+   "base": 1210.0,
+   "iou": 0.811
+  }
+ ]
+}
