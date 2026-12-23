@@ -2,8 +2,8 @@
 eyes“, mit Felix (Stray Kids). Schrift neu gesetzt (TikTok Sans 600, Größe/Lage/Farbe aus fit_text.py), kein TikTok-Name.
 
 Bild 1 (frage): Hintergrund der Vorlage, alte Schrift und TikTok-Name an festen Stellen entfernt, Text mit „SKZ“.
-Bild 2 (augen): Felix' Augenfoto, per Real-ESRGAN 4× (denoise 0,3) hochgerechnet, Sommersprossen/Poren aus dem
-Original zurückgeholt (Band σ 2,5–12), um 90° gedreht wie die Vorlage (Kopf oben → rechts), deckend skaliert.
+Bild 2 (augen): Felix' Augenfoto, per RealESRGAN_x4plus 4× hochgerechnet (edit-toolkit/ai/realesrgan_plus.py),
+Sommersprossen aus dem Original zurückgeholt (nur Flecken, keine JPEG-Kanten), feine Hautstruktur, um 90° gedreht wie die Vorlage (Kopf oben → rechts), deckend skaliert.
 
 python3 make.py frage VORLAGE1 OUT.png
 python3 make.py augen AUGENFOTO OUT.png --ai-models DIR
@@ -37,7 +37,7 @@ def halo(img_bgr, fit, strength):
     h = cv2.GaussianBlur(cv2.dilate(g, np.ones((9, 9), np.uint8)), (0, 0), 9)
     h = np.clip(h * 1.6, 0, 1)
     y = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255
-    bright = np.clip((cv2.GaussianBlur(y, (0, 0), 6) - 0.45) / 0.3, 0, 1)
+    bright = np.clip((cv2.GaussianBlur(y, (0, 0), 6) - 0.76) / 0.08, 0, 1)   # nur helles Haar (Haut ~0,72, Haar ~0,86), nicht die Haut
     k = 1 - strength * h * bright
     return np.clip(img_bgr.astype(np.float32) * k[..., None], 0, 255).astype(np.uint8)
 
@@ -108,21 +108,54 @@ def frage(src, out):
     cv2.imwrite(out, res)
 
 
-def eyes_hq(src, ai_models):
+def freckles(orig, base):
+    """Sommersprossen aus dem Original: kleine dunkle Flecken (Hessian-Blob, keine Linien/JPEG-Kanten), nur auf Haut,
+    als Abdunklung auf das KI-Bild"""
+    H, W = base.shape[:2]
+    o = cv2.cvtColor(cv2.resize(orig, (W, H), interpolation=cv2.INTER_LANCZOS4), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    dark = cv2.GaussianBlur(o, (0, 0), 2.0) - cv2.GaussianBlur(o, (0, 0), 11)
+    g = cv2.GaussianBlur(o, (0, 0), 5.0)
+    hxx = cv2.Sobel(g, cv2.CV_32F, 2, 0, ksize=5)
+    hyy = cv2.Sobel(g, cv2.CV_32F, 0, 2, ksize=5)
+    hxy = cv2.Sobel(g, cv2.CV_32F, 1, 1, ksize=5)
+    det, tr = hxx * hyy - hxy ** 2, hxx + hyy
+    blob = np.clip(det / (np.percentile(det[det > 0], 90) + 1e-6), 0, 1) * (tr > 0)
+    lum = cv2.cvtColor(base, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    skin = np.clip((cv2.GaussianBlur(lum, (0, 0), 8) - 115) / 30, 0, 1)
+    f = np.minimum(dark, 0) * cv2.GaussianBlur(blob, (0, 0), 3) * skin
+    f = np.maximum(cv2.GaussianBlur(f, (0, 0), 1.2), -45)
+    k = 1 + f / np.maximum(cv2.GaussianBlur(o, (0, 0), 11), 40)
+    tint = np.array([0.92, 1.0, 1.06], np.float32)          # Sommersprossen etwas bräunlich (BGR)
+    return base.astype(np.float32) * (1 - (1 - k[..., None]) * tint)
+
+
+def eyes_hq(src, ai_models, model='plus'):
+    """KI-Hochrechnen 4×: großes Foto-Modell RealESRGAN_x4plus (scharfe Wimpern/Kanten, keine JPEG-Blöcke), dann
+    Sommersprossen aus dem Original, feine Hautstruktur (Korn nur auf Haut), leichte Klarheit"""
     os.environ.setdefault('AI_MODELS', ai_models)
-    from realesrgan import upscale
     im = cv2.imread(src)
-    e = upscale(im[..., ::-1].copy(), denoise=0.3)[..., ::-1].astype(np.float32)
-    o = cv2.resize(im, (e.shape[1], e.shape[0]), interpolation=cv2.INTER_LANCZOS4).astype(np.float32)
-    bp = lambda x: cv2.GaussianBlur(x, (0, 0), 2.5) - cv2.GaussianBlur(x, (0, 0), 12)
-    r = e + 0.85 * (bp(o) - bp(e))                       # Sommersprossen/Poren zurück
-    r = r + 0.35 * (r - cv2.GaussianBlur(r, (0, 0), 1.2))  # leicht nachschärfen
+    if model == 'plus':
+        from realesrgan_plus import upscale
+        e = upscale(im[..., ::-1].copy())[..., ::-1]
+    else:
+        from realesrgan import upscale
+        e = upscale(im[..., ::-1].copy(), denoise=0.3)[..., ::-1]
+    r = freckles(im, e)
+    lum = cv2.cvtColor(e, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    skin = np.clip((cv2.GaussianBlur(lum, (0, 0), 6) - 90) / 40, 0, 1)
+    rng = np.random.default_rng(7)
+    n = cv2.GaussianBlur(rng.normal(0, 1, lum.shape).astype(np.float32), (0, 0), 0.6) * 4.0
+    n2 = cv2.GaussianBlur(rng.normal(0, 1, lum.shape).astype(np.float32), (0, 0), 1.6) * 3.0   # Poren
+    r = r + ((n + n2) * skin)[..., None]
+    r = r + 0.25 * (r - cv2.GaussianBlur(r, (0, 0), 6))      # Klarheit
+    r = r + 0.30 * (r - cv2.GaussianBlur(r, (0, 0), 1.0))    # Feinschärfe
     return np.clip(r, 0, 255).astype(np.uint8)
 
 
-def augen(src, out, ai_models, eyes_x, halo_s):
+def augen(src, out, ai_models, eyes_x, halo_s, model='plus'):
     fit = json.load(open(os.path.join(HERE, 'fit_augen.json')))
-    big = eyes_hq(src, ai_models)
+    big = eyes_hq(src, ai_models, model)
+    cv2.imwrite(out.replace('.png', '_augen4x.png'), big)
     H0, W0 = cv2.imread(src).shape[:2]
     rot = cv2.rotate(big, cv2.ROTATE_90_CLOCKWISE)        # Kopf oben → rechts, wie die Vorlage
     s = OUT_W / rot.shape[1]
@@ -144,13 +177,14 @@ def main():
     ap.add_argument('src')
     ap.add_argument('out')
     ap.add_argument('--ai-models', default=os.environ.get('AI_MODELS', ''))
+    ap.add_argument('--model', default='plus', choices=['plus', 'general'], help='KI-Modell zum Hochrechnen')
     ap.add_argument('--halo', type=float, default=0.3, help='Dunkelhof hinter der Schrift auf hellem Grund (0 = aus)')
     ap.add_argument('--eyes-x', default='95,575', help='äußere Augenwinkel im Augenfoto (x links, x rechts)')
     a = ap.parse_args()
     if a.which == 'frage':
         frage(a.src, a.out)
     else:
-        augen(a.src, a.out, a.ai_models, [float(v) for v in a.eyes_x.split(',')], a.halo)
+        augen(a.src, a.out, a.ai_models, [float(v) for v in a.eyes_x.split(',')], a.halo, a.model)
 
 
 if __name__ == '__main__':
