@@ -32,14 +32,36 @@
    576,
    768
   ],
-  "prompt": "1boy, male focus, solo, bishounen, black hair, ponytail, brown eyes, looking away, black tank top, silver necklace, earrings, earpiece, stage, dark background, red light"
+  "prompt": "1boy, male focus, solo, bishounen, black hair, ponytail, brown eyes, looking away, black tank top, silver necklace, earrings, earpiece, stage, dark background, red light",
+  "gesichter": [
+   [
+    240,
+    129,
+    234,
+    313,
+    "1boy, male focus, bishounen, black hair, bangs, brown eyes, looking to the side, (closed mouth:1.3), calm, expressionless, earrings, black tank top, dark background"
+   ]
+  ],
+  "gesicht_groesse": 512,
+  "nicht": ", angry, frown, open mouth, teeth, cross-eyed"
  },
  "06": {
   "groesse": [
    576,
    768
   ],
-  "prompt": "1boy, male focus, solo, bishounen, black hair, medium hair, wolf cut, head tilt, brown eyes, looking at viewer, white t-shirt, chest pocket, blue jeans, crossed arms, bracelet, leaning on wall, broken mirror, blue sink, bathroom"
+  "prompt": "1boy, male focus, solo, bishounen, black hair, medium hair, wolf cut, head tilt, brown eyes, looking at viewer, white t-shirt, chest pocket, blue jeans, crossed arms, bracelet, leaning on wall, broken mirror, blue sink, bathroom",
+  "gesichter": [
+   [
+    409,
+    191,
+    177,
+    188,
+    "1boy, male focus, bishounen, black hair, medium hair, brown eyes, looking at viewer, head tilt, (closed mouth:1.2), calm, white t-shirt"
+   ]
+  ],
+  "gesicht_groesse": 512,
+  "nicht": ", angry, frown, open mouth, teeth, cross-eyed"
  },
  "07": {
   "groesse": [
@@ -70,7 +92,18 @@
     32
    ]
   ],
-  "prompt": "1boy, male focus, solo, bishounen, brown hair, blonde highlights, streaked hair, short hair, brown eyes, looking up, blue plaid shirt, open collar, black suspenders, cross necklace, earpiece, blue background"
+  "prompt": "1boy, male focus, solo, bishounen, brown hair, blonde highlights, streaked hair, short hair, brown eyes, looking up, blue plaid shirt, open collar, black suspenders, cross necklace, earpiece, blue background",
+  "gesichter": [
+   [
+    316,
+    177,
+    337,
+    403,
+    "1boy, male focus, bishounen, brown hair, blonde highlights, bangs, brown eyes, looking up, (closed mouth:1.4), (light smile:1.1), calm, gentle, blue plaid shirt, blue background"
+   ]
+  ],
+  "gesicht_groesse": 512,
+  "nicht": ", angry, frown, open mouth, teeth, cross-eyed"
  },
  "09": {
   "groesse": [
@@ -85,7 +118,18 @@
     22
    ]
   ],
-  "prompt": "1boy, male focus, solo, bishounen, black hair, blonde streaked hair, two-tone hair, pout, brown eyes, looking to the side, black leather jacket, hood, necklace, blue background, pink light"
+  "prompt": "1boy, male focus, solo, bishounen, black hair, blonde streaked hair, two-tone hair, pout, brown eyes, looking to the side, black leather jacket, hood, necklace, blue background, pink light",
+  "gesichter": [
+   [
+    231,
+    171,
+    232,
+    324,
+    "1boy, male focus, bishounen, black hair, blonde streaked hair, bangs, brown eyes, looking to the side, (pout:1.3), (closed mouth:1.3), cute, black hood, blue background"
+   ]
+  ],
+  "gesicht_groesse": 512,
+  "nicht": ", angry, frown, open mouth, teeth, cross-eyed"
  },
  "10": {
   "groesse": [
@@ -100,7 +144,18 @@
     38
    ]
   ],
-  "prompt": "1boy, male focus, solo, bishounen, brown hair, short hair, brown eyes, looking at viewer, black henley shirt, long sleeves, black pants, belt, ornate buckle, bracelet, holding microphone, blue stage light, fog, blue background"
+  "prompt": "1boy, male focus, solo, bishounen, brown hair, short hair, brown eyes, looking at viewer, black henley shirt, long sleeves, black pants, belt, ornate buckle, bracelet, holding microphone, blue stage light, fog, blue background",
+  "gesichter": [
+   [
+    438,
+    282,
+    225,
+    305,
+    "1boy, male focus, bishounen, brown hair, short hair, bangs, brown eyes, looking at viewer, (closed mouth:1.3), calm, serious, black shirt, blue background"
+   ]
+  ],
+  "gesicht_groesse": 512,
+  "nicht": ", angry, frown, open mouth, teeth, cross-eyed"
  },
  "11": {
   "groesse": [
