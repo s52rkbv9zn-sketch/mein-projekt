@@ -165,6 +165,11 @@ def fertig(src, cache, i, ziel):
     WW, HH = int(round(W * F / 2)) * 2, int(round(H * F / 2)) * 2
     fx, fy = WW / W, HH / H
     s1 = cv2.imread(f'{cache}/{i}_1.png')
+    for x, y, w, h in c.get('putzen', []):                              # kleine Malfehler auf glattem Grund wegnehmen
+        sx, sy = s1.shape[1] / w0, s1.shape[0] / h0
+        m = np.zeros(s1.shape[:2], np.uint8)
+        m[max(0, round((y - y0) * sy)):round((y - y0 + h) * sy), max(0, round((x - x0) * sx)):round((x - x0 + w) * sx)] = 255
+        s1 = cv2.inpaint(s1, m, 5, cv2.INPAINT_TELEA)
     kl = cv2.resize(im[y0:y0 + h0, x0:x0 + w0], s1.shape[1::-1], interpolation=cv2.INTER_AREA)
     s1 = farbe_zurueck(s1, vorbereiten(kl, c), c)
     X0, Y0, X1, Y1 = round(x0 * fx), round(y0 * fy), round((x0 + w0) * fx), round((y0 + h0) * fy)
@@ -239,6 +244,7 @@ def fertig(src, cache, i, ziel):
     q = cv2.addWeighted(q, 1.35, cv2.GaussianBlur(q, (0, 0), 1.6 * WW / 1440), -.35, 0)          # Linien etwas knackiger
     z = cv2.cvtColor(q.astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
     x = z[..., 0] / 100
+    x = np.clip(x + c.get('klarheit', .22) * (x - cv2.GaussianBlur(x, (0, 0), 11 * WW / 1440)), 0, 1)
     h = c.get('helle', .86)                                             # Haut und Mitten heller, Schwarz und Weiß bleiben
     z[..., 0] = 100 * (x + (np.power(np.maximum(x, 1e-4), h) - x) * np.clip(x / .25, 0, 1))
     z[..., 1:] *= c.get('kraft', 1.06)
