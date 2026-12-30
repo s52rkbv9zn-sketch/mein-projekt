@@ -47,12 +47,19 @@ def vorlage(src, cache, i):
     m = matte(b, f'{cache}/{i}_matte.png')
     if 'FOTOS' in os.environ:                                           # Matte des Fotos dazu: jede für sich hat Lücken
         f = matte(cv2.imread(f"{os.environ['FOTOS']}/{i}.jpg"), f'{cache}/{i}_matte_foto.png')
-        m = np.maximum(m, cv2.resize(f, m.shape[::-1], interpolation=cv2.INTER_CUBIC))
+        f = cv2.resize(f, m.shape[::-1], interpolation=cv2.INTER_CUBIC)
+        m = f if c.get('nur_foto_matte') else np.maximum(m, f)
     for x, y, w, h, *art in c.get('person', []):                        # sicher Person (Anteile 0…1): dunkle Kleidung, mit 'hell' helle
         H, W = m.shape
         s = np.s_[int(y * H):int((y + h) * H), int(x * W):int((x + w) * W)]
         v = cv2.GaussianBlur(b, (0, 0), 3)[s].max(2) / 255
         m[s] = np.maximum(m[s], glatt(v, .45, .58) if art else 1 - glatt(v, .25, .40))
+    for wert, schl in ((1, 'voll'), (0, 'leer')):                       # von Hand: Vielecke sicher Person / sicher leer (Punkte im fertigen Bild)
+        for pol in c.get(schl, []):
+            z = np.zeros(m.shape, np.float32)
+            cv2.fillPoly(z, [np.int32(pol)], 1)
+            z = cv2.GaussianBlur(z, (0, 0), 3)
+            m = np.maximum(m, z) if wert else m * (1 - z)
     g = cv2.cvtColor(b, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255
     p = g[m > .9]
     lo, hi = np.percentile(p, 1), np.percentile(p, c.get('haut', 90))

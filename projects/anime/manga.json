@@ -1,10 +1,10 @@
 {
  "alle": {"grund": "verlauf", "mstaerke": 0.72, "mcontrol": 0.7, "mschritte": 13, "gstaerke": 0.6, "gcontrol": 0.7, "gesicht_n": 448},
  "01": {"foto": [1200, 1800], "grund": "weiss"},
- "02": {"foto": [735, 900], "grund": "bild"},
+ "02": {"foto": [735, 900], "grund": "bild", "mstaerke": 0.55, "mcontrol": 1.1, "gesicht_n": 512, "gstaerke": 0.45, "gcontrol": 1.1},
  "03": {"foto": [736, 1593], "grund": "bild", "gamma": 0.6},
  "04": {"foto": [1080, 1920], "person": [[0.38, 0, 0.42, 0.26], [0.045, 0.565, 0.26, 0.09]], "gamma": 0.7, "mprompt": "8boys, multiple boys, male focus, bishounen, leaning together, black hair, one boy with blonde hair, jackets, denim vest, holding microphone, smile"},
- "05": {"foto": [736, 948], "gesicht_n": 512, "gstaerke": 0.5, "gcontrol": 0.8, "haut": 72, "gamma": 0.75, "person": [[0.20, 0.68, 0.60, 0.32]]},
+ "05": {"foto": [736, 948], "nur_foto_matte": true, "mseed": 5, "voll": [[[402,270],[520,270],[520,570],[425,560],[400,480],[388,390]], [[440,740],[500,740],[500,960],[478,930],[440,890],[405,840],[415,780]], [[870,800],[905,770],[935,840],[965,900],[1010,945],[900,930]], [[1100,1700],[1330,1700],[1392,1854],[1100,1854]]], "leer": [[[280,600],[345,620],[372,690],[372,830],[300,920],[270,920]]], "gesicht_n": 512, "gstaerke": 0.5, "gcontrol": 0.8, "haut": 72, "gamma": 0.75, "person": [[0.20, 0.68, 0.60, 0.32]]},
  "06": {"foto": [755, 1056], "gesicht_n": 512, "gstaerke": 0.5, "gcontrol": 0.8, "grund": "bild", "gamma": 0.62},
  "07": {"foto": [736, 956]},
  "08": {"foto": [1023, 1499], "gesicht_n": 512, "gstaerke": 0.5, "gcontrol": 0.8},
