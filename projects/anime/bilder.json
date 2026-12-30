@@ -5,7 +5,27 @@
    576,
    704
   ],
-  "prompt": "1boy, male focus, solo, sitting, black baseball cap with white front, hood up, black hooded sweatshirt with white print, black headphones, hand on own face, covering face, wristwatch, olive green cargo pants, alley, metal shutter, muted colors"
+  "prompt": "1boy, male focus, solo, sitting, black baseball cap with white front, hood up, black hooded sweatshirt with white print, black headphones, hand on own face, covering face, wristwatch, olive green cargo pants, alley, metal shutter, muted colors",
+  "aufdruck": [
+   [
+    262,
+    172,
+    186,
+    132
+   ],
+   [
+    250,
+    505,
+    215,
+    95
+   ],
+   [
+    612,
+    482,
+    62,
+    112
+   ]
+  ]
  },
  "05": {
   "groesse": [
@@ -27,7 +47,15 @@
    768
   ],
   "prompt": "1boy, male focus, solo, bishounen, black hair, short hair, happy, (closed eyes:1.4), (^_^:1.3), big smile, grin, teeth, dark blue t-shirt, cross necklace, stage, night, dark background",
-  "nicht": ", one eye closed, open eyes, eyeball"
+  "nicht": ", one eye closed, open eyes, eyeball",
+  "aufdruck": [
+   [
+    178,
+    612,
+    350,
+    146
+   ]
+  ]
  },
  "08": {
   "groesse": [
@@ -156,6 +184,14 @@
     175,
     193,
     "1boy, male focus, bishounen, black hair, wet hair, eyewear on head, brown eyes, looking at viewer, thumb to mouth, yellow bandage on hand, earring, black jacket"
+   ]
+  ],
+  "aufdruck": [
+   [
+    402,
+    626,
+    92,
+    58
    ]
   ]
  },

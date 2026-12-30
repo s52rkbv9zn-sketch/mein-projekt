@@ -68,6 +68,32 @@ def vorbereiten(k, c):
     return np.clip(cv2.cvtColor(o.astype(np.float32), cv2.COLOR_LAB2BGR) * 255 + .5, 0, 255).astype(np.uint8)
 
 
+def farbe_zurueck(bild, vorb, c={}):
+    """Das Malmodell liefert blasse, graue Farben: Licht (Tonwertkurve) und Farbe (kantentreu, örtlich) der Vorlage zurückholen"""
+    L = lambda b: cv2.cvtColor(b.astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
+    z, q = L(bild), L(vorb)
+    p = np.linspace(0, 100, 101)
+    a, b = np.percentile(z[..., 0], p), np.percentile(q[..., 0], p)
+    l = np.interp(z[..., 0], np.maximum.accumulate(a + np.arange(101) * 1e-4), cv2.GaussianBlur(b[None].astype(np.float32), (0, 0), 2)[0])
+    tief = lambda x, f, r, e: cv2.ximgproc.guidedFilter(f, x, r, e) if hasattr(cv2, 'ximgproc') else gf(f, x, r, e)
+    f = z[..., 0] / 100
+    d = tief(q[..., 0] - l.astype(np.float32), f, 13, 1.5e-3)             # Differenz an den Kanten des gemalten Bilds geglättet
+    z[..., 0] = l + d * c.get('licht_zurueck', .8)
+    for k in (1, 2):
+        z[..., k] += tief(q[..., k] - z[..., k], f, 7, 1e-3) * c.get('farbe_zurueck', .95)
+    z[..., 0] = np.clip(z[..., 0], 0, 100)
+    return np.clip(cv2.cvtColor(z.astype(np.float32), cv2.COLOR_LAB2BGR) * 255 + .5, 0, 255).astype(np.uint8)
+
+
+def gf(I, x, r, e):
+    """kantentreues Glätten von x entlang der Kanten von I (Guided Filter)"""
+    B = lambda v: cv2.blur(v, (2 * r + 1, 2 * r + 1), borderType=cv2.BORDER_REFLECT_101)
+    I, x = I.astype(np.float32), x.astype(np.float32)
+    mi, mx = B(I), B(x)
+    a = (B(I * x) - mi * mx) / (B(I * I) - mi * mi + e)
+    return B(a) * I + B(mx - a * mi)
+
+
 def malen(src, cache, i, a):
     c = CFG[i]
     im, (x, y, w, h) = quelle(src, i)
@@ -118,6 +144,9 @@ def gesichter(src, cache, i, a, nur=None):
 def gross(img, faktor, cache_datei=None):
     """Anime-Hochrechnen (RealESRGAN_x4plus_anime_6B) und auf den Zielfaktor verkleinern"""
     from realesrgan_plus import upscale
+    if cache_datei:
+        import hashlib
+        cache_datei = cache_datei.replace('.png', '_' + hashlib.md5(np.ascontiguousarray(img)).hexdigest()[:8] + '.png')
     if cache_datei and os.path.exists(cache_datei):
         g = cv2.imread(cache_datei)
     else:
@@ -135,6 +164,8 @@ def fertig(src, cache, i, ziel):
     WW, HH = int(round(W * F / 2)) * 2, int(round(H * F / 2)) * 2
     fx, fy = WW / W, HH / H
     s1 = cv2.imread(f'{cache}/{i}_1.png')
+    kl = cv2.resize(im[y0:y0 + h0, x0:x0 + w0], s1.shape[1::-1], interpolation=cv2.INTER_AREA)
+    s1 = farbe_zurueck(s1, vorbereiten(kl, c), c)
     X0, Y0, X1, Y1 = round(x0 * fx), round(y0 * fy), round((x0 + w0) * fx), round((y0 + h0) * fy)
     teil = gross(s1, (X1 - X0, Y1 - Y0), f'{cache}/{i}_1x4.png')
     if (w0, h0) == (W, H):
@@ -163,8 +194,9 @@ def fertig(src, cache, i, ziel):
         p = f'{cache}/{i}_g{j}.png'
         if not os.path.exists(p):
             continue
-        g = gross(cv2.imread(p), None, f'{cache}/{i}_g{j}x4.png')
         kx, ky, ks = kasten(f)
+        g = cv2.imread(p)
+        g = gross(farbe_zurueck(g, vorbereiten(holen(im, kx, ky, ks, g.shape[0]), c), c), None, f'{cache}/{i}_g{j}x4.png')
         n = g.shape[0]
         M = np.float32([[ks * fx / n, 0, kx * fx], [0, ks * fy / n, ky * fy]])
         k = ks * fx / n
@@ -175,7 +207,30 @@ def fertig(src, cache, i, ziel):
         m = cv2.GaussianBlur(m, (0, 0), f[2] * .07 * fx)[..., None]
         d = ((B - gb) * m).sum((0, 1)) / m.sum()                        # Farbton ans ganze Bild angleichen
         B = B * (1 - m) + (gb + .7 * d) * m
-    out = np.clip(B + .5, 0, 255).astype(np.uint8)
+    for x, y, w, h in c.get('aufdruck', []):                            # Schrift auf Kleidung: vom Foto, nur gezeichnet gefiltert
+        from anime import stil
+        r = 24
+        k = cv2.copyMakeBorder(im, r, r, r, r, cv2.BORDER_REFLECT_101)[y:y + h + 2 * r, x:x + w + 2 * r]
+        k = cv2.bilateralFilter(gross(k, (round(k.shape[1] * fx), round(k.shape[0] * fy)), f'{cache}/{i}_schrift.png'), 0, 14, 2)
+        k = cv2.addWeighted(farbe_zurueck(stil(k, 'v3_ghibli'), k, dict(licht_zurueck=1.)), .5, k, .5, 0)
+        px, py = round((x - r) * fx), round((y - r) * fy)
+        m = np.zeros((HH, WW), np.float32)
+        m[round(y * fy):round((y + h) * fy), round(x * fx):round((x + w) * fx)] = 1
+        m = cv2.GaussianBlur(m, (0, 0), 7 * F)
+        T = B.copy()
+        ya, xa, yb, xb = max(0, py), max(0, px), min(HH, py + k.shape[0]), min(WW, px + k.shape[1])
+        T[ya:yb, xa:xb] = k[ya - py:yb - py, xa - px:xb - px]
+        rand = (m > .02) & (m < .6)
+        T += np.median(B[rand] - T[rand], axis=0)
+        B = B * (1 - m[..., None]) + T * m[..., None]
+    q = np.clip(B, 0, 255).astype(np.uint8)
+    q = cv2.addWeighted(q, 1.35, cv2.GaussianBlur(q, (0, 0), 1.6 * WW / 1440), -.35, 0)          # Linien etwas knackiger
+    z = cv2.cvtColor(q.astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
+    x = z[..., 0] / 100
+    h = c.get('helle', .86)                                             # Haut und Mitten heller, Schwarz und Weiß bleiben
+    z[..., 0] = 100 * (x + (np.power(np.maximum(x, 1e-4), h) - x) * np.clip(x / .25, 0, 1))
+    z[..., 1:] *= c.get('kraft', 1.06)
+    out = np.clip(cv2.cvtColor(z, cv2.COLOR_LAB2BGR) * 255 + .5, 0, 255).astype(np.uint8)
     if 'text' in c:
         out = schrift(out, c['text'], F)
     os.makedirs(ziel, exist_ok=True)
