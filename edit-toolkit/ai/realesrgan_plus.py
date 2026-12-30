@@ -12,7 +12,7 @@ import os
 import numpy as np
 
 MODELS = os.environ.get('AI_MODELS', '/tmp/ai_models/')
-_SESS = []
+_SESS = {}
 
 
 def _build(name='RealESRGAN_x4plus'):
@@ -87,21 +87,21 @@ def _build(name='RealESRGAN_x4plus'):
     return path
 
 
-def _session():
-    if not _SESS:
+def _session(name='RealESRGAN_x4plus'):
+    if name not in _SESS:
         import onnxruntime as ort
-        path = os.path.join(MODELS, 'RealESRGAN_x4plus.onnx')
+        path = os.path.join(MODELS, name + '.onnx')
         if not os.path.exists(path):
-            path = _build()
+            path = _build(name)
         so = ort.SessionOptions()
         so.intra_op_num_threads = os.cpu_count() or 4
-        _SESS.append(ort.InferenceSession(path, so, providers=['CPUExecutionProvider']))
-    return _SESS[0]
+        _SESS[name] = ort.InferenceSession(path, so, providers=['CPUExecutionProvider'])
+    return _SESS[name]
 
 
-def upscale(img_rgb, tile=192, pad=16):
-    """4-fach hochrechnen in Kacheln mit Überlappung"""
-    sess = _session()
+def upscale(img_rgb, tile=192, pad=16, name='RealESRGAN_x4plus'):
+    """4-fach hochrechnen in Kacheln mit Überlappung (name='RealESRGAN_x4plus_anime_6B' für gezeichnete Bilder)"""
+    sess = _session(name)
     h, w = img_rgb.shape[:2]
     x = img_rgb.astype(np.float32).transpose(2, 0, 1)[None] / 255.0
     out = np.zeros((3, h * 4, w * 4), np.float32)

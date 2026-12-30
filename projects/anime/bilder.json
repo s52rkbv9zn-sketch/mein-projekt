@@ -1,0 +1,325 @@
+{
+ "stil": "masterpiece, best quality, anime screencap, clean lineart, cel shading, ",
+ "02": {
+  "groesse": [
+   576,
+   704
+  ],
+  "prompt": "1boy, male focus, solo, sitting, black baseball cap with white front, hood up, black hooded sweatshirt with white print, black headphones, hand on own face, covering face, wristwatch, olive green cargo pants, alley, metal shutter, muted colors"
+ },
+ "05": {
+  "groesse": [
+   576,
+   768
+  ],
+  "prompt": "1boy, male focus, solo, bishounen, black hair, ponytail, brown eyes, looking away, black tank top, silver necklace, earrings, earpiece, stage, dark background, red light"
+ },
+ "06": {
+  "groesse": [
+   576,
+   768
+  ],
+  "prompt": "1boy, male focus, solo, bishounen, black hair, medium hair, wolf cut, head tilt, brown eyes, looking at viewer, white t-shirt, chest pocket, blue jeans, crossed arms, bracelet, leaning on wall, broken mirror, blue sink, bathroom"
+ },
+ "07": {
+  "groesse": [
+   576,
+   768
+  ],
+  "prompt": "1boy, male focus, solo, bishounen, black hair, short hair, happy, (closed eyes:1.4), (^_^:1.3), big smile, grin, teeth, dark blue t-shirt, cross necklace, stage, night, dark background",
+  "nicht": ", one eye closed, open eyes, eyeball"
+ },
+ "08": {
+  "groesse": [
+   576,
+   832
+  ],
+  "flicken": [
+   [
+    130,
+    128,
+    82,
+    32
+   ]
+  ],
+  "prompt": "1boy, male focus, solo, bishounen, brown hair, blonde highlights, streaked hair, short hair, brown eyes, looking up, blue plaid shirt, open collar, black suspenders, cross necklace, earpiece, blue background"
+ },
+ "09": {
+  "groesse": [
+   576,
+   832
+  ],
+  "flicken": [
+   [
+    642,
+    12,
+    68,
+    22
+   ]
+  ],
+  "prompt": "1boy, male focus, solo, bishounen, black hair, blonde streaked hair, two-tone hair, pout, brown eyes, looking to the side, black leather jacket, hood, necklace, blue background, pink light"
+ },
+ "10": {
+  "groesse": [
+   576,
+   832
+  ],
+  "flicken": [
+   [
+    20,
+    24,
+    54,
+    38
+   ]
+  ],
+  "prompt": "1boy, male focus, solo, bishounen, brown hair, short hair, brown eyes, looking at viewer, black henley shirt, long sleeves, black pants, belt, ornate buckle, bracelet, holding microphone, blue stage light, fog, blue background"
+ },
+ "11": {
+  "groesse": [
+   576,
+   768
+  ],
+  "prompt": "1boy, male focus, solo, bishounen, blonde hair, mullet, messy hair, happy, (closed eyes:1.4), (^_^:1.3), big smile, grin, teeth, holding microphone, black tank top, black leather sleeve, necklace, earrings, dark blue background",
+  "nicht": ", one eye closed, open eyes, eyeball"
+ },
+ "01": {
+  "groesse": [
+   1024,
+   1024
+  ],
+  "kachel": [
+   72,
+   72
+  ],
+  "ausschnitt": [
+   0,
+   600,
+   1200,
+   1200
+  ],
+  "rest": "weiss",
+  "ausgabe_breite": 1800,
+  "prompt": "8boys, multiple boys, male focus, bishounen, group picture, looking at viewer, black hair, black jacket, checkered jacket, blue jacket, yellow shirt, jewelry, rings, white background, simple background",
+  "gesichter": [
+   [
+    380,
+    663,
+    99,
+    122,
+    "1boy, male focus, bishounen, black baseball cap with white print, black hair, brown eyes, looking at viewer, white shirt, black jacket"
+   ],
+   [
+    704,
+    784,
+    101,
+    121,
+    "1boy, male focus, bishounen, short black hair, wet hair, brown eyes, looking at viewer, serious, earrings, blue turtleneck, blue patterned jacket"
+   ],
+   [
+    963,
+    934,
+    119,
+    136,
+    "1boy, male focus, bishounen, black hair, wet hair, bangs, brown eyes, head tilt, hand on own cheek, chain necklace, earrings, black jacket"
+   ],
+   [
+    92,
+    911,
+    128,
+    138,
+    "1boy, male focus, bishounen, buzz cut, very short hair, light brown hair, brown eyes, looking at viewer, hand on own cheek, yellow choker, blue jacket"
+   ],
+   [
+    497,
+    943,
+    109,
+    150,
+    "1boy, male focus, bishounen, black cap, black hair, long bangs, brown eyes, looking at viewer, hand on own mouth, checkered jacket"
+   ],
+   [
+    946,
+    1163,
+    109,
+    143,
+    "1boy, male focus, bishounen, black hair, wet hair, brown eyes, looking at viewer, bandaid on nose, white shirt, black jacket"
+   ],
+   [
+    161,
+    1241,
+    142,
+    167,
+    "1boy, male focus, bishounen, black hair, long bangs, hair over eyes, brown eyes, looking at viewer, black jacket"
+   ],
+   [
+    435,
+    1402,
+    175,
+    193,
+    "1boy, male focus, bishounen, black hair, wet hair, eyewear on head, brown eyes, looking at viewer, thumb to mouth, yellow bandage on hand, earring, black jacket"
+   ]
+  ]
+ },
+ "03": {
+  "groesse": [
+   832,
+   1088
+  ],
+  "kachel": [
+   80,
+   64
+  ],
+  "ausschnitt": [
+   0,
+   540,
+   736,
+   960
+  ],
+  "ausgabe_breite": 1472,
+  "prompt": "8boys, multiple boys, male focus, bishounen, group picture, looking at viewer, black hair, one boy with blonde hair, white shirt, striped shirt, denim shirt, heart arms, arms up, dark grey wall, simple background",
+  "gesichter": [
+   [
+    528,
+    656,
+    59,
+    79,
+    "1boy, male focus, bishounen, short black hair, brown eyes, looking at viewer, black and white striped polo shirt"
+   ],
+   [
+    225,
+    890,
+    71,
+    94,
+    "1boy, male focus, bishounen, short black hair, brown eyes, looking at viewer, puckered lips, denim shirt"
+   ],
+   [
+    213,
+    676,
+    63,
+    74,
+    "1boy, male focus, bishounen, blonde hair, medium hair, brown eyes, looking at viewer, white shirt, black necktie, hand near face"
+   ],
+   [
+    62,
+    661,
+    66,
+    80,
+    "1boy, male focus, bishounen, short black hair, brown eyes, looking at viewer, white shirt"
+   ],
+   [
+    642,
+    675,
+    69,
+    93,
+    "1boy, male focus, bishounen, wavy black hair, brown eyes, looking at viewer, earrings, black striped shirt"
+   ],
+   [
+    345,
+    1044,
+    65,
+    88,
+    "1boy, male focus, bishounen, black hair, hair slicked back, brown eyes, looking at viewer, light smile, black shirt, necklace"
+   ],
+   [
+    342,
+    811,
+    65,
+    87,
+    "1boy, male focus, bishounen, short black hair, brown eyes, looking at viewer, smile, hands on own cheeks, grey jacket"
+   ],
+   [
+    452,
+    914,
+    75,
+    80,
+    "1boy, male focus, bishounen, black hair, bangs, brown eyes, looking at viewer, smile, white shirt"
+   ]
+  ]
+ },
+ "04": {
+  "groesse": [
+   768,
+   1344
+  ],
+  "kachel": [
+   96,
+   64
+  ],
+  "ausgabe_breite": 1440,
+  "schrift_weg": [
+   760,
+   150,
+   300,
+   295
+  ],
+  "text": {
+   "zeilen": [
+    "But",
+    "you're not",
+    "nerdy",
+    "enough to",
+    "understand."
+   ],
+   "mitte": 907,
+   "grundlinie": [
+    201,
+    257,
+    312,
+    367,
+    422
+   ],
+   "groesse": 46
+  },
+  "prompt": "7boys, multiple boys, male focus, bishounen, stage, leaning together, black hair, one boy with blonde hair, black jacket, red jacket, white jacket, denim vest, holding microphone, smile, concert, warm light",
+  "gesichter": [
+   [
+    127,
+    1315,
+    176,
+    228,
+    "1boy, male focus, bishounen, dark brown hair, short hair, happy, big smile, teeth, closed eyes, white jacket"
+   ],
+   [
+    580,
+    917,
+    163,
+    217,
+    "1boy, male focus, bishounen, dark brown hair, short hair, brown eyes, looking to the side, open mouth, singing, holding microphone, black jacket"
+   ],
+   [
+    777,
+    1291,
+    176,
+    221,
+    "1boy, male focus, bishounen, black hair, brown eyes, looking to the side, happy, laughing, open mouth, teeth, denim vest"
+   ],
+   [
+    724,
+    627,
+    195,
+    222,
+    "1boy, male focus, bishounen, black hair, brown eyes, half-closed eyes, light smile, head tilt, earring, red jacket"
+   ],
+   [
+    207,
+    515,
+    184,
+    196,
+    "1boy, male focus, bishounen, black hair, brown eyes, looking at viewer, head tilt, black shirt"
+   ],
+   [
+    223,
+    822,
+    201,
+    188,
+    "1boy, male focus, bishounen, blonde hair, medium hair, brown eyes, looking at viewer, head tilt, necklace, earrings, black shirt"
+   ],
+   [
+    432,
+    51,
+    173,
+    173,
+    "1boy, male focus, bishounen, black hair, medium hair, looking down, closed eyes, smirk, choker, black jacket"
+   ]
+  ]
+ }
+}
