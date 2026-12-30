@@ -7,7 +7,7 @@ Einstellungen: bilder.json (Prompts, Gesichter) + manga.json (Hintergrund, Helli
 import json, os, re, sys, time
 import cv2
 import numpy as np
-from anime import CFG, HIER, holen, kasten, gross
+from anime import CFG, HIER, holen, gross
 from raster import tusche, glatt
 MCFG = json.load(open(os.path.join(HIER, 'manga.json')))
 STIL = 'masterpiece, best quality, (manga:1.2), (monochrome, greyscale:1.2), clean ink lineart, screentone, '
@@ -17,6 +17,12 @@ NEIN = ('nsfw, nude, lowres, bad anatomy, bad hands, text, speech bubble, error,
 
 def cfg(i):
     return {**CFG[i], **MCFG['alle'], **MCFG.get(i, {})}
+
+
+def ausschnitt(f, c):
+    """Kopfausschnitt wie in anime.py, aber wählbar eng (gk = Seite in Gesichtsgrößen): eng = Augen und Mund sauberer gezeichnet"""
+    s = c.get('gk', 2.3) * max(f[2:4])
+    return f[0] + f[2] / 2 - s / 2, f[1] + f[3] * .42 - s / 2, s
 
 
 def ohne_farbe(p):
@@ -90,7 +96,7 @@ def gesichter(src, cache, i, a, nur=None):
         if nur is not None and j not in nur:
             continue
         c = {**cfg(i), **MCFG.get(f'{i}_{j}', {})}
-        kx, ky, ks = [v * F for v in kasten(f)]
+        kx, ky, ks = [v * F for v in ausschnitt(f, c)]
         N = c['gesicht_n']
         st = cv2.cvtColor(holen(g, kx, ky, ks, N), cv2.COLOR_GRAY2BGR)
         o = a.male(st, STIL + c.get('gesicht_vor', 'portrait, face focus, ') + ohne_farbe(c.get('mprompt_g', f[4])) + ', white background', neg=NEIN + ohne_farbe(c.get('mnicht', '')),
@@ -120,7 +126,7 @@ def fertig(src, cache, i, ziel):
         p = f'{cache}/{i}_g{j}.png'
         if not os.path.exists(p):
             continue
-        kx, ky, ks = [v * F for v in kasten(f)]
+        kx, ky, ks = [v * F for v in ausschnitt(f, c)]
         g = cv2.cvtColor(gross(cv2.imread(p), None, f'{cache}/{i}_g{j}x4.png'), cv2.COLOR_BGR2GRAY)
         k = ks / g.shape[0]
         gb = cv2.warpAffine(cv2.GaussianBlur(g, (0, 0), max(.3, .45 / k)), np.float32([[k, 0, kx], [0, k, ky]]), (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101).astype(np.float32)
@@ -128,8 +134,9 @@ def fertig(src, cache, i, ziel):
         rx, ry = f[5] if len(f) > 5 else (.62, .68)
         cv2.ellipse(z, (int((f[0] + f[2] / 2) * F), int((f[1] + f[3] * .46) * F)), (int(f[2] * rx * F), int(f[3] * ry * F)), 0, 0, 360, 1, -1)
         z = cv2.GaussianBlur(z, (0, 0), f[2] * .06 * F)
-        d = np.median((B - gb)[z > .9])
-        B = B * (1 - z) + (gb + .5 * d) * z
+        q = lambda v: np.percentile(v[z > .9], 80)                      # Haut gleich hell wie im ganzen Bild
+        gb = np.clip(gb * np.clip(q(B) / q(gb), .8, 1.3), 0, 255)
+        B = B * (1 - z) + gb * z
     for x, y, w, h in c.get('aufdruck', []):                            # Schrift auf Kleidung aus der Vorlage
         z = np.zeros((H, W), np.float32)
         z[round(y * F):round((y + h) * F), round(x * F):round((x + w) * F)] = 1
