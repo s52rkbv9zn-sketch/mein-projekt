@@ -60,7 +60,7 @@
    ]
   ],
   "gesicht_groesse": 512,
-  "nicht": ", angry, frown, open mouth, teeth, cross-eyed, (blue eyes:1.3), aqua eyes, green eyes, heterochromia"
+  "nicht": ", (blue eyes:1.3), yellow eyes, green eyes, open mouth, teeth"
  },
  "06": {
   "groesse": [
@@ -78,7 +78,7 @@
    ]
   ],
   "gesicht_groesse": 512,
-  "nicht": ", angry, frown, open mouth, teeth, cross-eyed, (blue eyes:1.3), aqua eyes, green eyes, heterochromia"
+  "nicht": ", (blue eyes:1.3), yellow eyes, green eyes, open mouth, teeth"
  },
  "07": {
   "groesse": [
@@ -120,7 +120,7 @@
    ]
   ],
   "gesicht_groesse": 512,
-  "nicht": ", angry, frown, open mouth, teeth, cross-eyed, (blue eyes:1.3), aqua eyes, green eyes, heterochromia"
+  "nicht": ", (blue eyes:1.3), yellow eyes, green eyes, open mouth, teeth"
  },
  "09": {
   "groesse": [
@@ -142,11 +142,14 @@
     171,
     232,
     324,
-    "1boy, male focus, bishounen, black hair, blonde streaked hair, bangs, (dark brown eyes:1.3), looking to the side, (pout:1.3), (closed mouth:1.3), cute, black hood, blue background"
+    "1boy, male focus, bishounen, black hair, white streaked hair, bangs, (black eyes:1.3), looking to the side, (pout:1.2), closed mouth, pink lips, cute, black hood, blue background"
    ]
   ],
   "gesicht_groesse": 512,
-  "nicht": ", angry, frown, open mouth, teeth, cross-eyed, (blue eyes:1.3), aqua eyes, green eyes, heterochromia"
+  "nicht": ", angry, frown, teeth, fang, (yellow eyes:1.3), blue eyes",
+  "gesicht_mischung": 0.85,
+  "gesicht_control": 0.95,
+  "gesicht_staerke": 0.47
  },
  "10": {
   "groesse": [
@@ -172,7 +175,7 @@
    ]
   ],
   "gesicht_groesse": 512,
-  "nicht": ", angry, frown, open mouth, teeth, cross-eyed, (blue eyes:1.3), aqua eyes, green eyes, heterochromia"
+  "nicht": ", (blue eyes:1.3), yellow eyes, green eyes, open mouth, teeth"
  },
  "11": {
   "groesse": [
@@ -266,7 +269,7 @@
     58
    ]
   ],
-  "nicht": ", (blue eyes:1.3), aqua eyes, green eyes, heterochromia",
+  "nicht": ", (blue eyes:1.3), yellow eyes, green eyes",
   "weiss_nicht": [
    [
     1050,
@@ -367,7 +370,7 @@
     }
    ]
   ],
-  "nicht": ", (blue eyes:1.3), aqua eyes, green eyes, heterochromia"
+  "nicht": ", (blue eyes:1.3), yellow eyes, green eyes"
  },
  "04": {
   "groesse": [
@@ -455,6 +458,6 @@
     "1boy, male focus, bishounen, black hair, medium hair, looking down, closed eyes, smirk, choker, black jacket"
    ]
   ],
-  "nicht": ", (blue eyes:1.3), aqua eyes, green eyes, heterochromia"
+  "nicht": ", (blue eyes:1.3), yellow eyes, green eyes"
  }
 }

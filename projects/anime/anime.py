@@ -137,7 +137,7 @@ def gesichter(src, cache, i, a, nur=None):
         st = cv2.addWeighted(alt, 1 - mi, foto, mi, 0)
         k = cv2.Canny(cv2.bilateralFilter(foto, 7, 30, 5), 40, 110)
         out = a.male(vorbereiten(st, c), CFG['stil'] + c.get('gesicht_vor', 'portrait, face focus, ') + f[4], neg=NEG + c.get('nicht', ''), staerke=c.get('gesicht_staerke', .5), control=c.get('gesicht_control', .75),
-                     schritte=c.get('schritte', 13), seed=c.get('gesicht_seed', 1) + j, kanten=k, kachel=(104, 72))
+                     schritte=c.get('schritte', 13), seed=int(os.environ.get('SEED', c.get('gesicht_seed', 1))) + j, kanten=k, kachel=(104, 72))
         cv2.imwrite(f'{cache}/{i}_g{j}.png', out)
         cv2.imwrite(f'{cache}/{i}_g{j}_vgl.jpg', cv2.hconcat([foto, alt, out]), [1, 92])
 
