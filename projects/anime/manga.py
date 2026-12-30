@@ -122,9 +122,22 @@ def fertig(src, cache, i, ziel):
     if (X0, Y0, X1, Y1) != (0, 0, W, H) and c['grund'] != 'bild':
         B[:] = 247
     B[Y0:Y1, X0:X1] = cv2.cvtColor(gross(s1, (X1 - X0, Y1 - Y0), f'{cache}/{i}_1x4.png'), cv2.COLOR_BGR2GRAY)
+    if c['grund'] == 'bild' and (Y0 > 0 or Y1 < H):                      # Rest über/unter dem gemalten Teil: Wand und Boden ohne Naht weiterführen
+        if Y0 > 0:
+            t = np.linspace(1, 0, Y0, dtype=np.float32)[:, None]
+            B[:Y0] = np.median(B[Y0 + 4:Y0 + 24]) * (1 - .35 * t)
+            r = int(.03 * H)
+            k = np.linspace(0, 1, r, dtype=np.float32)[:, None]
+            B[Y0:Y0 + r] = B[Y0:Y0 + r] * k + np.median(B[Y0 + 4:Y0 + 24]) * (1 - k)
+        if Y1 < H:
+            z = cv2.GaussianBlur(B[Y1 - 14:Y1 - 2].mean(0, keepdims=True), (0, 0), 14)
+            k = np.clip(np.arange(H - Y1 + 160, dtype=np.float32) / 200, 0, 1)[:, None]
+            k = k * k * (3 - 2 * k)
+            B[Y1:] = z
+            B[Y1 - 160:] = B[Y1 - 160:] * (1 - k) + 18 * k
     for j, f in enumerate(c.get('gesichter', [])):
         p = f'{cache}/{i}_g{j}.png'
-        if not os.path.exists(p):
+        if not os.path.exists(p) or j in c.get('ohne_gesicht', []):
             continue
         kx, ky, ks = [v * F for v in ausschnitt(f, c)]
         g = cv2.cvtColor(gross(cv2.imread(p), None, f'{cache}/{i}_g{j}x4.png'), cv2.COLOR_BGR2GRAY)
