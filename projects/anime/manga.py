@@ -122,7 +122,7 @@ def fertig(src, cache, i, ziel):
     if (X0, Y0, X1, Y1) != (0, 0, W, H) and c['grund'] != 'bild':
         B[:] = 247
     B[Y0:Y1, X0:X1] = cv2.cvtColor(gross(s1, (X1 - X0, Y1 - Y0), f'{cache}/{i}_1x4.png'), cv2.COLOR_BGR2GRAY)
-    if c['grund'] == 'bild' and (Y0 > 0 or Y1 < H):                      # Rest über/unter dem gemalten Teil: Wand und Boden ohne Naht weiterführen
+    if c['grund'] == 'bild' and (Y0 > 8 or Y1 < H - 8):                      # Rest über/unter dem gemalten Teil: Wand und Boden ohne Naht weiterführen
         if Y0 > 0:
             t = np.linspace(1, 0, Y0, dtype=np.float32)[:, None]
             B[:Y0] = np.median(B[Y0 + 4:Y0 + 24]) * (1 - .35 * t)
@@ -146,7 +146,11 @@ def fertig(src, cache, i, ziel):
         z = np.zeros((H, W), np.float32)
         rx, ry = f[5] if len(f) > 5 else (.62, .68)
         cv2.ellipse(z, (int((f[0] + f[2] / 2) * F), int((f[1] + f[3] * .46) * F)), (int(f[2] * rx * F), int(f[3] * ry * F)), 0, 0, 360, 1, -1)
-        z = cv2.GaussianBlur(z, (0, 0), f[2] * .06 * F)
+        if 'nur_mund' in c:                                             # nur diese Ellipse (Mitte, Halbachsen im fertigen Bild) übernehmen
+            z[:] = 0
+            x, y, rx, ry = c['nur_mund']
+            cv2.ellipse(z, (x, y), (rx, ry), 0, 0, 360, 1, -1)
+        z = cv2.GaussianBlur(z, (0, 0), 9 if 'nur_mund' in c else f[2] * .06 * F)
         q = lambda v: np.percentile(v[z > .9], 80)                      # Haut gleich hell wie im ganzen Bild
         gb = np.clip(gb * np.clip(q(B) / q(gb), .8, 1.3), 0, 255)
         B = B * (1 - z) + gb * z
@@ -156,6 +160,10 @@ def fertig(src, cache, i, ziel):
         z = cv2.GaussianBlur(z, (0, 0), 7 * F)
         r = (z > .02) & (z < .6)
         B = B * (1 - z) + np.clip(vor + np.median(B[r] - vor[r]), 0, 255) * z
+    for x, y, w, h in c.get('weg', []):                                 # kleine Malfehler auf glatter Haut (Stelle im fertigen Bild)
+        z = np.zeros((H, W), np.uint8)
+        z[y:y + h, x:x + w] = 255
+        B = cv2.inpaint(np.clip(B, 0, 255).astype(np.uint8), z, 5, cv2.INPAINT_TELEA).astype(np.float32)
     for k, pol in c.get('dunkler', []):                                 # Fläche abdunkeln (z. B. Haare, die zu hell gemalt wurden)
         z = np.zeros((H, W), np.float32)
         cv2.fillPoly(z, [np.int32(pol)], 1)
