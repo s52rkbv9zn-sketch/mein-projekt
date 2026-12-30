@@ -250,6 +250,8 @@ def fertig(src, cache, i, ziel):
     z[..., 1:] *= c.get('kraft', 1.06)
     out = np.clip(cv2.cvtColor(z, cv2.COLOR_LAB2BGR) * 255 + .5, 0, 255).astype(np.uint8)
     if 'text' in c:
+        os.makedirs(ziel, exist_ok=True)
+        cv2.imwrite(f'{ziel}/{i}_ohne_text.png', out)
         out = schrift(out, c['text'], F)
     os.makedirs(ziel, exist_ok=True)
     cv2.imwrite(f'{ziel}/{i}.png', out)
