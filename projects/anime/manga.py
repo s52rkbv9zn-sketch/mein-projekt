@@ -156,6 +156,11 @@ def fertig(src, cache, i, ziel):
         z = cv2.GaussianBlur(z, (0, 0), 7 * F)
         r = (z > .02) & (z < .6)
         B = B * (1 - z) + np.clip(vor + np.median(B[r] - vor[r]), 0, 255) * z
+    for k, pol in c.get('dunkler', []):                                 # Fläche abdunkeln (z. B. Haare, die zu hell gemalt wurden)
+        z = np.zeros((H, W), np.float32)
+        cv2.fillPoly(z, [np.int32(pol)], 1)
+        z = cv2.GaussianBlur(z, (0, 0), 4)
+        B = B * (1 - z) + np.minimum(B, 40 + B * k) * z
     out = tusche(np.clip(B, 0, 255).astype(np.uint8), m, art=c['grund'], **c.get('druck', {}))
     os.makedirs(ziel, exist_ok=True)
     if 'text' in c:
