@@ -35,27 +35,26 @@ def hintergrund(h, w, punkt, art='verlauf'):
     return np.clip(t, 0, 1)
 
 
-def tusche(img, maske=None, art='verlauf', punkt=7., schwarz=.22, weiss=.76, gamma=1., punkte=.55, stufen=(0., .10, .22, .37, .55, .72)):
-    """img: gemaltes Graubild in Zielgröße; maske 0…1 = Person (dahinter kommt die Rasterfolie `art`; 'bild' = Hintergrund bleibt)"""
+def tusche(img, maske=None, art='verlauf', punkt=6.4, schwarz=.16, weiss=.80, gamma=1., punkte=.42, kontrast=.55):
+    """img: gemaltes Graubild in Zielgröße; maske 0…1 = Person (dahinter kommt die Rasterfolie `art`; 'bild' = Hintergrund bleibt).
+    Die gemalten Grautöne bleiben (Augen, Haare), darüber Tuschelinien und feine Rasterpunkte (`punkte` = wie kräftig)."""
     g = (cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img).astype(np.float32) / 255
     h, w = g.shape
     W = w / 1440
     p = g if maske is None or art == 'bild' else g[maske > .9]
-    lo, hi = np.percentile(p, 1), np.percentile(p, 96)
+    lo, hi = np.percentile(p, 1), np.percentile(p, 95)
     g = np.clip((g - lo) / max(.2, hi - lo), 0, 1) ** gamma
-    fl = cv2.bilateralFilter(cv2.bilateralFilter(g, 0, .08, 4 * W), 0, .06, 4 * W)                          # ruhige Flächen
-    d = cv2.GaussianBlur(g, (0, 0), 4. * W) - cv2.GaussianBlur(g, (0, 0), .9 * W)
-    li = glatt(d, .04, .16)                                             # Tuschelinien: dunkler als ihre Umgebung
-    ton = np.clip((weiss - fl) / (weiss - schwarz), 0, 1)
-    st, n = np.zeros_like(ton), len(stufen)
-    for k, (a, b) in enumerate(zip(stufen[:-1], stufen[1:])):           # Rasterfolie in wenigen Stufen
-        m = (k + .5) / n
-        st += (b - a) * glatt(ton, m - .05, m + .05)
+    d = cv2.GaussianBlur(g, (0, 0), 4. * W) - cv2.GaussianBlur(g, (0, 0), .8 * W)
+    li = glatt(d, .03, .15) * (.3 + .7 * glatt(1 - g, .15, .6))          # Tuschelinien: dunkler als ihre Umgebung
+    t = np.clip((g - schwarz) / (weiss - schwarz), 0, 1)                 # Schwarz satt, Papier weiß
+    t = t + kontrast * (t * t * (3 - 2 * t) - t)
+    st = 1 - t
     if maske is not None and art != 'bild':
-        frei = (1 - glatt(maske, .05, .6)) * glatt(fl, .72, .88)          # leerer Grund; gemalte Haarspitzen bleiben
+        frei = (1 - glatt(maske, .05, .6)) * glatt(g, .70, .88)           # leerer Grund; gemalte Haarspitzen bleiben
         st = np.maximum(st * (1 - frei), hintergrund(h, w, punkt, art) * frei)
-    sw = np.maximum(1 - glatt(fl, schwarz - .09, schwarz + .09), li * (.35 + .65 * glatt(1 - g, .15, .6)))
-    r = raster(st, punkt * W)
-    grau = st * (1 - punkte) + r * punkte                               # Punkte weich gedruckt: kein Flimmern beim Verkleinern
-    aus = 1 - np.maximum(sw * .97, grau)
+    fl = cv2.GaussianBlur(st, (0, 0), 1.5 * W)
+    r = raster(fl, punkt * W)
+    q = punkte * glatt(fl, .03, .12) * (1 - glatt(fl, .72, .9))           # Punkte nur in den Mitteltönen
+    grau = st + q * (r - fl)
+    aus = 1 - np.clip(np.maximum(grau, li * .97), 0, .97)
     return cv2.cvtColor((np.clip(aus, 0, 1) * 255 + .5).astype(np.uint8), cv2.COLOR_GRAY2BGR)
