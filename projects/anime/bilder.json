@@ -219,7 +219,10 @@
    768
   ],
   "prompt": "1boy, male focus, solo, bishounen, blonde hair, mullet, messy hair, happy, (closed eyes:1.4), (^_^:1.3), big smile, grin, teeth, holding microphone, black tank top, black leather sleeve, necklace, earrings, dark blue background",
-  "nicht": ", one eye closed, open eyes, eyeball"
+  "nicht": ", one eye closed, open eyes, eyeball",
+  "licht": 1.0,
+  "helle": 0.94,
+  "klarheit": 0.3
  },
  "01": {
   "groesse": [
