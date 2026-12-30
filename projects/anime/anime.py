@@ -207,6 +207,17 @@ def fertig(src, cache, i, ziel):
         m = cv2.GaussianBlur(m, (0, 0), f[2] * .07 * fx)[..., None]
         d = ((B - gb) * m).sum((0, 1)) / m.sum()                        # Farbton ans ganze Bild angleichen
         B = B * (1 - m) + (gb + .7 * d) * m
+    if c.get('rest') == 'weiss':                                        # freigestelltes Foto: Hintergrund rein weiß, Saum aufgehellt
+        w = (im.min(2) > 246).astype(np.uint8)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(w)
+        gr = np.isin(lab, [k for k in range(1, n) if st[k, 4] > 250 and k not in {lab[b, a] for a, b in c.get('weiss_nicht', [])}]).astype(np.uint8)
+        innen = cv2.erode(gr, np.ones((9, 9), np.uint8), borderValue=1).astype(np.float32)
+        saum = cv2.dilate(gr, np.ones((7, 7), np.uint8)).astype(np.float32)
+        gz = lambda v, r: cv2.GaussianBlur(cv2.resize(v, (WW, HH), interpolation=cv2.INTER_LINEAR), (0, 0), r * F)[..., None]
+        innen, saum = gz(innen, 2), gz(saum, 2)
+        hell = np.clip((B.min(2, keepdims=True) - 175) / 45, 0, 1)      # graue Reste am Rand → weiß, Haare und Kleidung bleiben
+        B = B + (255 - B) * hell * saum
+        B = B * (1 - innen) + 255 * innen
     for x, y, w, h in c.get('aufdruck', []):                            # Schrift auf Kleidung: vom Foto, nur gezeichnet gefiltert
         from anime import stil
         r = 24
