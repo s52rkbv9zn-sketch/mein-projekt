@@ -20,7 +20,7 @@ def cfg(i):
 
 
 def ohne_farbe(p):
-    p = re.sub(r'\(dark brown eyes:1\.3\)|\(black eyes:1\.3\)|brown eyes', '(dark eyes:1.2), detailed eyes', p)
+    p = re.sub(r'\(dark brown eyes:1\.3\)|\(black eyes:1\.3\)|brown eyes', '(black eyes:1.3), beautiful detailed eyes', p)
     p = re.sub(r'\b(dark blue|olive green|muted colors|blue|red|yellow|pink|green|warm|dark grey) ?', '', p)
     p = re.sub(r'\b(stage light|light|stage|night|fog|background|dark background|concert)\b(?=,|$)', '', p)
     return ', '.join(t.strip() for t in p.split(',') if t.strip())

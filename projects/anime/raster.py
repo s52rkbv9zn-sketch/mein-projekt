@@ -30,12 +30,12 @@ def hintergrund(h, w, punkt, art='verlauf'):
     """ruhiger Manga-Hintergrund: Weiß, nach oben hin eine Rasterfolie, die ausläuft"""
     y = np.linspace(0, 1, h, dtype=np.float32)[:, None] * np.ones((1, w), np.float32)
     x = np.linspace(-1, 1, w, dtype=np.float32)[None] * np.ones((h, 1), np.float32)
-    t = {'verlauf': .42 * glatt(1 - y, .25, 1.05) + .10 * x * glatt(1 - y, .2, .9),
+    t = {'verlauf': .34 * glatt(1 - y, .3, 1.1) + .05 * x * glatt(1 - y, .3, 1.),
          'seiten': .34 * glatt(np.abs(x), .35, 1.05), 'weiss': 0 * y, 'dunkel': .30 + .45 * glatt(1 - y, .1, 1.)}[art]
     return np.clip(t, 0, 1)
 
 
-def tusche(img, maske=None, art='verlauf', punkt=7., schwarz=.17, weiss=.74, gamma=1., punkte=.55, stufen=(0., .10, .22, .37, .55, .72)):
+def tusche(img, maske=None, art='verlauf', punkt=7., schwarz=.22, weiss=.76, gamma=1., punkte=.55, stufen=(0., .10, .22, .37, .55, .72)):
     """img: gemaltes Graubild in Zielgröße; maske 0…1 = Person (dahinter kommt die Rasterfolie `art`; 'bild' = Hintergrund bleibt)"""
     g = (cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img).astype(np.float32) / 255
     h, w = g.shape
@@ -43,7 +43,7 @@ def tusche(img, maske=None, art='verlauf', punkt=7., schwarz=.17, weiss=.74, gam
     p = g if maske is None or art == 'bild' else g[maske > .9]
     lo, hi = np.percentile(p, 1), np.percentile(p, 96)
     g = np.clip((g - lo) / max(.2, hi - lo), 0, 1) ** gamma
-    fl = cv2.bilateralFilter(g, 0, .07, 3 * W)                          # ruhige Flächen
+    fl = cv2.bilateralFilter(cv2.bilateralFilter(g, 0, .08, 4 * W), 0, .06, 4 * W)                          # ruhige Flächen
     d = cv2.GaussianBlur(g, (0, 0), 4. * W) - cv2.GaussianBlur(g, (0, 0), .9 * W)
     li = glatt(d, .04, .16)                                             # Tuschelinien: dunkler als ihre Umgebung
     ton = np.clip((weiss - fl) / (weiss - schwarz), 0, 1)
